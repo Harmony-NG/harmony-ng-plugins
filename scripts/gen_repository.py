@@ -15,6 +15,9 @@ blocks (version, download_url, sha256, min_harmony_version). A Hub that knows "n
 newest block whose minimum it meets (iranl/harmony-ng#305). Later releases with the same minimum
 replace their block; a higher minimum adds one.
 
+A manifest with "platform": "any" (data only, no binary) keeps that platform in its entry: one
+archive for every Hub.
+
 <id>-plugin-v4-time64.tar.gz (build_plugins.sh with PLATFORM=v4-time64), when there, adds a release
 block with "platform": "v4-time64" at the end of "next": a Hub on that platform takes it, one on v4
 refuses it (harmony-ng plugin_mgr.c release_block_ok). Hubs older than that check do not read
@@ -92,11 +95,16 @@ def main():
         if not os.path.isfile(archive):
             sys.exit(f'missing archive {archive}')
         # min_harmony_version too: an older Hub decides before it downloads the archive
-        entry = {k: m[k] for k in ('id', 'name', 'version', 'min_harmony_version', 'author', 'description') if k in m}
+        entry = {k: m[k] for k in ('id', 'kind', 'name', 'version', 'min_harmony_version', 'author', 'description') if k in m}
         entry['homepage'] = f'{BASE}/tree/main/{pid}'
         entry['download_url'] = f'{BASE}/releases/download/{pid}-v{m["version"]}/{pid}-plugin.tar.gz'
         with open(archive, 'rb') as f:
             entry['sha256'] = hashlib.sha256(f.read()).hexdigest()
+        if m.get('platform') == 'any':
+            # data only (a remote plugin's manifest): every Hub platform takes the one archive.
+            # Without it a Hub reads "v4", and a v4-time64 Hub would refuse it.
+            entry['platform'] = 'any'
+            entry['download_bytes'] = os.path.getsize(archive)
         if 'device_definition' in m:
             entry['device_definition'] = m['device_definition']
         placed = place_release(entry, previous.get(pid))

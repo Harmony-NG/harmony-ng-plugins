@@ -21,6 +21,8 @@ This repository contains official reference plugins, curated device templates, p
 | **LG webOS TV** | `lg-webos` | LG TVs from 2014: buttons, volume, inputs, apps, text, power, Wake-on-LAN. Accept-on-TV pairing. | `lgwebos` |
 | **Sony Bravia TV** | `sony-bravia` | Sony Bravia TVs from 2013 over IP control with a pre-shared key: IRCC keys, power, inputs, volume. | `sonybravia` |
 | **Wake-on-LAN** | `wol` | Wake PCs, NAS, TVs and consoles: a Wake-on-LAN device, or `PLUGIN:wol:<MAC>` on any device. Find MAC from the IP. | `wol` |
+| **[PS3 Blu-ray remote](ps3-bd-remote/)** | `ps3-bd-remote` | Use a Sony PS3 Blu-ray remote as a Hub input over Bluetooth. Data only (`manifest.json`), every Hub platform. | remote |
+| **[PlayStation 3 (BD remote)](ps3/)** | `ps3` | Control a PlayStation 3 over Bluetooth: the Hub pairs as Sony's BD Remote Control. With `ps3-bd-remote`, a BD remote drives the PS3 key for key. Data only, every Hub platform. | `ps3` |
 | **Apple TV (Companion Link)** | `apple-tv` | Apple TV HD & 4K (tvOS 13+): remote keys with holds, apps, power, Wake-on-LAN. 4-digit PIN pairing & mDNS port discovery. | `appletv` |
 
 ---
@@ -57,6 +59,8 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── android-tv/                  # Android TV network controller source, manifest & tests
 ├── samsung-tv/ lg-webos/ sony-bravia/  # TV plugins, each with a test against a fake TV
 ├── apple-tv/                    # Apple TV Companion Link plugin source, manifest & tests
+├── ps3-bd-remote/               # PS3 Blu-ray remote: a data-only remote plugin (manifest only)
+├── ps3/                         # PlayStation 3 over Bluetooth: a data-only output plugin (manifest only)
 ├── wol/                         # Wake-on-LAN plugin
 ├── common/                      # Shared headers: plugin.h, wol.h, tls.h (Hub BearSSL), ws.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
@@ -64,6 +68,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── scripts/
 │   ├── gen_repository.py        # repository.json from the manifests + archive SHA-256s
 │   ├── device_templates.py      # Checks templates and builds devices/index.json
+│   ├── check_bd_plugins.py      # bluetooth-bd-v1 input and output plugins share one code space
 │   ├── bearssl_exports.txt      # Names the Hub's libbearssl.so.0 exports (copy of the firmware's)
 │   ├── fake_ws.py               # Fake WebSocket/TLS device and plugin helpers for the tests
 │   └── run_host_tests.sh        # Host tests (every plugin against a fake device)

@@ -52,20 +52,29 @@ jobs:
             asset64="$id-plugin-v4-time64.tar.gz"
             if gh release view "$tag" >/dev/null 2>&1; then
               echo "$tag already released"
-              if ! gh release view "$tag" --json assets -q '.assets[].name' | grep -qx "$asset64"; then
+              if [ -f "dist/$asset64" ] && ! gh release view "$tag" --json assets -q '.assets[].name' | grep -qx "$asset64"; then
                 gh release upload "$tag" "dist/$asset64"
                 echo "::notice::$tag: $asset64 added"
               fi
             else
               sha=$(sha256sum "dist/$asset" | cut -d' ' -f1)
-              sha64=$(sha256sum "dist/$asset64" | cut -d' ' -f1)
-              printf '%s %s\n\nSHA-256 of %s: `%s`\nSHA-256 of %s (v4-time64 Hubs): `%s`\n\nBuilt from %s.\n' \
-                "$id" "$ver" "$asset" "$sha" "$asset64" "$sha64" "$GITHUB_SHA" > notes.md
-              gh release create "$tag" "dist/$asset" "dist/$asset64" --target "$GITHUB_SHA" --title "$id $ver" --notes-file notes.md
+              if [ -f "dist/$asset64" ]; then
+                sha64=$(sha256sum "dist/$asset64" | cut -d' ' -f1)
+                printf '%s %s\n\nSHA-256 of %s: `%s`\nSHA-256 of %s (v4-time64 Hubs): `%s`\n\nBuilt from %s.\n' \
+                  "$id" "$ver" "$asset" "$sha" "$asset64" "$sha64" "$GITHUB_SHA" > notes.md
+                gh release create "$tag" "dist/$asset" "dist/$asset64" --target "$GITHUB_SHA" --title "$id $ver" --notes-file notes.md
+              else
+                # a data-only plugin ("platform": "any"): one archive for every Hub
+                printf '%s %s\n\nSHA-256 of %s (every Hub platform): `%s`\n\nBuilt from %s.\n' \
+                  "$id" "$ver" "$asset" "$sha" "$GITHUB_SHA" > notes.md
+                gh release create "$tag" "dist/$asset" --target "$GITHUB_SHA" --title "$id $ver" --notes-file notes.md
+              fi
               echo "::notice::released $tag"
             fi
             # repository.json takes the SHA-256 of what is published, not of this build
             gh release download "$tag" --pattern "$asset" --pattern "$asset64" --dir released --clobber
+            # a v4-time64 Hub refuses a data-only plugin's archive no more than a v4 one: no second archive
+            [ -f "dist/$asset64" ] || rm -f "released/$asset64"
           done
 
       - name: Update repository.json
