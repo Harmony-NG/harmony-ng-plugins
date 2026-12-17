@@ -178,6 +178,19 @@ for p in openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia samsung-tv lg-
     echo "[+] Created dist/${p}-plugin${SUFFIX}.tar.gz ($(ls -lh "$PLUGINS_ROOT/dist/${p}-plugin${SUFFIX}.tar.gz" | awk '{print $5}'))"
 done
 
+# 7b. Data-only plugins: manifest.json alone, no binary, "platform": "any" (every Hub platform).
+# One archive serves both platforms, so only the v4 build makes it.
+if [ "$PLATFORM" = v4 ]; then
+    for p in ps3-bd-remote ps3; do
+        echo "[*] Packaging $p (data only)..."
+        python3 -c 'import json,sys; m=json.load(open(sys.argv[1], encoding="utf-8-sig")); sys.exit(0 if m.get("platform") == "any" and not m.get("entrypoint") and not m.get("files") else "data-only plugin: platform any, no entrypoint or files")' \
+            "$PLUGINS_ROOT/$p/manifest.json"
+        tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
+            -cf - -C "$PLUGINS_ROOT/$p" manifest.json | gzip -n -9 > "$PLUGINS_ROOT/dist/${p}-plugin.tar.gz"
+        echo "[+] Created dist/${p}-plugin.tar.gz"
+    done
+fi
+
 # 8. repository.json from the manifests, with the SHA-256 of each archive just built (for local
 # testing: the release workflow rewrites it from the published release assets). The v4 build
 # writes it: v4-time64 archives in dist/ become release blocks of their entries.
