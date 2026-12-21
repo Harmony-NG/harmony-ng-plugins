@@ -105,15 +105,22 @@ a device without it is never polled. Needs firmware with the `plugin_state` capa
 | `volume`, `muted` | The speaker, or the whole group with `group_volume` |
 | `app` | `Line-In`, `TV`, `AirPlay`, `Music Library`, `Radio` or the music service; null when not known |
 | `input` | Always null |
+| `title`, `artist`, `album` | Optional (`device_state_media`, [harmony-ng#944](https://github.com/Harmony-NG/harmony-ng/pull/944)): `GetPositionInfo` `TrackMetaData` (`dc:title`, `dc:creator` / `upnp:artist`, `upnp:album`); radio `r:streamContent` (`Artist - Title` or pipe-delimited `TITLE`/`ARTIST`/`ALBUM`) with station name from `CurrentURIMetaData` as fallback; `TV` / `Line-In` / `AirPlay` when untitled; null when idle, offline or unknown. Truncated cleanly on UTF-8 boundaries to 127 bytes with C0/C1 controls stripped |
+| `elapsed`, `duration` | Optional (`device_state_media`): `RelTime` / `TrackDuration` seconds from `GetPositionInfo` (null when idle, offline, or not reported such as live radio) |
 
 Each device is read every 10 s, and again 0.7 s after a key. A key never waits for a read: it
-interrupts it. Changes are reported at most every 2 s. The plugin reads the Hub's device list once
-a minute, so a changed State source takes up to a minute to count.
+interrupts it. Changes (including track changes and seeks of >= 5 s) share a single report schedule
+of at most once every 2 s across all speakers, with a 25 s heartbeat. The plugin reads the Hub's
+device list once a minute, so a changed State source takes up to a minute to count. Older firmware
+without `device_state_media` ignores the optional media fields; `min_harmony_version` will be bumped
+to the first release that includes `harmony-ng#944`.
 
 ## Test
 
 `scripts/run_host_tests.sh` runs `test_fake_sonos.py` (one fake speaker: ramps, toggles, seeks,
-timeouts) and `test_household.py` (a fake household of four speakers in two groups with a stereo
+timeouts), `test_household.py` (a fake household of four speakers in two groups with a stereo
 pair: discovery, room names, coordinator routing, favourites, grouping, play modes, sound, a
-coordinator that changed, a speaker that moved, and Find speakers), and `test_state.py` (a fake Hub
-and two speakers: the state reports, and keys during a slow read).
+coordinator that changed, a speaker that moved, and Find speakers), `test_state.py` (a fake Hub
+and two speakers: the state reports, and keys during a slow read), and `test_now_playing.py`
+(media metadata on `device_state`, large >12 KB DIDL-Lite parsing, UTF-8/control sanitising, radio
+streams, offline clearing, and multi-speaker rate limiting).

@@ -50,6 +50,10 @@ class Speaker:
         self.calls, self.delay, self.refuse = [], 0, ()
         self.volume, self.mute, self.state = 24, 0, 'PLAYING'
         self.uri, self.track = 'x-rincon-queue:RINCON_A#0', 'x-sonos-spotify:spotify%3atrack%3a1?sid=12&amp;flags=8224'
+        self.media_md = ''
+        self.track_md = ''
+        self.rel_time = 'NOT_IMPLEMENTED'
+        self.duration = 'NOT_IMPLEMENTED'
         self.port = serve(0, self.answer).server_address[1]
 
     def answer(self, path, headers, body):
@@ -67,8 +71,9 @@ class Speaker:
                'GetMute': '<CurrentMute>%d</CurrentMute>' % self.mute,
                'GetGroupMute': '<CurrentMute>1</CurrentMute>',
                'SetRelativeVolume': '<NewVolume>%d</NewVolume>' % self.volume,
-               'GetMediaInfo': '<CurrentURI>%s</CurrentURI>' % self.uri,
-               'GetPositionInfo': '<TrackURI>%s</TrackURI>' % self.track}.get(action, '')
+               'GetMediaInfo': '<CurrentURI>%s</CurrentURI><CurrentURIMetaData>%s</CurrentURIMetaData>' % (self.uri, self.media_md),
+               'GetPositionInfo': '<TrackURI>%s</TrackURI><TrackDuration>%s</TrackDuration><RelTime>%s</RelTime><TrackMetaData>%s</TrackMetaData>' % (
+                   self.track, self.duration, self.rel_time, self.track_md)}.get(action, '')
         return 200, '<s:Envelope><s:Body>%s</s:Body></s:Envelope>' % out
 
 
@@ -106,12 +111,18 @@ if os.path.exists(hub_sock):
     os.unlink(hub_sock)
 rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 rx.bind(hub_sock)
-reports = []  # (time, report)
+reports = []     # (time, state report)
+np_reports = []  # (time, now_playing report)
 
 
 def listen():
     while True:
-        reports.append((time.time(), json.loads(rx.recv(8192))))
+        msg = json.loads(rx.recv(8192))
+        now = time.time()
+        if 'now_playing' in msg:
+            np_reports.append((now, msg))
+        else:
+            reports.append((now, msg))
 
 
 threading.Thread(target=listen, daemon=True).start()
@@ -138,11 +149,14 @@ try:
     check('input is null', state('7').get('input', 'missing') is None)
     check('only the device with State source "plugin" of this plugin', [d['device'] for d in reports[-1][1]['states']] == ['7'])
     check('reporter is the plugin id', reports[-1][1]['reporter'] == 'sonos-upnp')
+    check('no host field in state report', all('host' not in d for d in reports[-1][1]['states']))
+    check('no separate now_playing datagram', not np_reports)
 
     A.state, A.mute, A.volume = 'PAUSED_PLAYBACK', 1, 100
     check('paused, muted, volume 100', becomes('7', playing='paused', muted=True, volume=1.0))
     A.state, A.uri, A.volume = 'STOPPED', 'x-sonos-htastream:RINCON_A:spdif', 5
-    check('stopped, TV, volume 5', becomes('7', playing='idle', app='TV', volume=0.05))
+    check('stopped, TV, volume 5', becomes('7', playing='idle', app='TV', volume=0.05,
+                                            title=None, artist=None, album=None, elapsed=None, duration=None))
     A.uri = 'x-sonosapi-stream:s1?sid=254&amp;flags=8224'
     check('radio -> its service', becomes('7', app='TuneIn'))
     A.uri = 'x-new-kind:abc'
@@ -205,6 +219,7 @@ try:
     gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
     check('seq rises, one session', seqs == sorted(set(seqs)) and len({r['session'] for _, r in reports}) == 1)
     check('never more than one report a second (%.2f s)' % min(gaps), min(gaps) > 1.1)
+    check('no separate now_playing datagrams sent', not np_reports)
 finally:
     check('clean stop', p.stop() == 0)
 
