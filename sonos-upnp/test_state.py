@@ -50,6 +50,10 @@ class Speaker:
         self.calls, self.delay, self.refuse = [], 0, ()
         self.volume, self.mute, self.state = 24, 0, 'PLAYING'
         self.uri, self.track = 'x-rincon-queue:RINCON_A#0', 'x-sonos-spotify:spotify%3atrack%3a1?sid=12&amp;flags=8224'
+        self.media_md = ''
+        self.track_md = ''
+        self.rel_time = 'NOT_IMPLEMENTED'
+        self.duration = 'NOT_IMPLEMENTED'
         self.port = serve(0, self.answer).server_address[1]
 
     def answer(self, path, headers, body):
@@ -67,8 +71,9 @@ class Speaker:
                'GetMute': '<CurrentMute>%d</CurrentMute>' % self.mute,
                'GetGroupMute': '<CurrentMute>1</CurrentMute>',
                'SetRelativeVolume': '<NewVolume>%d</NewVolume>' % self.volume,
-               'GetMediaInfo': '<CurrentURI>%s</CurrentURI>' % self.uri,
-               'GetPositionInfo': '<TrackURI>%s</TrackURI>' % self.track}.get(action, '')
+               'GetMediaInfo': '<CurrentURI>%s</CurrentURI><CurrentURIMetaData>%s</CurrentURIMetaData>' % (self.uri, self.media_md),
+               'GetPositionInfo': '<TrackURI>%s</TrackURI><TrackDuration>%s</TrackDuration><RelTime>%s</RelTime><TrackMetaData>%s</TrackMetaData>' % (
+                   self.track, self.duration, self.rel_time, self.track_md)}.get(action, '')
         return 200, '<s:Envelope><s:Body>%s</s:Body></s:Envelope>' % out
 
 
@@ -106,12 +111,18 @@ if os.path.exists(hub_sock):
     os.unlink(hub_sock)
 rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 rx.bind(hub_sock)
-reports = []  # (time, report)
+reports = []     # (time, state report)
+np_reports = []  # (time, now_playing report)
 
 
 def listen():
     while True:
-        reports.append((time.time(), json.loads(rx.recv(8192))))
+        msg = json.loads(rx.recv(8192))
+        now = time.time()
+        if 'now_playing' in msg:
+            np_reports.append((now, msg))
+        else:
+            reports.append((now, msg))
 
 
 threading.Thread(target=listen, daemon=True).start()

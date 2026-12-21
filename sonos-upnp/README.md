@@ -110,6 +110,21 @@ Each device is read every 10 s, and again 0.7 s after a key. A key never waits f
 interrupts it. Changes are reported at most every 2 s. The plugin reads the Hub's device list once
 a minute, so a changed State source takes up to a minute to count.
 
+## Now Playing
+
+When a device's **State source** is set to the plugin, the plugin also reports live **Now Playing**
+metadata to the Hub (`{"reporter":"sonos-upnp","now_playing":{...}}`) for `/ws` clients and
+touchscreen remotes (Harmony Elite / 950 / Ultimate / Pro 2400). It is sent immediately on state or
+track changes, seeks (≥ 5 s jump), and when a speaker goes idle/offline or shuts down, with a 25 s
+heartbeat while active.
+
+| Field | From |
+| :--- | :--- |
+| `state` | `playing`, `paused`, `loading` (`TRANSITIONING`), or `stopped` |
+| `title`, `artist`, `album` | `GetPositionInfo` `TrackMetaData` (`dc:title`, `dc:creator` / `upnp:artist`, `upnp:album`); radio `r:streamContent` (`Artist - Title` or pipe-delimited `TITLE`/`ARTIST`/`ALBUM`) with station name from `CurrentURIMetaData` as fallback; `TV` / `Line-In` / `AirPlay` when untitled |
+| `app` | Music service or input (`Spotify`, `Apple Music`, `TuneIn`, `Sonos Radio`, `AirPlay`, `TV`, `Line-In`, ...), falling back to `Sonos` |
+| `elapsed_s`, `duration_s` | `RelTime` / `TrackDuration` from `GetPositionInfo` (`0` for streams without position) |
+
 ## Test
 
 `scripts/run_host_tests.sh` runs `test_fake_sonos.py` (one fake speaker: ramps, toggles, seeks,
