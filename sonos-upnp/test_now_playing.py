@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""sonos-upnp Now Playing: verifies live metadata datagrams sent to HARMONY_HUB_SOCKET
-for Spotify queue tracks (with double-escaped XML), paused/loading/stopped states,
-seeks, TuneIn radio streamContent ("Artist - Title"), pipe-delimited SiriusXM/Sonos Radio
-streamContent, ZPSTR_BUFFERING fallback to station name, TV input, offline clear, and
-clean shutdown clear. Usage: test_now_playing.py <bin> <work>"""
+"""sonos-upnp media metadata in device_state (device_state_media capability, Harmony-NG/harmony-ng#944):
+verifies title, artist, album, elapsed, and duration travel on the existing state report datagram
+(no separate now_playing datagram, no host field, single playing enum) for Spotify queue tracks
+(double-escaped XML), paused/TRANSITIONING/stopped states, seeks, >12 KB TrackMetaData with a long
+album-art URL before dc:creator/upnp:album, UTF-8 boundary truncation + C1 control stripping,
+TuneIn radio streamContent ("Artist - Title"), pipe-delimited SiriusXM/Sonos Radio streamContent,
+ZPSTR_BUFFERING fallback to station name, TV input, offline clear, and multi-speaker rate limiting.
+Usage: test_now_playing.py <bin> <work>"""
 import html, http.server, json, os, socket, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import Plugin, check, failures, wait_for  # noqa: E402
@@ -49,11 +52,11 @@ def didl(inner):
 
 
 class Speaker:
-    def __init__(self):
+    def __init__(self, track_uri='x-sonos-spotify:spotify%3atrack%3a1?sid=12&amp;flags=8224'):
         self.delay = 0
         self.state = 'PLAYING'
         self.uri = 'x-rincon-queue:RINCON_NP#0'
-        self.track_uri = 'x-sonos-spotify:spotify%3atrack%3a1?sid=12&amp;flags=8224'
+        self.track_uri = track_uri
         self.duration = '0:03:45'
         self.rel_time = '0:01:12'
         self.media_md = ''
@@ -84,6 +87,8 @@ class Speaker:
 
 
 S = Speaker()
+S2 = Speaker()
+S2.track_md = didl('<dc:title>Second Room</dc:title><dc:creator>Other Artist</dc:creator>')
 devices = [{
     'id': '42',
     'name': 'Living Room Sonos',
@@ -104,46 +109,83 @@ if os.path.exists(hub_sock):
     os.unlink(hub_sock)
 rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 rx.bind(hub_sock)
-np_msgs = []
+reports = []
+legacy_np = []
 
 
 def listen():
     while True:
         msg = json.loads(rx.recv(8192))
+        now = time.time()
         if 'now_playing' in msg:
-            np_msgs.append(msg)
+            legacy_np.append(msg)
+        else:
+            reports.append((now, msg))
 
 
 threading.Thread(target=listen, daemon=True).start()
 
 
-def last_np():
-    return np_msgs[-1]['now_playing'] if np_msgs else {}
+def dev_state(dev_id='42'):
+    for d in reports[-1][1]['states'] if reports else []:
+        if d['device'] == dev_id:
+            return d
+    return {}
 
 
-def np_becomes(timeout=5, **want):
-    return wait_for(lambda: np_msgs and all(last_np().get(k, 'missing') == v for k, v in want.items()), timeout)
+def becomes(dev_id='42', timeout=6, **want):
+    return wait_for(lambda: bool(dev_state(dev_id)) and all(dev_state(dev_id).get(k, 'missing') == v for k, v in want.items()), timeout)
 
 
 p = Plugin(BIN, WORK, 'sonos-upnp', {'HARMONY_HUB_SOCKET': hub_sock})
 try:
     check('Spotify queue track with double-escaped XML',
-          np_becomes(6, state='playing', device_id='42', host='127.0.0.1',
-                     title='Tom & Jerry', artist='Simon & Garfunkel', album='Best & Greatest',
-                     app='Spotify', duration_s=225, elapsed_s=72))
-    check('reporter is sonos-upnp', np_msgs[-1]['reporter'] == 'sonos-upnp')
+          becomes('42', 6, available=True, playing='playing',
+                  title='Tom & Jerry', artist='Simon & Garfunkel', album='Best & Greatest',
+                  app='Spotify', duration=225, elapsed=72))
+    check('reporter is sonos-upnp', reports[-1][1]['reporter'] == 'sonos-upnp')
+    check('no host field or legacy keys in state entry',
+          all(k not in dev_state('42') for k in ('host', 'duration_s', 'elapsed_s', 'device_id', 'state')))
 
     S.state = 'PAUSED_PLAYBACK'
-    check('paused keeps metadata', np_becomes(5, state='paused', title='Tom & Jerry', artist='Simon & Garfunkel'))
+    check('paused keeps metadata', becomes('42', 6, playing='paused', title='Tom & Jerry', artist='Simon & Garfunkel'))
 
     S.state = 'PLAYING'
     S.rel_time = '0:02:30'
-    check('seek jump >= 5 s emits immediately', np_becomes(5, state='playing', elapsed_s=150))
+    check('seek jump >= 5 s reported', becomes('42', 6, playing='playing', elapsed=150))
 
     S.state = 'TRANSITIONING'
-    check('TRANSITIONING reports loading', np_becomes(5, state='loading'))
+    check('TRANSITIONING stays within playing enum', becomes('42', 6, playing='playing'))
 
-    # TuneIn radio stream where TrackURI is unrecognized -> must preserve app='TuneIn'
+    # Large >12 KB TrackMetaData with 10.5 KB albumArtURI before dc:creator/upnp:album
+    long_art = 'http://192.168.1.50:1400/getaa?u=' + ('a' * 10500)
+    S.state = 'PLAYING'
+    S.track_md = didl(
+        '<upnp:albumArtURI>%s</upnp:albumArtURI>'
+        '<dc:title>After Long Art</dc:title>'
+        '<dc:creator>Creator Intact</dc:creator>'
+        '<upnp:album>Album Intact</upnp:album>' % long_art
+    )
+    check('large >12 KB TrackMetaData parses tags after albumArtURI',
+          becomes('42', 6, playing='playing', title='After Long Art',
+                  artist='Creator Intact', album='Album Intact'))
+
+    # C0/C1 control char stripping + UTF-8 codepoint boundary truncation (<=127 bytes)
+    utf8_long = 'é' * 70  # 140 bytes in UTF-8
+    S.track_md = didl(
+        '<dc:title>Hi\x07\x85%s</dc:title>'
+        '<dc:creator>Bad\tArtist</dc:creator>'
+        '<upnp:album>Al\nBum</upnp:album>' % utf8_long
+    )
+    check('C0/C1 stripped and UTF-8 truncated cleanly to <= 127 bytes',
+          wait_for(lambda: dev_state('42').get('artist') == 'Bad Artist'
+                   and dev_state('42').get('album') == 'Al Bum'
+                   and dev_state('42').get('title', '').startswith('Hi ')
+                   and len(dev_state('42')['title'].encode('utf-8')) <= 127
+                   and '\x07' not in dev_state('42')['title']
+                   and '\x85' not in dev_state('42')['title'], 6))
+
+    # TuneIn radio stream where TrackURI is unrecognized -> preserves app='TuneIn', duration=None
     S.state = 'PLAYING'
     S.uri = 'x-sonosapi-stream:s12345?sid=254&amp;flags=8224'
     S.track_uri = 'aac://stream.example.org/radio.aac'
@@ -151,46 +193,63 @@ try:
     S.rel_time = '0:00:05'
     S.media_md = didl('<dc:title>BBC Radio 6 Music</dc:title>')
     S.track_md = didl('<r:streamContent>Radiohead - Karma Police</r:streamContent>')
-    check('TuneIn radio splits Artist - Title and keeps app',
-          np_becomes(5, state='playing', title='Karma Police', artist='Radiohead',
-                     album='', app='TuneIn', duration_s=0, elapsed_s=5))
+    check('TuneIn radio splits Artist - Title and sets duration null',
+          becomes('42', 6, playing='playing', title='Karma Police', artist='Radiohead',
+                  album=None, app='TuneIn', duration=None, elapsed=5))
 
     # Pipe-delimited SiriusXM / Sonos Radio format
     S.track_md = didl('<r:streamContent>TYPE=SNG|TITLE Midnight City|ARTIST M83|ALBUM Hurry Up</r:streamContent>')
     check('pipe-delimited streamContent parses TITLE/ARTIST/ALBUM',
-          np_becomes(5, state='playing', title='Midnight City', artist='M83', album='Hurry Up', app='TuneIn'))
+          becomes('42', 6, playing='playing', title='Midnight City', artist='M83', album='Hurry Up', app='TuneIn'))
 
     # ZPSTR_BUFFERING placeholder falls back to station name from CurrentURIMetaData
     S.track_md = didl('<dc:title>x-sonosapi-stream:raw</dc:title><r:streamContent>ZPSTR_BUFFERING</r:streamContent>')
     check('ZPSTR_BUFFERING and raw URI fall back to station name',
-          np_becomes(5, state='playing', title='BBC Radio 6 Music', artist='', album='', app='TuneIn'))
+          becomes('42', 6, playing='playing', title='BBC Radio 6 Music', artist=None, album=None, app='TuneIn'))
 
     # TV input with no metadata
     S.uri = 'x-sonos-htastream:RINCON_NP:spdif'
     S.track_uri = 'x-sonos-htastream:RINCON_NP:spdif'
     S.media_md = ''
     S.track_md = ''
-    check('TV input uses TV title and app', np_becomes(5, state='playing', title='TV', app='TV'))
+    check('TV input uses TV title and app', becomes('42', 6, playing='playing', title='TV', app='TV'))
 
-    # Stopped clears metadata and does not spam duplicates
+    # Multi-speaker rate limit check
+    devices.append({
+        'id': '43',
+        'name': 'Kitchen Sonos',
+        'plugin': 'sonos-upnp',
+        'stateSource': 'plugin',
+        'config': {'host': '127.0.0.1', 'port': S2.port},
+    })
+    check('second speaker reported in same state datagram',
+          becomes('43', 8, available=True, playing='playing', title='Second Room', artist='Other Artist'))
+    check('first speaker still present in same report', dev_state('42').get('title') == 'TV')
+
+    # Stopped clears metadata fields to null and stays quiet outside heartbeat
     S.state = 'STOPPED'
-    check('STOPPED clears now playing',
-          np_becomes(5, state='stopped', title='', artist='', album='', app='', duration_s=0, elapsed_s=0))
-    stopped_count = len(np_msgs)
-    time.sleep(2.0)
-    check('stopped does not spam duplicate datagrams', len(np_msgs) == stopped_count)
+    check('STOPPED sets playing idle and clears media fields',
+          becomes('42', 6, playing='idle', title=None, artist=None, album=None, elapsed=None, duration=None))
+    stopped_count = len(reports)
+    time.sleep(1.5)
+    check('stopped does not burst duplicate reports', len(reports) - stopped_count <= 1)
 
-    # Playing again, then speaker goes offline -> emits stopped
+    # Playing again, then speaker goes offline -> clears media fields to null
     S.state = 'PLAYING'
-    check('playing again before offline test', np_becomes(5, state='playing', title='TV'))
+    check('playing again before offline test', becomes('42', 6, playing='playing', title='TV'))
     S.delay = 3.0
-    check('offline speaker clears now playing', np_becomes(10, state='stopped', title=''))
+    check('offline speaker clears media fields',
+          becomes('42', 12, available=False, power='unknown', playing=None,
+                  title=None, artist=None, album=None, elapsed=None, duration=None))
     S.delay = 0
-    check('speaker back online resumes now playing', np_becomes(10, state='playing', title='TV'))
+    check('speaker back online resumes media metadata', becomes('42', 10, available=True, playing='playing', title='TV'))
+
+    gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
+    check('no separate now_playing datagram emitted', not legacy_np)
+    check('rate limited <= 1/s across both speakers (min gap %.2f s)' % min(gaps), min(gaps) > 1.1)
 finally:
     check('clean stop', p.stop() == 0)
 
-check('shutdown while playing emits stopped', np_becomes(2, state='stopped', title=''))
 if failures:
     print(open(os.path.join(WORK, 'plugin.log')).read()[-3000:])
 sys.exit(1 if failures else 0)

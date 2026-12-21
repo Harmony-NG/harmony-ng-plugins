@@ -149,11 +149,14 @@ try:
     check('input is null', state('7').get('input', 'missing') is None)
     check('only the device with State source "plugin" of this plugin', [d['device'] for d in reports[-1][1]['states']] == ['7'])
     check('reporter is the plugin id', reports[-1][1]['reporter'] == 'sonos-upnp')
+    check('no host field in state report', all('host' not in d for d in reports[-1][1]['states']))
+    check('no separate now_playing datagram', not np_reports)
 
     A.state, A.mute, A.volume = 'PAUSED_PLAYBACK', 1, 100
     check('paused, muted, volume 100', becomes('7', playing='paused', muted=True, volume=1.0))
     A.state, A.uri, A.volume = 'STOPPED', 'x-sonos-htastream:RINCON_A:spdif', 5
-    check('stopped, TV, volume 5', becomes('7', playing='idle', app='TV', volume=0.05))
+    check('stopped, TV, volume 5', becomes('7', playing='idle', app='TV', volume=0.05,
+                                            title=None, artist=None, album=None, elapsed=None, duration=None))
     A.uri = 'x-sonosapi-stream:s1?sid=254&amp;flags=8224'
     check('radio -> its service', becomes('7', app='TuneIn'))
     A.uri = 'x-new-kind:abc'
@@ -216,6 +219,7 @@ try:
     gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
     check('seq rises, one session', seqs == sorted(set(seqs)) and len({r['session'] for _, r in reports}) == 1)
     check('never more than one report a second (%.2f s)' % min(gaps), min(gaps) > 1.1)
+    check('no separate now_playing datagrams sent', not np_reports)
 finally:
     check('clean stop', p.stop() == 0)
 
