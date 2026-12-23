@@ -92,7 +92,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── scripts/
 │   ├── gen_repository.py        # repository.json from the manifests + archive SHA-256s
 │   ├── device_templates.py      # Checks templates and builds devices/index.json
-│   ├── check_bd_plugins.py      # bluetooth-bd-v1 input and output plugins share one code space
+│   ├── check_bd_plugins.py      # the BD Remote input and PS3 output plugins share one code space
 │   ├── bearssl_exports.txt      # Names the Hub's libbearssl.so.0 exports (copy of the firmware's)
 │   ├── fake_ws.py               # Fake WebSocket/TLS device and plugin helpers for the tests
 │   └── run_host_tests.sh        # Host tests (every plugin against a fake device)

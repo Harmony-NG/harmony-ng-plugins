@@ -2,6 +2,7 @@
   "id": "ps3",
   "name": "PlayStation 3 (BD remote)",
   "version": "1.0.0",
+  "min_harmony_version": "4.0.2",
   "kind": "device",
   "platform": "any",
   "author": "Harmony-NG Community",

@@ -2,11 +2,18 @@
   "id": "ps3-bd-remote",
   "name": "PS3 Blu-ray remote",
   "version": "1.2.0",
+  "min_harmony_version": "4.0.2",
   "kind": "remote",
   "platform": "any",
   "description": "Use a Sony PS3 Blu-ray remote to control Harmony activities over Bluetooth.",
   "remote_definition": {
-    "transport": "bluetooth-bd-v1",
+    "transport": "classic-hid-input-v1",
+    "code_space": "ps3-bd",
+    "pairing": {
+      "cod": 1292,
+      "inquiry": "limited",
+      "pin": "0000"
+    },
     "pairing_hint": "Hold START + ENTER until the light blinks.",
     "report": {
       "id": 1,

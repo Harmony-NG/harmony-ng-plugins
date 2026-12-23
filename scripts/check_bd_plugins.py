@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The bluetooth-bd-v1 plugins: data only, and one code space.
+"""The BD Remote plugins: data only, and one code space.
 
-An input plugin (kind "remote", remote_definition) names the key codes a BD remote sends; an
+An input plugin (remote_definition, "code_space": "ps3-bd") names the key codes a BD remote sends; an
 output plugin (output_definition) is a device whose commands are those codes ("PS3:<hex>"), sent
 by the Hub as Sony's BD Remote Control. A BD remote passed through to a PS3 device (harmony-ng
 docs/API.md 6.2c) sends each key's own code, so every input code needs a command in every output
@@ -19,7 +19,7 @@ for path in sorted(glob.glob(os.path.join(root, '*', 'manifest.json'))):
     pid = m.get('id')
     remote = m.get('remote_definition') or {}
     output = m.get('output_definition')
-    if remote.get('transport') == 'bluetooth-bd-v1':
+    if remote.get('transport') == 'classic-hid-input-v1' and remote.get('code_space') == 'ps3-bd':
         inputs[pid] = {int(c, 16) for c in remote.get('buttons', {})}
         layout = (remote.get('mapper') or {}).get('layout')
         if layout is not None:
@@ -60,4 +60,4 @@ for e in errors:
     print('[!]', e)
 if errors:
     sys.exit(1)
-print(f'[+] bluetooth-bd-v1 plugins: {len(inputs)} input, {len(outputs)} output, one code space')
+print(f'[+] BD Remote plugins: {len(inputs)} input, {len(outputs)} output, one code space')

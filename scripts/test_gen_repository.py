@@ -6,9 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
-import tarfile
-import tempfile
 import sys
+import tarfile
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
