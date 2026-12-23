@@ -101,9 +101,6 @@ static const atv_cmd_map_t ATV_CMD_MAP[] = {
     {"PowerOff", HID_SLEEP},
     {"Wake", HID_WAKE},
     {"PlayPause", HID_PLAY_PAUSE},
-    {"Play", HID_PLAY_PAUSE},
-    {"Pause", HID_PLAY_PAUSE},
-    {"Stop", HID_PLAY_PAUSE},
     {"ChannelUp", HID_CHANNEL_UP},
     {"ChannelDown", HID_CHANNEL_DOWN},
     {"Guide", HID_GUIDE},
@@ -111,14 +108,42 @@ static const atv_cmd_map_t ATV_CMD_MAP[] = {
     {"Next", HID_PAGE_UP},
     {"FastForward", HID_PAGE_UP},
     {"Fwd", HID_PAGE_UP},
-    {"SkipForward", HID_PAGE_UP},
     {"PageDown", HID_PAGE_DOWN},
     {"Prev", HID_PAGE_DOWN},
     {"Previous", HID_PAGE_DOWN},
     {"Rewind", HID_PAGE_DOWN},
     {"Rev", HID_PAGE_DOWN},
-    {"SkipBackward", HID_PAGE_DOWN},
 };
+
+/* Media Control commands (_mcc), sent as one request each: a discrete Play and Pause (not the
+ * PlayPause toggle, so an activity's Play never pauses and Stop never resumes), tracks, and SkipBy in seconds as the
+ * Siri Remote's ring skips (pyatv skip_forward / skip_backward). Looked up before ATV_CMD_MAP. */
+enum { MCC_PLAY = 1, MCC_PAUSE = 2, MCC_NEXT_TRACK = 3, MCC_PREVIOUS_TRACK = 4, MCC_SKIP_BY = 7 };
+
+typedef struct {
+    const char *name;
+    int mcc;
+    int skip_s;
+} atv_media_map_t;
+
+static const atv_media_map_t ATV_MEDIA_MAP[] = {
+    {"Play", MCC_PLAY, 0},
+    {"Pause", MCC_PAUSE, 0},
+    {"Stop", MCC_PAUSE, 0}, /* tvOS has no Stop: Pause, never the toggle that resumes */
+    {"NextTrack", MCC_NEXT_TRACK, 0},
+    {"PreviousTrack", MCC_PREVIOUS_TRACK, 0},
+    {"SkipForward", MCC_SKIP_BY, 10},
+    {"SkipBackward", MCC_SKIP_BY, -10},
+    {"SkipBack", MCC_SKIP_BY, -10},
+};
+
+static const atv_media_map_t *atv_map_media(const char *cmd) {
+    if (!cmd || !cmd[0]) return NULL;
+    for (size_t i = 0; i < sizeof(ATV_MEDIA_MAP) / sizeof(ATV_MEDIA_MAP[0]); i++) {
+        if (plg_streq(cmd, ATV_MEDIA_MAP[i].name)) return &ATV_MEDIA_MAP[i];
+    }
+    return NULL;
+}
 
 static atv_hid_cmd_t atv_map_command(const char *cmd) {
     if (!cmd || !cmd[0]) return HID_UNKNOWN;
@@ -287,6 +312,15 @@ static int opack_bytes(opack_buf_t *o, const void *data, size_t n) {
         return -1;
     }
     return opack_put_raw(o, data, n);
+}
+
+/* OPACK float64 (0x36, little endian): SkipBy's _skpS */
+static int opack_double(opack_buf_t *o, double v) {
+    uint64_t u;
+    memcpy(&u, &v, 8);
+    uint8_t b[9] = {0x36};
+    for (int i = 0; i < 8; i++) b[1 + i] = (uint8_t)(u >> (8 * i));
+    return opack_put_raw(o, b, 9);
 }
 
 static int opack_int(opack_buf_t *o, int64_t v) {
@@ -582,8 +616,10 @@ static int mdns_read_name(const uint8_t *pkt, size_t pkt_len, size_t *pos, char 
 /* Parse a DNS/mDNS response packet for _companion-link._tcp.local. SRV + A records
  * matching target_ip (if non-zero) or target_host (case-insensitive, with or without .local).
  * Returns Companion TCP port (> 0) or 0 if no match in this packet. */
+/* src_is_target: the reply came from the Apple TV's own address. Then a lone Companion SRV is
+ * accepted without a matching A record, which a direct unicast reply may leave out. */
 static int atv_mdns_parse_reply(const uint8_t *pkt, size_t len,
-                                uint32_t target_ip_nbo, const char *target_host) {
+                                uint32_t target_ip_nbo, const char *target_host, int src_is_target) {
     if (len < 12) return 0;
     uint16_t qd = mdns_u16(pkt + 4);
     uint16_t an = mdns_u16(pkt + 6);
@@ -645,6 +681,9 @@ static int atv_mdns_parse_reply(const uint8_t *pkt, size_t len,
             }
         }
     }
+    /* A responder can also answer for other devices (Bonjour Sleep Proxy): only a single SRV is
+     * known to be the sender's own */
+    if (src_is_target && nsrv == 1) return srvs[0].port;
     return 0;
 }
 
@@ -746,8 +785,25 @@ static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retr
         5, 'l', 'o', 'c', 'a', 'l', 0,
         0x00, 0x0C, 0x00, 0x01
     };
-    
+    uint8_t uquery[sizeof(query)];
+    memcpy(uquery, query, sizeof(query));
+    uquery[sizeof(uquery) - 2] |= 0x80; /* set the QU bit for unicast mDNS */
+
     if (!require_multicast_mdns_answer) query[sizeof(query) - 2] |= 0x80; /* set the QU bit for unicast mDNS */
+
+    /* Some Apple TVs ignore IPv4 multicast on 224.0.0.251 but answer a direct unicast query
+     * sent to host:5353 from an ephemeral port. Keep multicast for cross-VLAN discovery. */
+    int ufd = -1;
+    struct sockaddr_in udst;
+    memset(&udst, 0, sizeof(udst));
+    if (mdns_ip_is_multicast && target_ip != 0) {
+        ufd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (ufd >= 0) {
+            udst.sin_family = AF_INET;
+            udst.sin_port = htons((uint16_t)mdns_port);
+            udst.sin_addr.s_addr = target_ip;
+        }
+    }
 
     if (max_retries < 0) max_retries = 0;
     if (timeout_ms <= 0) timeout_ms = 1200; /* default timeout */
@@ -755,23 +811,38 @@ static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retr
 
     for (int attempt = 0; attempt <= max_retries && found_port == 0; attempt++) {
         sendto(fd, query, sizeof(query), 0, (struct sockaddr *)&dst, sizeof(dst));
+        if (ufd >= 0 && (attempt > 0 || max_retries == 0)) {
+            sendto(ufd, uquery, sizeof(uquery), 0, (struct sockaddr *)&udst, sizeof(udst));
+        }
 
         uint64_t deadline = plg_mono_ms() + (uint64_t)(timeout_ms);
         timeout_ms += timeout_ms/2; /* exponential backoff for retries */
    
         while (plg_mono_ms() < deadline) {
             uint64_t rem = deadline - plg_mono_ms();
-            struct pollfd pfd = {.fd = fd, .events = POLLIN};
-            int pr = poll(&pfd, 1, (int)(rem > 250 ? 250 : rem));
+            struct pollfd pfds[2];
+            nfds_t nfds = 0;
+            pfds[nfds++] = (struct pollfd){.fd = fd, .events = POLLIN};
+            if (ufd >= 0) pfds[nfds++] = (struct pollfd){.fd = ufd, .events = POLLIN};
+            int pr = poll(pfds, nfds, (int)(rem > 250 ? 250 : rem));
             if (pr <= 0) continue;
-            uint8_t rx[1500];
-            ssize_t n = recv(fd, rx, sizeof(rx), 0);
-            if (n > 12) {
-                found_port = atv_mdns_parse_reply(rx, (size_t)n, target_ip, host);
-                if (found_port > 0) break;
+            for (nfds_t i = 0; i < nfds && found_port == 0; i++) {
+                if (!(pfds[i].revents & POLLIN)) continue;
+                uint8_t rx[1500];
+                struct sockaddr_in src;
+                socklen_t srclen = sizeof(src);
+                memset(&src, 0, sizeof(src));
+                ssize_t n = recvfrom(pfds[i].fd, rx, sizeof(rx), 0, (struct sockaddr *)&src, &srclen);
+                if (n > 12) {
+                    int src_is_target = target_ip != 0 && srclen >= sizeof(src) &&
+                                        src.sin_family == AF_INET && src.sin_addr.s_addr == target_ip;
+                    found_port = atv_mdns_parse_reply(rx, (size_t)n, target_ip, host, src_is_target);
+                }
             }
+            if (found_port > 0) break;
         }
     }
+    if (ufd >= 0) close(ufd);
     close(fd);
     return found_port;
 }
