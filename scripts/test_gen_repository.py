@@ -77,8 +77,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "next" not in entry and "device_definition" not in entry, entry
     version = json.loads(raw)["version"]
     assert entry["download_url"].endswith(f"/ps3-bd-remote-v{version}/ps3-bd-remote-plugin.tar.gz"), entry
-    assert entry["download_bytes"] == (dist / "ps3-bd-remote-plugin.tar.gz").stat().st_size
+    assert entry["unpacked_bytes"] == len(raw) and "download_bytes" not in entry, entry
 
+# a data-only release that raises the minimum: the release before it stays for the Hubs below, and
+# every release keeps its own "platform" and "unpacked_bytes"
+any1 = dict(v4, platform='any', unpacked_bytes=100, version='1.2.0', min_harmony_version='4.0.2')
+any2 = dict(any1, version='1.3.0', min_harmony_version='4.2.0', unpacked_bytes=200, download_url='a130', sha256='d' * 64)
+a = gr.place_release(dict(any2), any1)
+assert gr.release_of(a) == gr.release_of(any1) and a['next'] == [gr.release_of(any2)], a
+assert (a['platform'], a['unpacked_bytes']) == ('any', 100), a
+assert (a['next'][0]['platform'], a['next'][0]['unpacked_bytes']) == ('any', 200), a
+assert gr.place_release(dict(any2), a) == a, 'regenerated unchanged'
+a3 = gr.place_release(dict(any2, version='1.4.0', min_harmony_version='4.3.0'), a)
+assert a3['version'] == '1.2.0' and [n['version'] for n in a3['next']] == ['1.3.0', '1.4.0'], a3
+# a v4 plugin that becomes data only: its v4 release stays at the top level, with no "platform"
+b = gr.place_release(dict(any2), v4)
+assert gr.release_of(b) == gr.release_of(v4) and 'platform' not in b and 'unpacked_bytes' not in b, b
+assert b['next'] == [gr.release_of(any2)], b
 
 # catalog_device_definition strips config_fields/commands and keeps only pre-install display fields
 full_manifest = {

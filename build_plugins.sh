@@ -289,10 +289,13 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(json.dumps(m, inden
     echo "[+] Created dist/${p}-plugin${SUFFIX}.tar.gz ($(ls -lh "$PLUGINS_ROOT/dist/${p}-plugin${SUFFIX}.tar.gz" | awk '{print $5}'))"
 done
 
-# 7b. Data-only plugins: manifest.json alone, no binary, "platform": "any" (every Hub platform).
+# 7b. Data-only plugins, every manifest with "platform": "any": manifest.json alone, no binary.
 # One archive serves both platforms, so only the v4 build makes it.
 if [ "$PLATFORM" = v4 ]; then
-    for p in ps3-bd-remote ps3; do
+    DATA_ONLY=$(python3 -c 'import glob, json, os, sys
+for m in sorted(glob.glob(os.path.join(sys.argv[1], "*", "manifest.json"))):
+    if json.load(open(m, encoding="utf-8-sig")).get("platform") == "any": print(os.path.basename(os.path.dirname(m)))' "$PLUGINS_ROOT")
+    for p in $DATA_ONLY; do
         echo "[*] Packaging $p (data only)..."
         python3 -c 'import json,sys; m=json.load(open(sys.argv[1], encoding="utf-8-sig")); sys.exit(0 if m.get("platform") == "any" and not m.get("entrypoint") and not m.get("files") else "data-only plugin: platform any, no entrypoint or files")' \
             "$PLUGINS_ROOT/$p/manifest.json"

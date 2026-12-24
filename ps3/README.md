@@ -6,6 +6,7 @@ archive holds `manifest.json` and nothing else (`"platform": "any"`). Its `outpu
 names the transport (`bluetooth-bd-v1`), and its device's commands are that transport's key codes
 (`PS3:<hex>`). The Hub's own Bluetooth stack sends them; no program runs.
 It needs a Harmony-NG newer than 4.0.1.
+A Linux box lists it too and has the same Bluetooth code, but nobody has tried it there yet.
 
 1. Install the plugin from the marketplace and add a device from it.
 2. On the PS3: **Settings > Accessory Settings > Manage Bluetooth Devices > Register New Device**,

@@ -13,6 +13,7 @@ keys then go through the remote key map like the Harmony remote's: `classic:<but
 of this handset alone, and `classic:*` passes its keys through to a PS3 (see [`ps3`](../ps3/)).
 
 It needs a Harmony-NG newer than 4.0.1.
+A Linux box lists it too and has the same Bluetooth code, but nobody has tried it there yet.
 
 ## Button layout
 
