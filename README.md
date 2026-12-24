@@ -25,6 +25,8 @@ This repository contains official reference plugins, curated device templates, p
 | **Yamaha MusicCast Receiver** | `yamaha-musiccast` | Yamaha MusicCast receivers, soundbars, and speakers over YXC JSON REST with native UDP push events, NetUSB playback state, multi-zone, Wake-on-LAN, and SSDP discovery. | `yamahamusiccast` |
 | **Denon / Marantz AV Receiver** | `denon-avr` | Denon and Marantz AV receivers (AVR-S/X, AVC-X, DRA, NR/SR/Cinema/AV): persistent Telnet push state (TCP 23) with HTTP XML fallback (8080/80), Wake-on-LAN, multi-zone, and SSDP discovery. | `denonavr` |
 | **Wake-on-LAN** | `wol` | Wake PCs, NAS, TVs and consoles: a Wake-on-LAN device, or `PLUGIN:wol:<MAC>` on any device. Find MAC from the IP. | `wol` |
+| **[PS3 Blu-ray remote](ps3-bd-remote/)** | `ps3-bd-remote` | Use a Sony PS3 Blu-ray remote as a Hub input over Bluetooth. Data only (`manifest.json`), every Hub platform. | remote |
+| **[PlayStation 3 (BD remote)](ps3/)** | `ps3` | Control a PlayStation 3 over Bluetooth: the Hub pairs as Sony's BD Remote Control. With `ps3-bd-remote`, a BD remote drives the PS3 key for key. Data only, every Hub platform. | `ps3` |
 | **Apple TV (Companion Link)** | `apple-tv` | Apple TV HD & 4K (tvOS 13+): remote keys with holds, apps, power, Wake-on-LAN. 4-digit PIN pairing & mDNS port discovery. | `appletv` |
 | **Sonos (UPnP)** | `sonos-upnp` | Sonos speakers (S1 and S2) over local UPnP: volume that ramps while the key is held, rooms by name with group routing, My Sonos favourites, line-in and TV, grouping, play modes, sleep timer, sound settings. | `sonos` |
 | **Music Assistant** | `music-assistant` | Any Music Assistant player: play, pause, skip, seek, volume that ramps while the key is held, and state reports. Play resumes after a long pause. | `musicassistant` |
@@ -76,6 +78,8 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── android-tv/                  # Android TV network controller source, manifest & tests
 ├── samsung-tv/ lg-webos/ sony-bravia/  # TV plugins, each with a test against a fake TV
 ├── apple-tv/                    # Apple TV Companion Link plugin source, manifest & tests
+├── ps3-bd-remote/               # PS3 Blu-ray remote: a data-only remote plugin (manifest only)
+├── ps3/                         # PlayStation 3 over Bluetooth: a data-only output plugin (manifest only)
 ├── sonos-upnp/                  # Sonos UPnP plugin source, manifest & test against a fake Sonos
 ├── sky-q/                       # Sky Q network remote, discrete power, mock box test
 ├── wiim/                        # WiiM / LinkPlay HTTP API plugin, test against a fake WiiM
@@ -90,6 +94,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── scripts/
 │   ├── gen_repository.py        # repository.json from the manifests + archive SHA-256s
 │   ├── device_templates.py      # Checks templates and builds devices/index.json
+│   ├── check_bd_plugins.py      # the BD Remote input and PS3 output plugins share one code space
 │   ├── bearssl_exports.txt      # Names the Hub's libbearssl.so.0 exports (copy of the firmware's)
 │   ├── fake_ws.py               # Fake WebSocket/TLS device and plugin helpers for the tests
 │   └── run_host_tests.sh        # Host tests (every plugin against a fake device)
