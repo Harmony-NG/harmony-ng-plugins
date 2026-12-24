@@ -35,6 +35,7 @@ External Device Manager); remove the Hub there to pair again.
 | `PowerToggle` | power key |
 | `Connect` / `Disconnect` | open or close the connection, no key sent |
 | `WakeOnLan` | the magic packet only |
+| `CheckPower` | sends nothing: asks for the power state at once and often, see below |
 
 A held remote button holds the key on the TV (`Press`, then `Release`): the TV repeats it
 itself, and the plugin releases it when no repeat or release came for 600 ms.
@@ -78,6 +79,12 @@ the pairing, does not open the remote control connection and does not wake the T
   that goes silent without a `standby` first is `off` after 5 to 8 s.
 - A QE65Q90R (2019) says `standby` 1.5 s after `PowerOff`, goes silent 33 s later, and says `on`
   2 to 8 s after it was woken.
+- A TV that is switched by infrared: the plugin does not see that command, so `on` can come 2 s late, or
+  5 s after a long standby. Put `CheckPower` in front of the infrared command (in the device's
+  `powerOnSequence` and `powerOffSequence`): the TV is then asked as after a power command, a change is
+  reported at once, and a TV that did not react is reported again after 2 to 3 s. A step with
+  `"complete": "verified"`, `"on_fail": "retry"` and a `timeout_ms` of 4000 then sends the infrared
+  command again only when the TV did not take it.
 - A TV before 2018 is known to be off (it is silent), but not to be on.
 - A TV that lost its network looks like one that is off.
 - Input, volume and app are not reported: the TV does not give them reliably here.

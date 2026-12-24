@@ -548,6 +548,39 @@ try:
     time.sleep(2)
     check('for a while only (%d in 2 s)' % (tv.gets - n), tv.gets - n <= 6)
 
+    # CheckPower: something else (infrared) switches the TV
+    tv.says = 'standby'
+    hub.wait(OFF, 5)
+    time.sleep(1.2)
+    while TV.next(0.01):
+        pass
+    hub.next()
+    s = time.time()
+    p.send('CheckPower', config=cfg)
+    time.sleep(0.5)
+    tv.says = 'on'
+    within('CheckPower, then the TV comes on: said at once', hub.wait(ON, 5, t=s), 1.2)
+    check('and no old "off" before it', hub.said(s) == [ON])
+    tv.says = 'standby'
+    hub.wait(OFF, 5)
+    time.sleep(1.2)
+    hub.next()
+    s = time.time()
+    p.send('CheckPower', config=cfg)
+    took = hub.wait(OFF, 6, t=s)
+    check('CheckPower, the TV does not react: "off" is said again (%.1f s)' % (took or 99), took is not None and took <= 1.8)
+    check('CheckPower sends nothing to the TV', TV.next(0.3) is None)
+    tv.sleep()
+    time.sleep(3)
+    hub.next()
+    s = time.time()
+    p.send('CheckPower', config=cfg)
+    took = hub.wait(OFF, 6, t=s)
+    check('CheckPower, a TV asleep that does not answer: "off" is said again too (%.1f s)' % (took or 99), took is not None and took <= 1.8)
+    tv.start()
+    tv.says = 'on'
+    hub.wait(ON, 5)
+
     # several devices: the same TV twice, a TV by name, one never seen, one known from before, one whose
     # name is never found, an id twice (the Hub refuses a report that names a device twice)
     with open(os.path.join(p.data, 'mac-127.0.0.5'), 'w') as f:
