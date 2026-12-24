@@ -319,6 +319,12 @@ static void send_text(const char *host, int port, const char *text) {
 #ifndef HEARTBEAT_MS
 #define HEARTBEAT_MS 5000   /* a step that checks the power waits for a report made after its command */
 #endif
+/* After CheckPower a change is reported at once, an answer that says nothing new only between these two:
+ * not sooner, or the change that comes right after it would wait for REPORT_GAP_MS */
+#ifndef TELL_AFTER_MS
+#define TELL_AFTER_MS 2000
+#endif
+#define TELL_UNTIL_MS (4 * TELL_AFTER_MS)
 #define REPORT_GAP_MS 1100  /* the Hub refuses a second report within 1 s */
 #ifndef HOLD_REPORT_MS
 #define HOLD_REPORT_MS 5000 /* POLL_MISSES polls without an answer take a little less */
@@ -342,6 +348,7 @@ typedef struct {
     int last, count; /* how the last polls ended, and how many in a row did */
     uint64_t fast_until;
     uint64_t hold_until; /* no report before this: what is known is older than a power command */
+    uint64_t tell_from;  /* CheckPower: from here for a while an answer that says nothing new is reported too */
     int want;            /* PW_ON, PW_OFF: where that command leads; PW_UNKNOWN: a toggle */
     size_t len;
     char buf[4096];
@@ -398,8 +405,20 @@ static void look_now(watch_t *t, int want) {
     t->hold_until = now + HOLD_REPORT_MS;
 }
 
+static watch_t *watch_of(const char *host);
+
 static void power_sent(const char *host, int want) {
     for (int i = 0; i < MAX_DEVS; i++) if (s_watch[i].host[0] && plg_streq(s_watch[i].host, host)) look_now(&s_watch[i], want);
+}
+
+/* CheckPower: something else (infrared) is about to switch the TV. Asked often as after a power command
+ * of this plugin. A step that checks the power also has to hear that the TV did not react: it would
+ * wait for the next HEARTBEAT_MS. */
+static void check_power(const char *host) {
+    watch_t *t = watch_of(host);
+    if (!t) return;
+    look_now(t, PW_UNKNOWN);
+    t->tell_from = plg_mono_ms() + TELL_AFTER_MS;
 }
 
 /* A poll ended. "on" and "standby" count at once, anything else after POLL_MISSES in a row. */
@@ -421,6 +440,9 @@ static void poll_end(watch_t *t, int how) {
         }
         /* the TV was there already: a step that waits for it needs a report after its command */
         if (t->hold_until && power == t->want) s_dirty = 1;
+        uint64_t now = plg_mono_ms();
+        if (t->tell_from && now >= t->tell_from) s_dirty = 1;
+        if (t->tell_from && now >= t->tell_from + TELL_UNTIL_MS - TELL_AFTER_MS) t->tell_from = 0;
         t->hold_until = 0;
     }
     t->due = t->asked_at + (plg_mono_ms() < t->fast_until ? POLL_FAST_MS :
@@ -436,6 +458,10 @@ static int answer_of(const watch_t *t) {
     return strcmp(st, "on") == 0 ? A_ON : strcmp(st, "standby") == 0 ? A_STANDBY : A_NO_STATE;
 }
 
+/* After CheckPower half as long: three polls without an answer, a TV that sleeps, must be over soon after
+ * TELL_AFTER_MS, or the step that waits for them gives up without knowing */
+static uint64_t poll_wait(const watch_t *t) { return t->tell_from ? POLL_WAIT_MS / 2 : POLL_WAIT_MS; }
+
 static void dial(watch_t *t) {
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
@@ -448,7 +474,7 @@ static void dial(watch_t *t) {
         return;
     }
     t->stage = ST_CONNECT;
-    t->deadline = plg_mono_ms() + POLL_WAIT_MS;
+    t->deadline = plg_mono_ms() + poll_wait(t);
     fcntl(t->fd, F_SETFL, fcntl(t->fd, F_GETFL, 0) | O_NONBLOCK);
     if (connect(t->fd, (struct sockaddr *)&sin, sizeof(sin)) != 0 && errno != EINPROGRESS) {
         poll_end(t, errno == ECONNREFUSED ? A_SILENT : A_NOT_ASKED); /* no route, no network */
@@ -473,7 +499,7 @@ static int lookup_start(watch_t *t) {
     }
     t->fd = p[0];
     t->stage = ST_LOOKUP;
-    t->deadline = plg_mono_ms() + POLL_WAIT_MS;
+    t->deadline = plg_mono_ms() + poll_wait(t);
     return 0;
 }
 
@@ -517,7 +543,7 @@ static void watch_event(watch_t *t) {
             return;
         }
         t->stage = ST_ANSWER;
-        t->deadline = plg_mono_ms() + POLL_WAIT_MS;
+        t->deadline = plg_mono_ms() + poll_wait(t);
     } else if (t->stage == ST_ANSWER) {
         ssize_t n = recv(t->fd, t->buf + t->len, sizeof(t->buf) - 1 - t->len, 0);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
@@ -648,6 +674,10 @@ static void handle(const char *buf) {
         } else if (tv_connect(m.host, port) != 0) {
             printf("[-] " ID ": Connect to %s failed\n", m.host);
         }
+        return;
+    }
+    if (plg_streq(cmd, "CheckPower")) { /* nothing goes to the TV but the question */
+        if (plg_once(&m)) check_power(m.host);
         return;
     }
     if (plg_streq(cmd, "PowerOn") || plg_streq(cmd, "PowerOff") || plg_streq(cmd, "WakeOnLan")) {
