@@ -100,7 +100,8 @@ typedef struct {
     int mac_learned;
     /* what a command still waits for */
     int want_mute, tries;
-    uint64_t pause_until, wake_until;
+    int want_play;
+    uint64_t play_until, wake_until;
     char want_input[64], held_input[64];
     int input_tries;
 } edev_t;
@@ -277,6 +278,14 @@ static void set_input(edev_t *d) {
     d->input_at = plg_mono_ms();
 }
 
+/* The input with this tag, or with this name, from s_list */
+static int find_input(input_t *in, const char *wanted, int by_name) {
+    const char *p = input_items(s_list);
+    for (int pos = 0; next_input(&p, in, pos); pos++)
+        if (in->tag[0] && plg_streq(by_name ? in->name : in->tag, wanted)) return 1;
+    return 0;
+}
+
 /* Switches to the input with this tag or name, unless it is the one in use: switching to the
  * internal player again would pause it */
 static int input(edev_t *d, const char *wanted, int again) {
@@ -286,10 +295,9 @@ static int input(edev_t *d, const char *wanted, int again) {
         return rc;
     }
     set_input(d);
-    const char *p = input_items(s_list);
     input_t in;
-    for (int pos = 0; next_input(&p, &in, pos); pos++) {
-        if (!in.tag[0] || (!plg_streq(in.tag, wanted) && !plg_streq(in.name, wanted))) continue;
+    /* tags first: a name is the user's choice and can be the tag of another input */
+    if (find_input(&in, wanted, 0) || find_input(&in, wanted, 1)) {
         d->want_input[0] = '\0';
         if (strcmp(in.tag, d->input_tag) == 0) return EV_OK;
         char path[200], tag[100];
@@ -424,7 +432,7 @@ static void flush_states(int fd) {
 }
 
 static int waiting(const edev_t *d) {
-    return d->want_mute >= 0 || d->want_input[0] || d->held_input[0] || d->pause_until;
+    return d->want_mute >= 0 || d->want_input[0] || d->held_input[0] || d->play_until;
 }
 
 /* What a command still waits for, after a state read. The device can answer 200 to a mute or an input
@@ -446,14 +454,14 @@ static void finish_commands(edev_t *d) {
         if (d->known) {
             d->want_mute = -1;
             d->want_input[0] = '\0';
-            d->pause_until = 0;
+            d->play_until = 0;
         }
         return;
     }
     if (d->missed) return;
-    if (d->pause_until) {
-        if (d->raw == RAW_PLAYING) ev_cmd(d, MUSIC "playOrPause");
-        if (d->raw != RAW_IDLE || now >= d->pause_until) d->pause_until = 0;
+    if (d->play_until && (d->raw != RAW_IDLE || now >= d->play_until)) {
+        d->play_until = 0;
+        if (d->want_play ? d->raw == RAW_PAUSED || d->raw == RAW_IDLE : d->raw == RAW_PLAYING) ev_cmd(d, MUSIC "playOrPause");
     }
     if (d->want_mute >= 0) {
         if (d->muted == d->want_mute || d->muted < 0) {
@@ -597,10 +605,10 @@ static const map_t s_inputs[] = {
 };
 
 static const map_t s_paths[] = {
-    {"PlayPause", MUSIC "playOrPause"},    {"Next", MUSIC "playNext"},
-    {"Previous", MUSIC "playLast"},        {"SkipForward", MUSIC "playNext"},
-    {"SkipBackward", MUSIC "playLast"},    {"ScreenOn", KEY "Key.Screen.ON"},
-    {"ScreenOff", KEY "Key.Screen.OFF"},   {"Select", KEY "Key.Ok"},
+    {"Next", MUSIC "playNext"},            {"Previous", MUSIC "playLast"},
+    {"SkipForward", MUSIC "playNext"},     {"SkipBackward", MUSIC "playLast"},
+    {"ScreenOn", KEY "Key.Screen.ON"},     {"ScreenOff", KEY "Key.Screen.OFF"},
+    {"Select", KEY "Key.Ok"},
     {"Back", KEY "Key.Back"},              {"Home", KEY "Key.Home"},
     {"Menu", KEY "Key.Menu"},              {"Info", KEY "Key.Info"},
     {"Reboot", MUSIC "setPowerOption?tag=reboot"},
@@ -649,20 +657,27 @@ static int mute(edev_t *d, int on) {
     return rc;
 }
 
-/* The API has only a play / pause toggle: the state read just before says whether it is due */
+/* The API has only a play / pause toggle: the state read just before says whether it is due. Idle can be
+ * the gap between two tracks, unless the device is known to be stopped: then the next track or IDLE_MS
+ * decides. */
 static int play(edev_t *d, int on) {
+    int stopped = d->report && d->playing && strcmp(d->playing, "idle") == 0;
     int rc = read_status(d);
-    d->pause_until = 0;
+    d->play_until = 0;
     if (rc != EV_OK) {
         s_why = why(rc);
         return rc;
     }
-    if (on) return d->raw == RAW_PLAYING ? EV_OK : ev_cmd(d, MUSIC "playOrPause");
-    if (d->raw == RAW_PLAYING) return ev_cmd(d, MUSIC "playOrPause");
-    if (d->raw == RAW_IDLE && d->idle_since) d->pause_until = plg_mono_ms() + IDLE_MS; /* between two tracks */
-    if (d->raw == RAW_IDLE || d->raw == RAW_PAUSED) return EV_OK;
-    s_why = "the device's state is not known";
-    return EV_REFUSED;
+    if (d->raw != RAW_IDLE && d->raw != RAW_PLAYING && d->raw != RAW_PAUSED) {
+        s_why = "the device's state is not known";
+        return EV_REFUSED;
+    }
+    if (d->raw == RAW_IDLE && !stopped && (!d->input_tag[0] || strcmp(d->input_tag, INTERNAL) == 0)) {
+        d->want_play = on;
+        d->play_until = plg_mono_ms() + IDLE_MS;
+        return EV_OK;
+    }
+    return (d->raw == RAW_PLAYING) == on || (!on && d->raw == RAW_IDLE) ? EV_OK : ev_cmd(d, MUSIC "playOrPause");
 }
 
 static int power_on(edev_t *d) {
@@ -683,7 +698,7 @@ static int power_on(edev_t *d) {
 static void drop_waiting(edev_t *d) {
     d->want_mute = -1;
     d->want_input[0] = d->held_input[0] = '\0';
-    d->pause_until = d->wake_until = 0;
+    d->play_until = d->wake_until = 0;
 }
 
 static void check(const plg_msg_t *m, const char *buf) {
@@ -696,11 +711,14 @@ static void check(const plg_msg_t *m, const char *buf) {
     edev_t t;
     init_dev(&t, "check", m->host, (int)plg_json_num(buf, "port", EV_PORT, 1, 65535));
     int rc = ev_get(&t, "/ZidooControlCenter/getModel", resp, sizeof(resp));
+    if (rc == EV_OK) rc = answer_rc(resp);
     plg_json_str(resp, "model", model, sizeof(model));
-    if (rc != EV_OK || answer_rc(resp) != EV_OK || !model[0]) {
+    if (rc != EV_OK || !model[0]) {
         if (!t.ip[0]) snprintf(msg, sizeof(msg), "No address found for %s", m->host);
         else if (rc == EV_OFFLINE)
             snprintf(msg, sizeof(msg), "Nothing answers on %s port %d. Is the device on?", m->host, t.port);
+        else if (rc == EV_STARTING || rc == EV_SILENT)
+            snprintf(msg, sizeof(msg), "%s port %d: %s", m->host, t.port, why(rc));
         else snprintf(msg, sizeof(msg), "%s port %d answers, but not as an Eversolo", m->host, t.port);
         plg_status(ID, 0, "start_pair", "error", msg, "");
         return;
@@ -781,6 +799,9 @@ static void handle(int fd, const char *buf) {
         rc = play(d, plg_streq(c, "Play"));
     } else if (tag) {
         rc = input(d, tag, 0);
+    } else if (plg_streq(c, "PlayPause")) {
+        d->play_until = 0;
+        rc = ev_cmd(d, MUSIC "playOrPause");
     } else if ((path = LOOKUP(s_paths, c)) || (path = LOOKUP(s_held, c))) {
         rc = ev_cmd(d, path);
     } else {

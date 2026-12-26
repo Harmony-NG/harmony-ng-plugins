@@ -263,6 +263,14 @@ ev.fail.add('getModel')
 st = pair(host='127.0.0.1', port=ev.port)
 check('Check refuses an error that comes with HTTP 200', st['ok'] is False and 'not as an Eversolo' in st['message'])
 ev.fail.clear()
+ev.starting.add('getModel')
+st = pair(host='127.0.0.1', port=ev.port)
+check('Check on a device that is starting says so', st['ok'] is False and st['message'].endswith('the device is still starting'))
+ev.starting.clear()
+ev.silent.add('getModel')
+st = pair(host='127.0.0.1', port=ev.port)
+check('Check on a device that never answers says so', st['ok'] is False and st['message'].endswith('the device did not answer'))
+ev.silent.clear()
 st = pair()
 check('Check without an address asks for one', st['ok'] is False and 'IP address' in st['message'])
 t = time.time()
@@ -385,6 +393,42 @@ ev.state = 0
 check('Pause between two tracks is accepted', reply(send('Pause'))['ok'])
 ev.state = 3
 check('... and pauses the next track', wait_for(lambda: ev.state == 4, 3))
+
+
+def gap(dev, *cmds, then=3):
+    """Presses cmds between two tracks; then: the state after the gap. The toggles sent within 3 s."""
+    ev.state = 3
+    is_state(playing='playing')
+    ev.calls.clear()
+    ev.state = 0
+    ok = all([reply(send(c, dev=dev))['ok'] for c in cmds])
+    if ev.state == 0:
+        ev.state = then
+    time.sleep(3)
+    return ev.count('playOrPause') if ok else None
+
+
+check('Play between two tracks lets the next track play', gap('7', 'Play') == 0 and ev.state == 3)
+check('... and starts a device that stays stopped', gap('7', 'Play', then=0) == 1 and ev.state == 3)
+check('... and one that is paused by then', gap('7', 'Play', then=4) == 1 and ev.state == 3)
+check('a device that is not polled: Play between two tracks', gap('11', 'Play') == 0 and ev.state == 3)
+check('... Pause between two tracks', gap('11', 'Pause') == 1 and ev.state == 4)
+check('PlayPause takes the place of a Pause that waits', gap('7', 'Pause', 'PlayPause') == 1 and ev.state == 3)
+ev.state = 0
+is_state(playing='idle')
+check('Pause on a stopped device', reply(send('Pause'))['ok'])
+ev.state = 3
+time.sleep(1.2)
+check('... does not pause what is started next', ev.state == 3)
+ev.state = 0
+is_state(playing='playing')
+is_state(playing='idle')
+check('Play on a stopped device plays at once', reply(send('Play'))['ok'] and ev.state == 3)
+ev.state = 1
+ev.calls.clear()
+rs = [reply(send(c)) for c in ('Play', 'Pause')]
+check('a state the plugin does not know gets no toggle', ev.sets() == [] and all(r['ok'] is False and 'not known' in r['reason'] for r in rs))
+ev.state = 3
 ev.calls.clear()
 send('Next', 'press')
 send('Next', 'repeat')
@@ -422,6 +466,11 @@ check('the input in use is not selected again', reply(send('InputOptical'))['ok'
 ev.inputs[4] = ('TV } ] "Den"', 'RCA')
 check('an input by the name it was given', reply(send('Input:TV } ] "Den"'))['ok'] and ev.cur == 4)
 check('... reported', is_state(app='TV } ] "Den"'))
+ev.inputs[3] = ('RCA', 'SPDIF')
+ev.cur = 0
+check('an input renamed to the tag of another one does not take its place', reply(send('InputCoax'))['ok'] and ev.cur == 4)
+time.sleep(1.2)  # the plugin has seen the switch
+ev.inputs[3] = A6[3]
 r = reply(send('InputXlr'))
 check('an input this model does not have is refused', r['ok'] is False and 'no such input' in r['reason'] and ev.cur == 4)
 ev.cur = 0
