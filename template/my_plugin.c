@@ -14,6 +14,7 @@
  * keep the receive loop short (bounded network timeouts), state that must survive an update in
  * plg_data_dir(). */
 #include "plugin.h"
+#include "events.h"
 #include "wol.h"
 
 #define ID "my-plugin"

@@ -179,50 +179,6 @@ PLG_FN void plg_parse(const char *buf, plg_msg_t *m) {
     m->stale = m->is_repeat && t && plg_mono_ms() > t + PLG_STALE_REPEAT_MS;
 }
 
-/* An event of the Hub (manifest "events"; docs/PLUGINS.md of harmony-ng, "Events from the Hub"):
- * 1 and its name, 0 for a command. Ask this before plg_parse(): the data of an event can hold a
- * "command" of another device, so only the datagram's own "event" counts, not one further inside.
- * The fields of the data are then read with plg_json_str(buf, ...). An event has up to 4095 bytes:
- * the buffer of plg_recv() needs 4096. */
-PLG_FN int plg_event(const char *buf, char *name, size_t name_sz) {
-    int depth = 0;
-    name[0] = '\0';
-    for (const char *p = buf; *p; p++) {
-        if (*p == '{' || *p == '[') depth++;
-        else if (*p == '}' || *p == ']') depth--;
-        else if (*p == '"') {
-            const char *key = p++;
-            while (*p && *p != '"') p += *p == '\\' && p[1] ? 2 : 1;
-            if (!*p) return 0;
-            const char *v = p + 1;
-            while (*v == ' ') v++;
-            if (depth == 1 && *v == ':' && p - key == 6 && strncmp(key, "\"event\"", 7) == 0) {
-                for (v++; *v == ' '; v++) {}
-                size_t n = *v == '"' ? strcspn(v + 1, "\"") : 0;
-                if (n && n < name_sz) {
-                    memcpy(name, v + 1, n);
-                    name[n] = '\0';
-                }
-                return 1; /* also with a name this plugin has no room for: not a command */
-            }
-        }
-    }
-    return 0;
-}
-
-/* 1 when this Hub sends the event (HARMONY_EVENTS), for all devices or for the plugin's own. 0 on
- * older firmware too: the plugin then polls as before. */
-PLG_FN int plg_event_on(const char *name) {
-    const char *p = getenv("HARMONY_EVENTS");
-    size_t n = strlen(name);
-    while (p && *p) {
-        if (strncmp(p, name, n) == 0 && (p[n] == '\0' || p[n] == ',' || p[n] == ':')) return 1;
-        p = strchr(p, ',');
-        if (p) p++;
-    }
-    return 0;
-}
-
 /* A one-shot command (wake, launch, text) runs on tap or press: a remote button also sends
  * repeats and a release */
 PLG_FN int plg_once(const plg_msg_t *m) {
