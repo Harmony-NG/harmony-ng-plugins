@@ -729,10 +729,24 @@
           "platform": "v4-time64"
         },
         {
+          "version": "1.1.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-remote-v1.1.4/ps5-remote-plugin-v4-time64.tar.gz",
+          "sha256": "9947a79e58ece9fb36b0cee468d047bf828f301a79fe9d270586791831c1175c",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64"
+        },
+        {
           "version": "1.1.3",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-remote-v1.1.3/ps5-remote-plugin-linux-arm64.tar.gz",
           "sha256": "bdf08184c7fb5bad61a4b16f7e36275a82204fce0c60dfdabdb0653e024198f9",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64"
+        },
+        {
+          "version": "1.1.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-remote-v1.1.4/ps5-remote-plugin-linux-arm64.tar.gz",
+          "sha256": "cae803d3b334e51929d41293738ddff357fbfa34dc58c93dde039519282520c3",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64"
         },
         {
@@ -743,10 +757,24 @@
           "platform": "linux-armhf"
         },
         {
+          "version": "1.1.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-remote-v1.1.4/ps5-remote-plugin-linux-armhf.tar.gz",
+          "sha256": "0e4bd6b5542c0f208c1518040d98a7ac9388cc76b20da13d75820b7481b2e9e2",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf"
+        },
+        {
           "version": "1.1.3",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-remote-v1.1.3/ps5-remote-plugin-linux-x86_64.tar.gz",
           "sha256": "c7f293b9f743860458d72dabd9aef1dc1b77d03c4dcf5fca5868744a9da035a5",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64"
+        },
+        {
+          "version": "1.1.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-remote-v1.1.4/ps5-remote-plugin-linux-x86_64.tar.gz",
+          "sha256": "adf93e79ac9abbc494eb2a7c00a245aada1e6bcf8c202fe8ca9a7a565abe6581",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64"
         }
       ],
@@ -1291,30 +1319,30 @@
       "sha256": "9adf94e882cbbb6892fab4b930818bf9b3576c5952b9db01af13ab68592447c3",
       "next": [
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.0/weather-plugin-v4-time64.tar.gz",
-          "sha256": "8893ca397964aaea6d42eb0cdf60063a64a89844a402999eda1b4aec64a2e3a3",
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-v4-time64.tar.gz",
+          "sha256": "bcb4dd9f43e3d28d2248ec598ee5bbd245214b360fa7c41b6fbfa92a8b752b1f",
           "min_harmony_version": "4.1.0",
           "platform": "v4-time64"
         },
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.0/weather-plugin-linux-arm64.tar.gz",
-          "sha256": "5fa1d70532fa8f1a9c4b8709aecf283d1f063f7d034ef4fd64c05f62e20e2b43",
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-arm64.tar.gz",
+          "sha256": "3d6d7ca47451693ae252161b1e8b022a87c3c2f77733017abb18134eb8f76fe5",
           "min_harmony_version": "4.1.0",
           "platform": "linux-arm64"
         },
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.0/weather-plugin-linux-armhf.tar.gz",
-          "sha256": "b11ad208f73cf8833a3fe868d7a19d59dc4d671e648da2411b993dbb82c6771b",
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-armhf.tar.gz",
+          "sha256": "633e1002acea217b3f1cb635aa16e89cbe3e693073519ee0613d69901aa8aacb",
           "min_harmony_version": "4.1.0",
           "platform": "linux-armhf"
         },
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.0/weather-plugin-linux-x86_64.tar.gz",
-          "sha256": "d68a605ee6c11719f99a7a2a32eb5fff7fde2cb07ec3325f9a34c7026c6a7393",
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-x86_64.tar.gz",
+          "sha256": "7fb3cad68a128f235de6f4516a16c7a2b867ca34a76ca67b26bf43a4ce79df69",
           "min_harmony_version": "4.1.0",
           "platform": "linux-x86_64"
         }
