@@ -36,7 +36,13 @@ class Meteo:
         {'id': 1, 'name': 'Springfield', 'latitude': 39.80172, 'longitude': -89.64371, 'country_code': 'US', 'admin1_id': 5, 'postcodes': ['%05d' % i for i in range(300)],
          'country': 'United States', 'admin1': 'Illinois', 'admin2': 'Sangamon'},
         {'id': 2, 'name': 'Springfield', 'latitude': 37.21533, 'longitude': -93.29824, 'country_code': 'US', 'country': 'United States', 'admin1': 'Missouri'},
-        {'id': 3, 'name': 'Springfïeld', 'latitude': -37.5, 'longitude': 144.1, 'country_code': 'AU', 'country': 'Australia', 'admin1': 'Victoria'}]
+        {'id': 3, 'name': 'Springfïeld', 'latitude': -37.5, 'longitude': 144.1, 'country_code': 'AU', 'country': 'Australia', 'admin1': 'Victoria'},
+        {'id': 4, 'name': 'Springfield', 'latitude': 51.7, 'longitude': 0.5, 'country_code': 'GB', 'country': 'United Kingdom', 'admin1': 'England', 'admin2': 'Essex'},
+        {'id': 5, 'name': 'Springfield', 'latitude': 42.8, 'longitude': -80.9, 'country_code': 'CA', 'country': 'Canada', 'admin1': 'Ontario'},
+        {'id': 6, 'name': 'Springfield', 'latitude': 52.4, 'longitude': 4.9, 'country_code': 'NL', 'country': 'The Netherlands', 'admin1': 'North Holland'},
+        {'id': 7, 'name': 'Springfield', 'latitude': 41.0, 'longitude': 28.9, 'country_code': 'TR', 'country': 'Republic of Türkiye', 'admin1': 'Istanbul'},
+        {'id': 8, 'name': 'Springfield', 'latitude': -31.9, 'longitude': 115.8, 'country_code': 'AU', 'country': 'Australia', 'admin1': 'Western Australia'},
+        {'id': 9, 'name': 'Springfield', 'latitude': 22.3, 'longitude': 114.2, 'country_code': 'HK'}]
 
 
 class MeteoApi(http.server.BaseHTTPRequestHandler):
@@ -168,15 +174,19 @@ elif PART == 'places':
     HubApi.devices = [dev('Springfield, Missouri')]
     s = wait_for(lambda: last() and last()['available'] and last()['app'] == 'Springfield' and last(), 6) or {}
     check('a town in the named state is found', 'latitude=37.22&longitude=-93.30' in forecasts()[-1] and s.get('app') == 'Springfield')
-    for where, lat in (('Springfield', '39.80'), ('Springfield, mo', '37.22'), ('Springfield,Australia', '-37.50'), ('Springfield, AU', '-37.50'), ('Springfield, IL', '39.80')):
+    for where, lat in (('Springfield', '39.80'), ('Springfield, mo', '37.22'), ('Springfield,Australia', '-37.50'), ('Springfield, AU', '-37.50'), ('Springfield, IL', '39.80'),
+                       ('Springfield, UK', '51.70'), ('Springfield, Netherlands', '52.40'), ('Springfield, Turkey', '41.00'),
+                       ('Springfield, Hong Kong', '22.30'), ('Springfield, ON', '42.80'), ('Springfield, WA', '-31.90'), ('Springfield, usa', '39.80'), ('Springfield, MO, USA', '37.22'),
+                       ('Springfield, Essex, England, UK', '51.70'), ('Springfield , Ontario , Canada ,', '42.80')):
         n = len(forecasts())
         place(dev(where))
         wait_for(lambda: len(forecasts()) > n, 4)
         check('%r is at %s' % (where, lat), 'latitude=%s&' % lat in forecasts()[-1])
-    place(dev('Springfield, Texas'))
-    n = len(forecasts())
-    time.sleep(1)
-    check('a town that is not there gets no other weather', len(forecasts()) == n and last()['available'] is False)
+    for where in ('Springfield, Texas', 'Springfield, Texas, USA', 'Springfield, MO, Canada'):
+        n = len(forecasts())
+        place(dev(where))
+        time.sleep(1.5)
+        check('%r is not there and gets no other weather' % where, len(forecasts()) == n and last()['available'] is False)
     check('the log says why', p.logged('no such town for device 21'))
     place(dev('São Paulo & co=1'))
     check('odd letters are escaped in the search', any('name=S%C3%A3o%20Paulo%20%26%20co%3D1&count' in c for c in Meteo.calls))

@@ -11,15 +11,18 @@ state of its device, and the app reads that state.
 ## Setup
 
 1. Install this plugin (Harmony-NG 4.1.0 or newer).
-2. Device Studio > Add Device > **Weather**. Enter the town, and set the device's state source to the
-   plugin. The weather is there within about a minute.
-3. Install the Weather app on the remote (**Remote plugins**).
+2. Device Studio > Add Device > **Weather**. Enter the town.
+3. In that device's settings, set where its state comes from to **Its plugin reports it**. Without this
+   the Hub throws the weather away, and its log says `state source is assumed`.
+4. Install the Weather app on the remote: Settings > Remotes > your remote > **Themes and apps** >
+   Apps. This plugin only fetches the weather, the app shows it. On the remote, tap the gear, then
+   Apps > Weather.
 
 The device has nothing to control, so it can be hidden on the remotes.
 
 | Field | Default | What |
 |---|---|---|
-| `place` | | A town (`Paris, France`; in the US also `Springfield, IL`), a ZIP or postal code, or `latitude,longitude` |
+| `place` | | A town, alone or with its state and country (`Paris, France`; `Leeds, UK`; `Dallas, TX, USA`; `Toronto, ON`), a ZIP or postal code (in the UK its first half, `SW1A`), or `latitude,longitude` |
 | `label` | empty | The name the remote shows. Empty: the town's name |
 | `celsius` | off | On: Celsius and km/h. Off: Fahrenheit and mph |
 

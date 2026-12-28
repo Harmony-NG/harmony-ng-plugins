@@ -1,7 +1,7 @@
 {
   "id": "weather",
   "name": "Weather",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "guyp2k",
