@@ -288,6 +288,7 @@ class FakePS5:
         self.probe_enabled = False
         self.probe_sock = None
         self.ctrl_delay_s = 0.0  # slows the handshake so commands arrive while it runs
+        self.refuse_inits = 0  # a PS5 that is still starting: this many session requests are refused
         self.stop_flag = False
         self.lock = threading.Lock()
 
@@ -491,6 +492,11 @@ class FakePS5:
         expected_rk = self.regist_key.encode().hex()
         if hdrs.get('rp-registkey', '').lower() != expected_rk.lower():
             conn.sendall(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n')
+            return
+        if self.refuse_inits > 0:
+            self.refuse_inits -= 1
+            conn.sendall(b'HTTP/1.1 503 Service Unavailable\r\nRP-Application-Reason: 80108b15\r\n'
+                         b'Content-Length: 0\r\n\r\n')
             return
         nonce = os.urandom(16)
         amb = bytearray(16)
@@ -868,6 +874,30 @@ def main():
                           lambda: [b for b, down in ps5.buttons_history if down] == ['Up', 'Left', 'Right']
                           and ('Right', False) in ps5.buttons_history,
                           timeout=5))
+
+        print('[*] 4d. A late session: Connect tries again, and the taps keep the waits between them')
+        for title, refuse, delay in (('refused twice', 2, 0.0), ('slow answer', 0, 1.5)):
+            disc_before_l = sum(1 for e in ps5.events if e[0] == 'TAK_DISCONNECT')
+            plg.send('Disconnect', **base_cfg)
+            fake_ws.wait_for(lambda: sum(1 for e in ps5.events if e[0] == 'TAK_DISCONNECT') > disc_before_l, 3)
+            ps5.buttons_history.clear()
+            ps5.button_seq_seen = None
+            ps5.refuse_inits, ps5.ctrl_delay_s = refuse, delay
+            plg.send('Connect', id='conn-late', **base_cfg)
+            for key in ('Up', 'Right', 'Cross'):
+                time.sleep(0.5)
+                plg.send(key, **base_cfg)
+            seen = []
+            for key in ('Up', 'Right', 'Cross'):
+                fake_ws.wait_for(lambda: (key, True) in ps5.buttons_history, 6)
+                seen.append(time.monotonic())
+            reply_late = json.loads(hub_sock.recv(1024).decode())
+            ps5.ctrl_delay_s = 0.0
+            fake_ws.check(f'{title}: Connect replies ok:true in the end', reply_late == {'id': 'conn-late', 'ok': True})
+            fake_ws.check(f'{title}: no tap is lost, in order',
+                          [b for b, down in ps5.buttons_history if down] == ['Up', 'Right', 'Cross'])
+            fake_ws.check(f'{title}: the taps are 0.5 s apart, as they were sent',
+                          all(b - a > 0.35 for a, b in zip(seen, seen[1:])))
 
         print('[*] 5. Idle timeout disconnect & PowerOff goto_bed')
         fake_ws.check('Idle timeout disconnects Takion cleanly',

@@ -38,6 +38,13 @@
 #ifndef PS5_PEND_MAX_GAP_MS
 #define PS5_PEND_MAX_GAP_MS 10000
 #endif
+/* Connect tries again for this long: a PS5 that wakes up refuses or ignores the first attempts */
+#ifndef PS5_CONNECT_WINDOW_MS
+#define PS5_CONNECT_WINDOW_MS 30000
+#endif
+#ifndef PS5_CONNECT_RETRY_MS
+#define PS5_CONNECT_RETRY_MS 1000
+#endif
 
 typedef enum {
     PS5_PEND_NONE = 0,
@@ -62,13 +69,29 @@ typedef struct {
     uint64_t deadline_ms;
 } ps5_wake_runner_t;
 
+/* A Connect that is not done: armed until the session is up or the time is over */
+typedef struct {
+    int armed;
+    int waiting; /* between two attempts */
+    char host[128];
+    ps5_creds_t creds;
+    uint64_t next_ms;
+    uint64_t deadline_ms;
+} ps5_connect_t;
+
 static ps5_session_t g_sess;
+static ps5_connect_t g_conn;
 static ps5_wake_runner_t g_wake;
 static ps5_pending_t g_pend_q[PS5_PEND_MAX];
 static int g_pend_head = 0;
 static int g_pend_count = 0;
 static uint64_t g_pend_last_ms = 0;
 static uint64_t g_pend_next_ms = 0;
+static uint64_t g_msg_ms = 0;  /* when the Hub sent the command that is handled now */
+/* After a Connect the commands keep the times between them that the Hub sent them with, also when
+ * the session came up late: g_pend_last_ms is when the last one was sent, g_exec_ms when it ran */
+static int g_paced = 0;
+static uint64_t g_exec_ms = 0;
 static plg_msg_t g_connect_reply;
 static int g_sock = -1;
 static uint32_t g_held_btn = 0;
@@ -88,6 +111,7 @@ static void clear_pending(void) {
     g_pend_count = 0;
     g_pend_last_ms = 0;
     g_pend_next_ms = 0;
+    g_paced = 0;
 }
 
 static void reply_connect_waiter(int sock, int ok, const char *reason) {
@@ -97,14 +121,41 @@ static void reply_connect_waiter(int sock, int ok, const char *reason) {
     }
 }
 
+/* The Hub's "ts" (CLOCK_MONOTONIC ms). The time of the read is later when a connection attempt held
+ * up the loop: commands that came meanwhile would lose the waits between them. */
+static uint64_t sent_ms(const char *buf) {
+    char ts[24] = "";
+    plg_json_str(buf, "ts", ts, sizeof(ts));
+    uint64_t now = plg_mono_ms(), t = strtoull(ts, NULL, 10);
+    return t && t < now ? t : now;
+}
+
+/* 1 when the command that is handled now is due later, so that the wait before it stays whole */
+static int paced_early(uint64_t now) {
+    if (!g_paced || g_msg_ms <= g_pend_last_ms) return 0;
+    uint64_t gap = g_msg_ms - g_pend_last_ms;
+    if (gap > PS5_PEND_MAX_GAP_MS) {
+        g_paced = 0;
+        return 0;
+    }
+    return g_exec_ms + gap > now;
+}
+
+/* The command that is handled now runs at once */
+static void paced_note(uint64_t now) {
+    if (!g_paced) return;
+    g_pend_last_ms = g_msg_ms;
+    g_exec_ms = now;
+}
+
 static void enqueue_pending(ps5_pend_kind_t kind, uint32_t btn, const char *text) {
-    uint64_t now = plg_mono_ms();
     uint64_t gap = 0;
-    if (g_pend_count > 0 && now >= g_pend_last_ms) {
-        gap = now - g_pend_last_ms;
+    if ((g_pend_count > 0 || g_paced) && g_msg_ms >= g_pend_last_ms) {
+        gap = g_msg_ms - g_pend_last_ms;
         if (gap > PS5_PEND_MAX_GAP_MS) gap = PS5_PEND_MAX_GAP_MS;
     }
-    g_pend_last_ms = now;
+    g_pend_last_ms = g_msg_ms;
+    if (g_pend_count == 0) g_pend_next_ms = g_paced ? g_exec_ms + gap : 0;
 
     if (g_pend_count >= PS5_PEND_MAX) {
         /* Queue full: drop oldest item so the newest command still runs. */
@@ -125,6 +176,7 @@ static void enqueue_pending(ps5_pend_kind_t kind, uint32_t btn, const char *text
 
 static void cancel_tasks(void) {
     memset(&g_wake, 0, sizeof(g_wake));
+    memset(&g_conn, 0, sizeof(g_conn));
     clear_pending();
 }
 
@@ -274,6 +326,8 @@ static int ensure_session_async(const char *host, const ps5_creds_t *creds, char
         g_sess.creds = *creds;
         return 0;
     }
+    if (g_conn.waiting && plg_streq(g_conn.host, host)) return 0; /* step_connect() tries again */
+    memset(&g_conn, 0, sizeof(g_conn));
     /* A new session replaces the one a Connect may still be waiting on */
     reply_connect_waiter(g_sock, 0, "superseded");
     release_active_keys();
@@ -282,6 +336,36 @@ static int ensure_session_async(const char *host, const ps5_creds_t *creds, char
         return -1;
     }
     return 0;
+}
+
+/* Another attempt helps, unless the PS5 refuses this Hub or has to be set up first */
+static int connect_may_retry(const char *why) {
+    static const char *const final[] = {"0x80108b09", "0x80108b02", "0x80108b11", "0x80108bff", "login_pin",
+                                        "credentials"};
+    for (size_t i = 0; i < sizeof(final) / sizeof(final[0]); i++)
+        if (strstr(why, final[i])) return 0;
+    return 1;
+}
+
+/* A Connect's attempt failed: 1 when there is another one */
+static int connect_again(const char *why) {
+    uint64_t now = plg_mono_ms();
+    if (!g_conn.armed || !connect_may_retry(why) || now + PS5_CONNECT_RETRY_MS >= g_conn.deadline_ms) return 0;
+    printf("[*] %s: Connect tries again: %s\n", PS5_PLUGIN_ID, why);
+    g_conn.waiting = 1;
+    g_conn.next_ms = now + PS5_CONNECT_RETRY_MS;
+    return 1;
+}
+
+static void step_connect(void) {
+    if (!g_conn.waiting || plg_mono_ms() < g_conn.next_ms) return;
+    g_conn.waiting = 0;
+    char err[256];
+    if (ps5_session_open(&g_sess, g_conn.host, g_sess_port, g_stream_port, &g_conn.creds, 4000, err, sizeof(err)) == 0 ||
+        connect_again(err)) return;
+    printf("[-] %s: %s\n", PS5_PLUGIN_ID, err);
+    reply_connect_waiter(g_sock, 0, err);
+    cancel_tasks();
 }
 
 static void exec_pending_item(const ps5_pending_t *p, uint64_t now) {
@@ -305,11 +389,12 @@ static void exec_pending_item(const ps5_pending_t *p, uint64_t now) {
 }
 
 static void schedule_next_pending(uint64_t now) {
+    g_exec_ms = now;
     if (g_pend_count > 0) {
         g_pend_next_ms = now + g_pend_q[g_pend_head].gap_ms;
     } else {
         g_pend_next_ms = 0;
-        g_pend_last_ms = 0;
+        if (!g_paced) g_pend_last_ms = 0;
     }
 }
 
@@ -358,7 +443,13 @@ static void flush_pending_on_connect(void) {
 
     /* Commands queued during the handshake go first, in order; a hold waits behind them */
     if (g_pend_count == 0) {
+        g_pend_last_ms = now;
+        g_exec_ms = now;
         send_deferred_hold(now);
+        return;
+    }
+    if (g_paced) { /* the wait after the Connect counts from now */
+        g_pend_next_ms = now + g_pend_q[g_pend_head].gap_ms;
         return;
     }
     if (!pending_queue_blocked()) {
@@ -492,6 +583,7 @@ static void handle_command(int sock, const char *buf) {
         return;
     }
 
+    g_msg_ms = sent_ms(buf);
     long idle_s = plg_json_int(buf, "idle_timeout_s", PS5_DEFAULT_IDLE_S);
     g_idle_timeout_s = idle_s < 0 ? 0 : idle_s;
     long probe_port = plg_json_int(buf, "probe_port", 9021);
@@ -539,12 +631,22 @@ static void handle_command(int sock, const char *buf) {
         /* Keep the command queue: Connect in the middle of a sequence must not drop its steps */
         memset(&g_wake, 0, sizeof(g_wake));
         int sret = ensure_session_async(m.host, &creds, err, sizeof(err));
+        if (sret <= 0) {
+            snprintf(g_conn.host, sizeof(g_conn.host), "%s", m.host);
+            g_conn.creds = creds;
+            g_conn.armed = 1;
+            g_conn.deadline_ms = plg_mono_ms() + PS5_CONNECT_WINDOW_MS;
+            if (sret < 0 && connect_again(err)) sret = 0;
+        }
         if (sret < 0) {
             printf("[-] %s: %s\n", PS5_PLUGIN_ID, err);
+            memset(&g_conn, 0, sizeof(g_conn));
             plg_reply(sock, &m, 0, err);
         } else if (sret > 0) {
             plg_reply(sock, &m, 1, NULL);
         } else {
+            g_paced = 1;
+            if (g_pend_count == 0) g_pend_last_ms = g_msg_ms;
             reply_connect_waiter(sock, 0, "superseded");
             if (m.id[0]) g_connect_reply = m;
         }
@@ -610,10 +712,11 @@ static void handle_command(int sock, const char *buf) {
             printf("[-] %s: %s\n", PS5_PLUGIN_ID, err);
             return;
         }
-        if (sret == 0 || g_pend_count > 0) {
+        if (sret == 0 || g_pend_count > 0 || paced_early(plg_mono_ms())) {
             enqueue_pending(PS5_PEND_GO_HOME, 0, NULL);
             return;
         }
+        paced_note(plg_mono_ms());
         if (ps5_session_go_home(&g_sess) != 0) {
             printf("[-] %s: GoHome failed on %s\n", PS5_PLUGIN_ID, m.host);
         }
@@ -628,10 +731,11 @@ static void handle_command(int sock, const char *buf) {
             printf("[-] %s: %s\n", PS5_PLUGIN_ID, err);
             return;
         }
-        if (sret == 0 || g_pend_count > 0) {
+        if (sret == 0 || g_pend_count > 0 || paced_early(plg_mono_ms())) {
             enqueue_pending(PS5_PEND_TEXT, 0, m.command + 5);
             return;
         }
+        paced_note(plg_mono_ms());
         (void)ps5_session_send_text(&g_sess, m.command + 5, 1);
         return;
     }
@@ -692,6 +796,7 @@ static void handle_command(int sock, const char *buf) {
     }
 
     g_sess.last_cmd_ms = now;
+    if ((m.is_press || m.is_repeat) && g_pend_count == 0) g_paced = 0; /* a person's key: at once */
     if ((m.is_press || m.is_repeat) && g_pend_count > 0) {
         /* Commands are still queued: the hold waits for them (send_deferred_hold) */
         if (g_held_btn != btn) {
@@ -738,9 +843,10 @@ static void handle_command(int sock, const char *buf) {
             }
             g_held_start_ms = 0;
         }
-    } else if (g_pend_count > 0) {
+    } else if (g_pend_count > 0 || paced_early(now)) {
         enqueue_pending(PS5_PEND_TAP, btn, NULL);
     } else {
+        paced_note(now);
         /* Tap: release any prior tap/hold, press now, schedule release in PS5_TAP_RELEASE_MS */
         release_active_keys();
         (void)ps5_session_set_button(&g_sess, btn, 1);
@@ -762,6 +868,10 @@ static int next_loop_timeout_ms(void) {
     }
     if (g_tap_btn) {
         int rem = g_tap_release_ms > now ? (int)(g_tap_release_ms - now) : 0;
+        if (rem < timeout) timeout = rem;
+    }
+    if (g_conn.waiting) {
+        int rem = g_conn.next_ms > now ? (int)(g_conn.next_ms - now) : 0;
         if (rem < timeout) timeout = rem;
     }
     if (g_wake.active) {
@@ -821,13 +931,16 @@ int main(int argc, char **argv) {
         ps5_session_pump(&g_sess);
         if (prev_state != PS5_SESS_CONNECTED && g_sess.state == PS5_SESS_CONNECTED) {
             printf("[+] %s: Remote Play session connected to %s\n", PS5_PLUGIN_ID, g_sess.host);
+            memset(&g_conn, 0, sizeof(g_conn));
             reply_connect_waiter(sock, 1, NULL);
             flush_pending_on_connect();
         }
         if (g_sess.state == PS5_SESS_ERROR) {
             printf("[-] %s: %s\n", PS5_PLUGIN_ID, g_sess.last_err);
-            reply_connect_waiter(sock, 0, g_sess.last_err[0] ? g_sess.last_err : "connect_failed");
-            cancel_tasks();
+            if (!connect_again(g_sess.last_err)) {
+                reply_connect_waiter(sock, 0, g_sess.last_err[0] ? g_sess.last_err : "connect_failed");
+                cancel_tasks();
+            }
             g_held_btn = 0;
             g_held_sent = 0;
             g_held_start_ms = 0;
@@ -856,6 +969,7 @@ int main(int argc, char **argv) {
 
         step_pending_queue();
         step_wake_runner();
+        step_connect();
 
         if (g_idle_timeout_s > 0 && g_sess.state == PS5_SESS_CONNECTED &&
             !g_held_btn && !g_tap_btn && !g_pend_count && !g_wake.active &&
