@@ -168,6 +168,8 @@ only the plugins that the change needs (`scripts/changed_plugins.py`):
 | anything else (`common/`, the rest of the scripts, the workflows), or a run by hand | every plugin |
 
 A push to `main` is compared with the last commit whose run succeeded.
+On pull requests of `iranl`, idle self-hosted runners take the first jobs (never a Rust build),
+and GitHub's runners the others. That needs the secret `RUNNER_CHECK_TOKEN`; without it, all run on GitHub's.
 The host tests run in up to six groups at the same time; with `HOST_GROUP=2 HOST_GROUPS=6` in
 front, the local command above runs one of them. It fetches the Bootlin MIPS
 uClibc toolchains of both Hub platforms (pinned by SHA-256) and BearSSL (pinned commit), and uploads
