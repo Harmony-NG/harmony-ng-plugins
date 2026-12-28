@@ -1,6 +1,6 @@
 # Sony BRAVIA Theatre (`sony-bravia-theatre`)
 
-Control Sony BRAVIA Theatre soundbars and home theatre systems. Tested on the Sony BRAVIA Theatre Quad (HT-A9M2), with expected compatibility for BRAVIA Theatre A9, BRAVIA Theatre Bar 8 and BRAVIA Theatre Bar 9. Uses local TCP control port 33336, with live state.
+Control Sony BRAVIA Theatre soundbars and home theatre systems. Tested on the Sony BRAVIA Theatre Quad (HT-A9M2), with expected compatibility for HT-A9, BRAVIA Theatre Bar 8 and BRAVIA Theatre Bar 9. Uses local TCP control port 33336, with live state.
 
 The plugin is developed in [pimw1/sony-bravia-theatre](https://github.com/pimw1/sony-bravia-theatre).
 
@@ -19,7 +19,7 @@ The plugin is developed in [pimw1/sony-bravia-theatre](https://github.com/pimw1/
 | Model | Status |
 | --- | --- |
 | BRAVIA Theatre Quad (HT-A9M2) | Tested on the real device |
-| BRAVIA Theatre A9 (HT-A9) | Expected to work, not tested |
+| HT-A9 | Expected to work, not tested |
 | BRAVIA Theatre Bar 8 (HT-A8000) | Expected to work, not tested |
 | BRAVIA Theatre Bar 9 (HT-A9000) | Expected to work, not tested |
 
@@ -32,6 +32,7 @@ catalogue, in the device's list of commands.
 | --- | --- | --- |
 | `PowerOn`, `PowerOff` | Turns the system on or off | Default |
 | `VolumeUp`, `VolumeDown` | Volume, one step; repeats while the key is held | Default |
+| `Volume` | Sets the volume to a number from 0 to 100 | Default |
 | `Mute` | Mutes the sound, or turns it back on when it is muted | Default |
 | `InputTV` | Selects the TV (eARC) input | Default |
 | `InputHDMI` | Selects the HDMI input | Default |
@@ -77,7 +78,10 @@ The details below were measured on the Quad (HT-A9M2).
 - **Standby.** Only `PowerOn` turns the system on. In standby, all commands but `PowerOn` and `PowerOff` fail with
   `device is in standby`.
 - **Replaced commands.** A later input replaces a different one that is still waiting. `PowerOff` cancels waiting inputs,
-  volume steps and settings.
+  volume commands and settings.
+- **Volume.** `Volume` sends its number once and reads the volume back. A number outside 0 to 100, or anything that is
+  not a whole number, is refused and nothing is sent. Harmony-NG sends 0 when a command is used without a number, so
+  always give one.
 - **Live state.** Power, volume, mute and input are reported to Harmony-NG, also when they are changed with Sony's remote or
   app. The input is empty in standby, during a start, and for other sources such as Spotify, Bluetooth and AirPlay.
 
@@ -88,7 +92,7 @@ The details below were measured on the Quad (HT-A9M2).
   step does nothing and succeeds.
 - **Mute.** The current state is read first, and the opposite is sent once. If the state cannot be read, or keeps
   changing, nothing is sent and the command fails.
-- **Never sent twice.** If the connection is lost during a step or `Mute`, it is not sent again. One that failed may
+- **Never sent twice.** If the connection is lost during a step, `Volume` or `Mute`, it is not sent again. One that failed may
   therefore have been carried out: check before you send it again.
 - **Lower priority.** Power, volume and input go first; a setting waits until none of them is left.
 - **Read when needed.** Settings are read once after a start, and again when the system reports a change or a command

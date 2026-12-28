@@ -136,7 +136,7 @@ typedef struct {
     int kind, step;
     plg_msg_t m;              /* for the reply */
     int done;                 /* replied; it leaves the queue when no answer is outstanding */
-    int target;               /* the input, or the volume a step goes to (-1: not read yet) */
+    int target;               /* the input, or the volume (-1: a step, from the volume that is read first) */
     int delta;
     int feature;              /* OP_SETTING: which one. With a delta it is a level's step or a toggle */
     int conflicts;            /* a step: reads contradicted by a notification */
@@ -991,7 +991,16 @@ static void add_op(tquad_t *d, const plg_msg_t *m, int kind, int target, int del
     connect_start(d); /* without a connection: now, whatever the retry interval; a failure is for carry_over */
 }
 
-static void dev_command(tquad_t *d, const plg_msg_t *m) {
+/* The "value" of a Volume, -1 when it is not a whole number from 0 to VOLUME_MAX. A value that is missing or
+ * no number must not count as 0, as it does in plg_msg_t: that would be silence. */
+static int volume_value(const char *buf) {
+    char v[32], *end;
+    plg_json_str(buf, "value", v, sizeof(v));
+    long n = strtol(v, &end, 10);
+    return end == v || *end || n < 0 || n > VOLUME_MAX ? -1 : (int)n;
+}
+
+static void dev_command(tquad_t *d, const plg_msg_t *m, const char *buf) {
     const char *c = m->command;
     int up = plg_streq(c, "VolumeUp");
     if (up || plg_streq(c, "VolumeDown")) {
@@ -1010,7 +1019,11 @@ static void dev_command(tquad_t *d, const plg_msg_t *m) {
     else if (plg_streq(c, "PowerOff")) add_op(d, m, OP_OFF, 0, 0);
     else if (plg_streq(c, "InputTV")) add_op(d, m, OP_INPUT, IN_TV, 0);
     else if (plg_streq(c, "InputHDMI")) add_op(d, m, OP_INPUT, IN_HDMI, 0);
-    else {
+    else if (plg_streq(c, "Volume")) {
+        int n = volume_value(buf);
+        if (n < 0) plg_reply(s_hub, m, 0, "volume out of range (a whole number from 0 to 100)");
+        else add_op(d, m, OP_VOLUME, n, 0);
+    } else {
         printf("[-] " ID ": unknown command '%s'\n", c);
         plg_reply(s_hub, m, 0, "unknown command");
     }
@@ -1568,7 +1581,7 @@ static void hub_datagram(const char *buf) {
         d->port = port > 0 && port <= 65535 ? (int)port : DEFAULT_PORT;
     }
     if (!d || !d->host[0]) plg_reply(s_hub, &m, 0, "no host configured");
-    else dev_command(d, &m);
+    else dev_command(d, &m, buf);
 }
 
 int main(int argc, char **argv) {

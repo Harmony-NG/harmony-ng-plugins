@@ -36,6 +36,7 @@ class FakeQuad:
         self.revert_after = None                        # an input set goes back to tv after so long
         self.lie = False                                # an input notification that is not true
         self.off_on_input = False
+        self.vol_fault = None                           # of each volume set: 'lost', 'ERR', 'ignored', 'done, ERR' or 'done, lost'
         self.lose_on = self.lose_on_ack = 0             # so many PowerOn requests lost / carried out without ACK
         self.lose_reads = self.err_reads = 0            # so many reads unanswered / answered ERR
         self.err_hold = None                            # (from, until): the first ERR to a command's read after from waits until
@@ -220,6 +221,12 @@ class FakeQuad:
                 self.err_sets -= 1
                 self.tx(c, {'id': m['id'], 'type': 'result', 'value': 'ERR'})
                 self.later(0.04, lambda: self.set(I, m['value']))
+                return
+            if f == V and self.vol_fault:
+                if 'lost' not in self.vol_fault:
+                    self.tx(c, {'id': m['id'], 'type': 'result', 'value': 'ERR' if 'ERR' in self.vol_fault else 'ACK'})
+                if 'done' in self.vol_fault:
+                    self.later(0.01, lambda: self.set(V, int(m['value'])))
                 return
             nak = self.nak
             self.nak = max(0, nak - 1)
@@ -604,9 +611,8 @@ def volume(name):
     b.check('29', b.q.s[V] == 29, b.q.s)
     b.ok('VolumeDown', b.send('VolumeDown'))
     b.check('28', b.q.s[V] == 28, b.q.s)
-    b.fails('there is no Volume', b.send('Volume', value=20), 'unknown command')
-    b.check('nothing was sent for it', b.q.s[V] == 28 and len(b.q.sets(V)) == 2, b.q.sets(V))
-    b.q.set(V, 20)
+    b.ok('Volume 20', b.send('Volume', value=20))
+    b.check('20', b.q.s[V] == 20 and len(b.q.sets(V)) == 3, b.q.sets(V))
     b.send('VolumeUp', 'press')
     for _ in range(5):
         time.sleep(0.1)
@@ -2188,21 +2194,24 @@ def manifest(name):
     """what the manifest offers, and that the plugin knows each of them"""
     b = Bench(name)
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manifest.json')) as f:
-        d = json.load(f)['device_definition']
+        m = json.load(f)
+    d = m['device_definition']
     names = [[c['name'] for c in d[k]] for k in ('default_commands', 'optional_commands')]
     optional = [x + y for x in ('HdmiCec', 'AutoStandby') for y in ('On', 'Off')]
     b.check('CEC and auto standby are optional only', names[1] == optional and not set(optional) & set(names[0]), names)
     b.check('each name once', len(set(names[0] + names[1])) == len(names[0] + names[1]), names)
     b.check('key codes', all(c['keyCode'] == 'PLUGIN:%s:%s' % (ID, c['name']) for k in d if k.endswith('_commands') for c in d[k]))
     b.check('the default commands', names[0] == [
-        'PowerOn', 'PowerOff', 'VolumeUp', 'VolumeDown', 'Mute', 'InputTV', 'InputHDMI', 'RearLevelUp', 'RearLevelDown', 'BassUp',
+        'PowerOn', 'PowerOff', 'VolumeUp', 'VolumeDown', 'Volume', 'Mute', 'InputTV', 'InputHDMI', 'RearLevelUp', 'RearLevelDown', 'BassUp',
         'BassDown',
         'VoiceEnhancerOn', 'VoiceEnhancerOff', 'SoundFieldOn', 'SoundFieldOff', 'NightModeOn', 'NightModeOff'], names[0])
-    b.check('none takes a number', not [c for k in d if k.endswith('_commands') for c in d[k] if 'range' in c])
+    b.check('only Volume takes a number', [(c['name'], c['range']) for k in d if k.endswith('_commands') for c in d[k] if 'range' in c] == [
+        ('Volume', [0, 100])])
+    b.check('platform', m.get('platform') == 'v4-time64', m)
     ids = [(n, b.send(n)) for n in names[0] + names[1] if not n.startswith('Power')]
     b.check('all known', all('unknown' not in b.reply(i, 12)[2] and b.reply(i)[1] is not None or 'too many' in b.reply(i)[2]
                              for n, i in ids), b.replies)
-    for n in ('Volume', 'MuteOn', 'MuteOff', 'MuteToggle', 'RearLevel', 'BassLevel', 'BassMin', 'BassMid', 'BassMax'):
+    for n in ('SetVolume', 'MuteOn', 'MuteOff', 'MuteToggle', 'RearLevel', 'BassLevel', 'BassMin', 'BassMid', 'BassMax'):
         b.fails('there is no ' + n, b.send(n, value=1), 'unknown command')
     b.end()
 
@@ -2938,12 +2947,149 @@ def mute_connection(name):
         b.end(power_on=1)
 
 
+def volumes(b):
+    return [x[3] for x in b.q.sets(V)]
+
+
+def volume_set(name):
+    """Volume: power read, one set, read back, for low, middle and highest values"""
+    b = Bench(name)
+    for n in (0, 1, 7, 50, 99, 100, 28, 28):
+        b.q.log.clear()
+        b.q.raw.clear()
+        b.ok('Volume %d' % n, b.send('Volume', value=n))
+        sent = [x for x in b.q.raw if '"set"' in x]
+        b.check('the exact line, once', len(sent) == 1 and sent[0] == '{"id":%d,"type":"set","feature":"main.volumestep","value":%d}' % (
+            json.loads(sent[0])['id'], n), sent)
+        b.check('power, set, read back', [x[1:3] for x in b.q.log][:3] == [('get', P), ('set', V), ('get', V)], b.q.log)
+        b.check('the Quad has it', b.q.s[V] == n, b.q.s)
+        b.check('the Hub is told', wait_for(lambda: b.last().get('volume') == n / 100, 3), b.last())
+    b.q.log.clear()
+    for a in ('press', 'repeat', 'repeat', 'release'):
+        b.send('Volume', a, value=33, rid=False)
+    b.check('a held key', wait_for(lambda: b.q.s[V] == 33))
+    time.sleep(0.3)
+    b.check('one set for it', volumes(b) == [33], b.q.sets())
+    b.check('nothing else changed', {x[2] for x in b.q.sets()} == {V}, b.q.sets())
+    b.end()
+
+
+def volume_invalid(name):
+    """no whole number from 0 to 100: refused, and nothing is sent. No number at all is not 0"""
+    b = Bench(name)
+    for v in (-1, 101, 1000, 2 ** 31, 2 ** 32 + 20, 10 ** 25, -10 ** 25, 20.5, '', 'loud', '20x', None, True, [20], {}):
+        b.fails('Volume %r' % (v,), b.send('Volume', value=v), 'out of range')
+    b.n += 1
+    b.p.send('Volume', id='r%d' % b.n, device_id='7', device_name='Quad', config=b.cfg)
+    b.fails('without a value', 'r%d' % b.n, 'out of range')
+    b.check('nothing sent, still 28', not b.q.sets() and b.q.s[V] == 28, b.q.sets())
+    b.ok('and works after them', b.send('Volume', value=30))
+    b.check('30, one set', volumes(b) == [30] and b.q.s[V] == 30, b.q.sets())
+    b.end()
+
+
+def volume_faults(name):
+    """each kind of answer to the set: sent once, and the volume that is read back is the result"""
+    b = Bench(name)
+    for fault, reason in (('ignored', 'volume did not change'), ('ERR', 'refused the command'), ('lost', 'volume did not change')):
+        b.q.vol_fault = fault
+        b.q.log.clear()
+        b.fails('set: ' + fault, b.send('Volume', value=60), reason)
+        b.check('sent once, still 28', volumes(b) == [60] and b.q.s[V] == 28, b.q.sets())
+    b.q.vol_fault = 'done, lost'
+    b.q.log.clear()
+    b.ok('set: done, lost', b.send('Volume', value=61))
+    b.check('sent once, 61', volumes(b) == [61] and b.q.s[V] == 61, b.q.sets())
+    b.q.vol_fault = None
+    b.q.log.clear()
+    b.q.err_reads = 1
+    b.fails('the power cannot be read', b.send('Volume', value=62), 'refused the status request')
+    b.check('nothing sent', not b.q.sets() and b.q.s[V] == 61, b.q.sets())
+    b.ok('the next works', b.send('Volume', value=62))
+    b.check('62', volumes(b) == [62] and b.q.s[V] == 62, b.q.sets())
+    b.end()
+
+
+def volume_connection(name):
+    """a lost connection: it fails, is not sent again, and the next one works"""
+    b = Bench(name)
+    for fault, state in (('lost', 28), ('done, lost', 40)):
+        b.q.vol_fault = fault
+        b.q.log.clear()
+        i = b.send('Volume', value=40)
+        b.check('it was sent', wait_for(lambda: volumes(b), 5))
+        time.sleep(0.05)
+        b.q.vol_fault = None
+        b.q.drop()
+        b.fails('set %s, connection lost' % fault, i, 'connection lost')
+        b.check('connected again, the state is read', wait_for(lambda: b.last().get('available') and b.last().get('volume') == state / 100, 8), b.last())
+        b.check('not sent again', volumes(b) == [40] and b.q.s[V] == state, b.q.sets())
+    b.q.log.clear()
+    b.ok('the next works', b.send('Volume', value=41))
+    b.check('41, one set', volumes(b) == [41] and b.q.s[V] == 41, b.q.sets())
+    b.q.drop()
+    b.ok('right after a lost connection', b.send('Volume', value=42))
+    b.check('42', b.q.s[V] == 42 and volumes(b) == [41, 42], b.q.sets())
+    b.end()
+
+
+def volume_power(name):
+    """refused in standby, after the start behind a PowerOn, cancelled by PowerOff, not kept for the next start"""
+    b = Bench(name, power='off')
+    b.fails('in standby', b.send('Volume', value=50), STANDBY)
+    b.check('nothing sent', not b.q.sets(), b.q.sets())
+    on, i, j = b.send('PowerOn'), b.send('Volume', value=50), b.send('InputTV')
+    b.ok('PowerOn', on)
+    b.ok('Volume behind it', i)
+    b.ok('and the input behind that', j)
+    b.check('once, after the start', volumes(b) == [50] and b.q.sets(V)[0][0] - b.q.on_at >= 1.0 and b.q.s[V] == 50, b.q.sets())
+    b.check('in order', [x[2] for x in b.q.sets()][:3] == [P, V, I], b.q.sets())
+    off = b.send('PowerOff')
+    late = b.send('Volume', value=70)
+    b.ok('PowerOff', off)
+    b.fails('behind PowerOff', late, STANDBY)
+    on, i = b.send('PowerOn'), b.send('Volume', value=80)
+    time.sleep(0.2)
+    off = b.send('PowerOff')
+    b.fails('cancelled', i, 'cancelled by PowerOff')
+    b.ok('PowerOn', on)
+    b.ok('PowerOff', off)
+    b.q.start()
+    wait_for(lambda: b.q.s[P] == 'on')
+    time.sleep(1.8)
+    b.check('neither sent, also not after the next start', volumes(b) == [50] and b.q.s[V] == 50, b.q.sets())
+    b.end(power_on=2)
+
+
+def volume_order(name):
+    """with VolumeUp, VolumeDown and Mute: each in turn, a step from the volume that was just set"""
+    b = Bench(name)
+    ids = [b.send('VolumeUp'), b.send('Volume', value=50), b.send('VolumeDown'), b.send('Volume', value=100), b.send('VolumeUp'),
+           b.send('Volume', value=0), b.send('VolumeDown'), b.send('Mute')]
+    for i in ids:
+        b.ok('each', i)
+    b.check('each once, in turn', volumes(b) == [29, 50, 49, 100, 100, 0, 0], b.q.sets())
+    b.check('0, and muted once', b.q.s[V] == 0 and mutes(b) == ['on'], b.q.s)
+    b.q.log.clear()
+    i = b.send('Volume', value=40)
+    b.send('VolumeUp', 'press')
+    for _ in range(4):
+        time.sleep(0.1)
+        b.send('VolumeUp', 'repeat', rid=False)
+    b.send('VolumeUp', 'release', rid=False)
+    b.ok('Volume before a held key', i)
+    time.sleep(0.5)
+    b.check('the held key goes on from it', b.q.s[V] == 45 and volumes(b)[0] == 40, b.q.sets())
+    b.end()
+
+
+VOLUME = [volume_set, volume_invalid, volume_faults, volume_connection, volume_power, volume_order]
 SETTING = [mute_toggle, mute_unknown, mute_faults, mute_notified, mute_meanwhile, mute_presses, mute_power, mute_connection,
            cycle_all, cycle_remote, note_late, note_start, conflict_bound, off_at_read, lost_step, eaten_next, level_steps, level_unknown, level_notifications, level_missed, level_together,
            level_notified_meanwhile, level_faults, level_held, level_connection, subwoofer, switches, switch_notifications, manifest, settings_read, settings_standby, settings_silent, setting_results, setting_gives_way, setting_queue, setting_connection]
 ALL = [standby, standby_unnoticed, standby_after_ack, queued, queued_tv, queued_from_tv, queued_slow_start, queued_latest,
        never_on, power_on_refused, sony_remote, retry, retry_after_start, lost_answers, framing, volume, power_off,
-       reconnect, unreachable, reports, slow_start] + NEW + V011 + V012 + V012B + SETTING
+       reconnect, unreachable, reports, slow_start] + NEW + V011 + V012 + V012B + VOLUME + SETTING
 
 
 def run(fn):
