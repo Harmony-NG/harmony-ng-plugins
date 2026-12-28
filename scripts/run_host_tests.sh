@@ -187,7 +187,7 @@ fi
 build_tv apple-tv apple_tv.c test_fake_apple_tv.py
 build_tv sony-bravia sony_bravia.c test_fake_bravia.py -DBRAVIA_PORT=18080 -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DBRAVIA_STATE_INTERVAL_MS=1200 -DBRAVIA_OFFLINE_MAX_MS=4000
 build_tv sony-audio sony_audio.c test_fake_sony_audio.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DPOLL_ACTIVE_MS=300 -DPOLL_IDLE_MS=300 -DMIN_REPORT_GAP_MS=250 -DOFFLINE_RETRY_MS=1500
-build_tv sony-theatre-quad sony_theatre_quad.c test_fake_quad.py
+build_tv sony-bravia-theatre sony_bravia_theatre.c test_fake_quad.py
 build_tv fire-tv fire_tv.c test_fake_fire_tv.py -DTV_PORT=18080 -DDIAL_PORT=18009 -DWAKE_WAIT_MS=1500
 if mine android-adb:self-check; then
     echo "[*] android-adb self-check"

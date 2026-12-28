@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 pimw1
-"""sony-theatre-quad against a fake Quad (TCP 127.0.0.1) and a fake Hub socket. No real device.
+"""sony-bravia-theatre against a fake Quad (TCP 127.0.0.1) and a fake Hub socket. No real device.
 
 FakeQuad does what a real HT-A9M2 was measured to do: ACK for an input in standby that it ignores,
 power "off" for 1.0 s after PowerOn, its own silent change to "tv" at 0.45 s and again right after
@@ -13,13 +13,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from fake_ws import Plugin, wait_for  # noqa: E402
 
 BIN, WORK, ONLY = sys.argv[1], sys.argv[2], sys.argv[3:]
-ID, STANDBY = 'sony-theatre-quad', 'device is in standby'
+ID, STANDBY = 'sony-bravia-theatre', 'device is in standby'
 P, V, I = 'main.power', 'main.volumestep', 'main.input'
+REAR, BASS, VOICE, FIELD = 'main.rearvolumestep', 'main.bassstep', 'audio.voiceenhancer', 'audio.soundfield'
+NIGHT, CEC, STBY, MUTE = 'audio.nightmode', 'hdmi.cec', 'system.autostandby', 'main.mute'
+# every setting with the value the fake Quad starts with
+SETTINGS = {REAR: 0, BASS: 5, VOICE: 'upoff', FIELD: 'off', NIGHT: 'off', CEC: 'on', STBY: 'off', MUTE: 'off'}
 
 
 class FakeQuad:
     def __init__(self, power='on', inp='hdmi1', volume=28, boot=1.0):
-        self.s = {P: power, V: volume, I: inp}
+        self.s = dict(SETTINGS, **{P: power, V: volume, I: inp})
+        self.fault = {}      # of a setting: {'get' or 'set': 'lost', 'ERR', 'NAK', 'ignored', 'done, ERR', 'done, lost' or a value}
+        self.hook = {}       # of a setting: called once instead of the answer to its next read, with (connection, answer)
+        self.raw = []        # every line received
+        self.tell_settings = True                       # a setting that a request changed is notified
+        self.swallow = self.eat = False                 # what comes right after an unanswered setting is lost too
+        self.eaten = []
+        self.setting_ms = 10                            # an accepted setting changes after so long
         self.boot, self.never_on, self.starting = boot, False, None
         self.ignore_inputs = self.nak = self.mute = 0  # so many requests ignored after ACK / refused / unanswered
         self.revert_after = None                        # an input set goes back to tv after so long
@@ -27,6 +38,8 @@ class FakeQuad:
         self.off_on_input = False
         self.lose_on = self.lose_on_ack = 0             # so many PowerOn requests lost / carried out without ACK
         self.lose_reads = self.err_reads = 0            # so many reads unanswered / answered ERR
+        self.err_hold = None                            # (from, until): the first ERR to a command's read after from waits until
+        self.held, self.asked_at = [], 0
         self.dead = set()                               # connections that take data and never answer
         self.err_sets = 0                               # so many inputs carried out, but answered ERR
         self.lose_off = self.lose_off_ack = 0           # so many PowerOff requests lost / carried out without ACK
@@ -103,8 +116,37 @@ class FakeQuad:
         self.later(self.boot * 0.45, own_input)
         self.later(self.boot, on)
 
+    def handle_setting(self, c, m):
+        """a setting: the faults of the other features do not count for it, nor its own for them"""
+        f, v = m['feature'], m.get('value')
+        self.log.append((time.monotonic(), m['type'], f, v, self.s[P]))
+        fault = self.fault.get(f, {}).get(m['type'])
+        if c in self.dead or fault == 'lost':
+            self.eat = self.swallow
+            return
+        r = {'id': m['id'], 'type': 'result'}
+        if m['type'] == 'get':
+            r = dict(r, feature=f, value=str(self.s[f]) if fault is None else fault)
+            hook = self.hook.pop(f, None)
+            hook(c, r) if hook else self.tx(c, r)
+            return
+        if fault != 'done, lost':
+            self.tx(c, dict(r, value={'ERR': 'ERR', 'NAK': 'NAK', 'done, ERR': 'ERR'}.get(fault, 'ACK')))
+        if fault in (None, 'done, ERR', 'done, lost') and self.s[P] == 'on':
+            self.later(self.setting_ms / 1000, lambda: self.set(f, v, self.tell_settings))
+
     def handle(self, c, m):
         f, t0 = m['feature'], time.monotonic()
+        if self.eat:
+            self.eat = False
+            self.eaten.append((m['type'], f))
+            if f == P:
+                self.trail.append((t0 + 1.0, 'unanswered'))
+            return
+        if f in SETTINGS:
+            with self.lock:
+                self.handle_setting(c, m)
+            return
         with self.lock:
             if m['type'] == 'get' and f == P:
                 lost = c in self.dead or self.lose_reads or (self.mute and not self.err_reads)
@@ -113,6 +155,7 @@ class FakeQuad:
             if c in self.dead:
                 return
             self.log.append((t0, m['type'], f, m.get('value'), self.s[P]))
+            gap, self.asked_at = t0 - self.asked_at, t0
             if m['type'] == 'set' and f == P and m['value'] == 'on':
                 if self.lose_on:
                     self.lose_on -= 1
@@ -128,7 +171,14 @@ class FakeQuad:
             if m['type'] == 'get' and self.err_reads:
                 self.err_reads -= 1
                 self.reads['ERR'] += 1
-                self.tx(c, {'id': m['id'], 'type': 'result', 'value': 'ERR'})
+                answer = lambda: self.tx(c, {'id': m['id'], 'type': 'result', 'value': 'ERR'})  # noqa: E731
+                # a command reads the power each 100 ms; a status read comes right behind another request
+                if self.err_hold and f == P and t0 >= self.err_hold[0] and gap > 0.05:
+                    until, self.err_hold = self.err_hold[1], None
+                    self.held.append((t0, until))
+                    self.later(max(0, until - t0), answer)
+                else:
+                    answer()
                 return
             if self.mute:
                 self.mute -= 1
@@ -229,6 +279,7 @@ class FakeQuad:
                 lines = lines[:1]
             for ln in lines:
                 time.sleep(0.003)
+                self.raw.append(ln.decode())
                 self.handle(c, json.loads(ln))
         if c in self.clients:
             self.clients.remove(c)
@@ -341,6 +392,11 @@ class Bench:
         r = self.reply(i, timeout)
         self.check(what, r[1] is False and reason in r[2], r)
         return r[0]
+
+    def logged(self, text):
+        """how often the plugin logged it"""
+        with open(self.p.log_path, errors='replace') as f:
+            return f.read().count(text)
 
     def last(self):
         return self.reports[-1][1] if self.reports else {}
@@ -548,9 +604,9 @@ def volume(name):
     b.check('29', b.q.s[V] == 29, b.q.s)
     b.ok('VolumeDown', b.send('VolumeDown'))
     b.check('28', b.q.s[V] == 28, b.q.s)
-    b.ok('Volume 20', b.send('Volume', value=20))
-    b.check('20', b.q.s[V] == 20, b.q.s)
-    b.fails('Volume 101', b.send('Volume', value=101), 'range')
+    b.fails('there is no Volume', b.send('Volume', value=20), 'unknown command')
+    b.check('nothing was sent for it', b.q.s[V] == 28 and len(b.q.sets(V)) == 2, b.q.sets(V))
+    b.q.set(V, 20)
     b.send('VolumeUp', 'press')
     for _ in range(5):
         time.sleep(0.1)
@@ -866,15 +922,31 @@ def limit_silent(name):
     b.end(power_on=len(b.q.sets(P)))
 
 
-def limit_err(name):
+def err_until(b, secs, answer_at):
+    """ERR to every read, and the time of the command, secs from its request, ends at a known point: answer_at
+    seconds from the answer to its last read. The reads are 100 ms apart, so left alone the end can fall
+    between two of them or between a read and its answer, and the reason that is told differs."""
+    wait_for(lambda: b.q.sets(P))
+    end = b.q.sets(P)[0][0] + secs
+    b.q.err_hold = (end - (0.15 if answer_at < 0 else 0.11), end + answer_at)
+    b.q.err_reads = 10 ** 6
+
+
+def limit_err(name, answer_at=-0.05, why='did not turn on'):
+    """ERR to every read, and the time is up between two reads"""
     b = Bench(name, power='off')
     b.q.never_on = True
     t = time.monotonic()
     on, i = pair(b)
-    wait_for(lambda: b.q.sets(P))
-    b.q.err_reads = 10 ** 6
-    limit(b, on, i, t, 'did not turn on', 'refused the status request')
+    err_until(b, 15, answer_at)
+    limit(b, on, i, t, why, 'refused the status request')
+    b.check('the end was where it should be', len(b.q.held) == 1, b.q.held)
     b.end(power_on=1)
+
+
+def limit_err_open(name):
+    """the same, and the time is up while a read is not answered: the ERR that comes then is the reason"""
+    limit_err(name, 0.05, 'refused the status request')
 
 
 def limit_lost_requests(name):
@@ -1313,14 +1385,22 @@ def off_never_reachable(name):
     b.end()
 
 
-def off_err_always(name):
+def off_err_always(name, answer_at=-0.05, why='did not answer'):
     """every read is answered ERR: not known, so no success, and not sent again"""
     b = Bench(name)
     b.q.ignore_off = 99
     b.q.err_reads = 10 ** 6
     t = time.monotonic()
-    off_failed(b, b.send('PowerOff'), 'did not answer', t, 9.9, 10.5, 1)
+    i = b.send('PowerOff')
+    err_until(b, 10, answer_at)
+    off_failed(b, i, why, t, 9.9, 10.5, 1)
+    b.check('the end was where it should be', len(b.q.held) == 1, b.q.held)
     b.end()
+
+
+def off_err_open(name):
+    """the same, and the time is up while a read is not answered"""
+    off_err_always(name, 0.05, 'refused the status request')
 
 
 def off_many_drops(name):
@@ -1877,7 +1957,7 @@ V012B = [stale_err, stale_unanswered, stale_err_once, stale_mixed, stale_old_ans
 V012 = [off_drop_before, off_drop_after, off_dead, off_refused_once, off_already_not_connected, off_already_first_attempt,
         off_after_slow_on, off_already_connected,
         off_lost_ack, off_err_worked, off_nak_once, off_err_reads, off_lost_reads, off_nak_always, off_ignored,
-        off_ignored_once, off_never_reachable, off_err_always, off_many_drops, off_behind_on_drops, off_mixed,
+        off_ignored_once, off_never_reachable, off_err_always, off_err_open, off_many_drops, off_behind_on_drops, off_mixed,
         off_then_on_by_remote, off_queue_on_first, off_queue_off_first, late_off, late_off_sent_again,
         late_off_sent_again_quick, late_off_again_limit, late_off_then_activity, late_off_then_off_again_after_on,
         notified_false_off, notified_real_off, notified_off_unread, notified_off_no_answer, notified_false_off_then_input]
@@ -1886,10 +1966,984 @@ V011 = [refused_once, refused_several, refused_late, refused_all, refused_alread
         input_drop_not_kept, input_drop_to_standby, input_off_announced, input_err_always]
 NEW = [start_drop, start_drop_refused, start_drop_settle, start_drop_input_sent, start_drop_input_lost, start_unanswered,
        start_err, start_err_input, start_lost_request, start_lost_ack, start_lost_ack_slow, start_dead, start_mixed,
-       start_drop_power_off, start_drop_new_input, limit_gone, limit_silent, limit_err, limit_lost_requests]
+       start_drop_power_off, start_drop_new_input, limit_gone, limit_silent, limit_err, limit_err_open, limit_lost_requests]
+
+
+# ---- settings
+
+def gets(b, f=None):
+    return [x for x in list(b.q.log) if x[1] == 'get' and (x[2] == f if f else x[2] in SETTINGS)]
+
+
+def setting_sets(b):
+    return [x[2:4] for x in b.q.sets() if x[2] in SETTINGS]
+
+
+def settings_read(name):
+    """on: each is read once when the Quad settled, with these exact lines, and never again without a reason"""
+    b = Bench(name)
+    lines = [json.loads(x) for x in b.q.raw]
+    for f, v in SETTINGS.items():
+        raw = [x for x in b.q.raw if json.loads(x)['feature'] == f]
+        b.check('one read of ' + f, len(raw) == 1 and raw[0] == '{"id":%d,"type":"get","feature":"%s"}' % (json.loads(raw[0])['id'], f), raw)
+        b.check('its value', b.logged('%s is %s\n' % (f, v)) == 1)
+    b.check('after power, volume and input', {x['feature'] for x in lines[:3]} == {P, V, I}, lines)
+    time.sleep(16)  # past the poll of power, volume and input
+    b.check('the poll went on', [x for x in b.q.log if x[1:3] == ('get', V)], b.q.log)
+    b.check('and has no settings', not gets(b), gets(b))
+    b.end()
+
+
+def settings_standby(name):
+    """never read in standby, read once after each start"""
+    b = Bench(name, power='off')
+    b.fails('refused in standby', b.send('NightModeOn'), STANDBY)
+    time.sleep(1.5)
+    b.check('nothing read or set', not gets(b) and not b.q.sets(), b.q.log)
+    b.q.start()
+    b.check('read after the start', wait_for(lambda: len(gets(b)) == len(SETTINGS), 5), gets(b))
+    b.check('1 s after it is on', gets(b)[0][0] - b.q.on_at >= 1.0, gets(b))
+    b.q.set(P, 'off')
+    time.sleep(0.5)
+    b.q.log.clear()
+    b.q.start()
+    b.check('and after the next', wait_for(lambda: len(gets(b)) == len(SETTINGS), 5), gets(b))
+    b.end()
+
+
+def settings_silent(name):
+    """no setting is ever answered: the connection stays, the reads end, the other commands are as fast as ever"""
+    b = Bench(name, power='off', inp='tv')
+    for f in SETTINGS:
+        b.q.fault[f] = {'get': 'lost'}
+    b.q.start()
+    b.check('the first is asked', wait_for(lambda: gets(b), 5))
+    t = time.monotonic()
+    b.check('a volume in the middle of it', b.ok('VolumeUp', b.send('VolumeUp')) - t < 0.6)
+    t = time.monotonic()
+    b.check('an input too', b.ok('InputHDMI', b.send('InputHDMI')) - t < 1.4)
+    b.check('all asked', wait_for(lambda: len(gets(b)) == len(SETTINGS), 5), gets(b))
+    time.sleep(16)
+    b.check('once each', len(gets(b)) == len(SETTINGS), gets(b))
+    b.check('the same connection', b.q.accepted == 1 and b.last()['available'], b.q.accepted)
+    t = time.monotonic()
+    b.fails('a command for one', b.send('NightModeOn'), 'did not answer')
+    b.check('told within the 5 s the Hub listens', time.monotonic() - t < 5)
+    b.check('still the same connection', b.q.accepted == 1, b.q.accepted)
+    t = time.monotonic()
+    b.check('PowerOff', b.ok('PowerOff', b.send('PowerOff')) - t < 0.5)
+    b.end()
+
+
+def setting_results(name):
+    """ACK is no success, ERR and NAK are no failure: what a read says is the result"""
+    b = Bench(name)
+    b.ok('kept', b.send('NightModeOn'))
+    b.check('on', b.q.s[NIGHT] == 'on')
+    b.check('sent once', setting_sets(b) == [(NIGHT, 'on')], b.q.sets())
+    order = [x[1:3] for x in b.q.log][:3]
+    b.check('power read, set, read back', order == [('get', P), ('set', NIGHT), ('get', NIGHT)], b.q.log)
+    b.q.setting_ms = 400
+    b.ok('kept, but slowly', b.send('NightModeOff'))
+    b.q.setting_ms = 10
+    for fault, reason in (('ignored', 'did not keep'), ('ERR', 'refused the command'), ('NAK', 'refused the command'),
+                          ('lost', 'did not keep')):
+        b.q.fault[NIGHT] = {'set': fault}
+        b.q.log.clear()
+        b.fails('set: ' + fault, b.send('NightModeOn'), reason)
+        b.check('sent once', len(setting_sets(b)) == 1, b.q.sets())
+    for fault in ('done, ERR', 'done, lost'):
+        b.q.set(NIGHT, 'off')
+        b.q.fault[NIGHT] = {'set': fault}
+        b.ok('set: ' + fault, b.send('NightModeOn'))
+    b.q.set(NIGHT, 'off')
+    for fault, reason in (('lost', 'did not answer'), ('ERR', 'refused'), ('', 'refused'), ('garbage', 'refused')):
+        b.q.fault[NIGHT] = {'get': fault}
+        b.fails('read back: %r' % fault, b.send('NightModeOn'), reason)
+    b.q.fault.clear()
+    b.ok('and works again', b.send('NightModeOff'))
+    b.check('one connection for all', b.q.accepted == 1, b.q.accepted)
+    b.end()
+
+
+def setting_gives_way(name):
+    """a setting that is not answered holds up a command for 0.25 s at most, and is not lost by it"""
+    b = Bench(name, inp='tv')
+    b.q.fault[NIGHT] = {'get': 'lost'}
+    n = b.send('NightModeOn')
+    b.check('it waits for its read', wait_for(lambda: gets(b, NIGHT)), b.q.log)
+    t = time.monotonic()
+    b.check('VolumeUp', b.ok('VolumeUp', b.send('VolumeUp')) - t < 0.6)
+    b.q.fault.clear()
+    b.ok('the setting', n)
+    # waiting settings go behind whatever else comes
+    ids = [b.send('NightModeOff') for _ in range(7)]
+    v, i = b.send('VolumeUp'), b.send('InputHDMI')
+    t_v, t_i = b.ok('VolumeUp', v), b.ok('InputHDMI', i)
+    last = b.ok('the last setting', ids[-1])
+    b.check('both before it', t_v < last and t_i < last, (t_v, t_i, last))
+    b.end()
+
+
+def setting_queue(name):
+    """behind PowerOn it waits for the start; PowerOff cancels it; a ninth is refused"""
+    b = Bench(name, power='off')
+    on, n, i = b.send('PowerOn'), b.send('NightModeOn'), b.send('InputHDMI')
+    for what, x in (('PowerOn', on), ('InputHDMI', i), ('NightModeOn', n)):
+        b.ok(what, x)
+    b.check('sent after the start', b.q.sets(NIGHT)[0][0] - b.q.on_at >= 1.0, b.q.sets())
+    wait_for(lambda: len(gets(b)) >= len(SETTINGS))
+    time.sleep(0.1)
+    b.q.fault[NIGHT] = {'get': 'lost'}
+    ids = [b.send('NightModeOff') for _ in range(9)]
+    b.fails('the ninth', ids[8], 'too many')
+    wait_for(lambda: len(setting_sets(b)) == 2)
+    off = b.send('PowerOff')
+    for x in ids[:8]:
+        b.fails('cancelled', x, 'cancelled by PowerOff')
+    b.ok('PowerOff', off)
+    b.check('one of them was sent', len(setting_sets(b)) == 2, b.q.sets())
+    b.fails('then standby', b.send('NightModeOn'), STANDBY)
+    b.end(power_on=1)
+
+
+def setting_connection(name):
+    """a lost connection fails it, except behind a PowerOn; no connection at all fails it at once"""
+    b = Bench(name)
+    b.q.fault[NIGHT] = {'get': 'lost'}
+    n = b.send('NightModeOn')
+    wait_for(lambda: gets(b, NIGHT))
+    b.q.fault.clear()
+    b.q.drop()
+    b.fails('lost', n, 'connection lost')
+    b.ok('the next connects again', b.send('NightModeOff'))
+    b.ok('off', b.send('PowerOff'))
+    on, n = b.send('PowerOn'), b.send('NightModeOn')
+    wait_for(lambda: b.q.sets(P)[-1][3] == 'on')
+    b.q.drop()
+    b.ok('PowerOn over a new connection', on, 8)
+    b.ok('and what waits behind it', n, 8)
+    b.check('on', b.q.s[NIGHT] == 'on')
+    b.q.close_port()
+    time.sleep(0.3)
+    b.fails('nothing there', b.send('NightModeOff'), 'did not answer')
+    on, n = b.send('PowerOn'), b.send('NightModeOff')
+    b.fails('PowerOn that finds nothing', on, 'did not answer', 20)
+    b.fails('and what waits behind it', n, 'did not answer', 2)
+    b.end(power_on=1)
+
+
+SWITCHES = {'VoiceEnhancer': (VOICE, 'upon', 'upoff'), 'SoundField': (FIELD, 'on', 'off'), 'NightMode': (NIGHT, 'on', 'off'),
+            'HdmiCec': (CEC, 'on', 'off'), 'AutoStandby': (STBY, 'on', 'off')}
+
+
+def switches(name):
+    """each On and Off: the exact line, the read back, and the same again when it is there already"""
+    b = Bench(name)
+    for cmd, (f, on, off) in SWITCHES.items():
+        for end, v in (('On', on), ('On', on), ('Off', off), ('Off', off)):
+            b.q.log.clear()
+            b.q.raw.clear()
+            b.ok(cmd + end, b.send(cmd + end))
+            b.check('the Quad has it', b.q.s[f] == v, b.q.s)
+            sent = [x for x in b.q.raw if '"set"' in x]
+            b.check('the exact line, once', len(sent) == 1 and sent[0] == '{"id":%d,"type":"set","feature":"%s","value":"%s"}' % (
+                json.loads(sent[0])['id'], f, v), sent)
+            b.check('read back', gets(b, f) and gets(b, f)[-1][0] > b.q.sets(f)[0][0], b.q.log)
+    b.fails('no toggle', b.send('NightModeToggle'), 'unknown command')
+    n = len(setting_sets(b))
+    b.send('NightModeOn', 'press', rid=False)
+    for a in ('repeat', 'repeat', 'release'):
+        b.send('NightModeOn', a, rid=False)
+    time.sleep(0.5)
+    b.check('a held key: once', len(setting_sets(b)) == n + 1, setting_sets(b))
+    b.end()
+
+
+def switch_notifications(name):
+    """a valid notification of another value causes one read, an invalid one nothing"""
+    b = Bench(name)
+    for f, on, off in SWITCHES.values():
+        for v in (on, off):
+            b.q.set(f, off if v == on else on)
+            seen = '%s is %s\n' % (f, v)
+            wait_for(lambda: b.logged('%s is %s\n' % (f, b.q.s[f])))
+            time.sleep(0.05)
+            n = b.logged(seen)
+            b.q.set(f, v)
+            b.check('%s %s taken' % (f, v), wait_for(lambda: b.logged(seen) == n + 1), (n, b.logged(seen)))
+        n = b.logged(f + ' is ')
+        for bad in ('', 'ON', 'onn', '1', 'auto', 'null', '}{"\\', 'on' if on == 'upon' else 'upon', 'x' * 300):
+            b.q.notify(f, bad)
+        b.q.notify(f, off)  # as it was: had one of them been taken, this would be a change
+        time.sleep(0.2)
+        b.check('%s: others are not' % f, b.logged(f + ' is ') == n, (n, b.logged(f + ' is ')))
+    b.check('input and volume are untouched', b.last()['input'] == 'Speler "HDMI"' and b.last()['volume'] == 0.28, b.last())
+    time.sleep(0.3)
+    b.check('one read for each change at most, no sets', all(len(gets(b, s[0])) <= 5 for s in SWITCHES.values()) and not b.q.sets(), b.q.log)
+    b.end()
+
+
+def manifest(name):
+    """what the manifest offers, and that the plugin knows each of them"""
+    b = Bench(name)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manifest.json')) as f:
+        d = json.load(f)['device_definition']
+    names = [[c['name'] for c in d[k]] for k in ('default_commands', 'optional_commands')]
+    optional = [x + y for x in ('HdmiCec', 'AutoStandby') for y in ('On', 'Off')]
+    b.check('CEC and auto standby are optional only', names[1] == optional and not set(optional) & set(names[0]), names)
+    b.check('each name once', len(set(names[0] + names[1])) == len(names[0] + names[1]), names)
+    b.check('key codes', all(c['keyCode'] == 'PLUGIN:%s:%s' % (ID, c['name']) for k in d if k.endswith('_commands') for c in d[k]))
+    b.check('the default commands', names[0] == [
+        'PowerOn', 'PowerOff', 'VolumeUp', 'VolumeDown', 'Mute', 'InputTV', 'InputHDMI', 'RearLevelUp', 'RearLevelDown', 'BassUp',
+        'BassDown',
+        'VoiceEnhancerOn', 'VoiceEnhancerOff', 'SoundFieldOn', 'SoundFieldOff', 'NightModeOn', 'NightModeOff'], names[0])
+    b.check('none takes a number', not [c for k in d if k.endswith('_commands') for c in d[k] if 'range' in c])
+    ids = [(n, b.send(n)) for n in names[0] + names[1] if not n.startswith('Power')]
+    b.check('all known', all('unknown' not in b.reply(i, 12)[2] and b.reply(i)[1] is not None or 'too many' in b.reply(i)[2]
+                             for n, i in ids), b.replies)
+    for n in ('Volume', 'MuteOn', 'MuteOff', 'MuteToggle', 'RearLevel', 'BassLevel', 'BassMin', 'BassMid', 'BassMax'):
+        b.fails('there is no ' + n, b.send(n, value=1), 'unknown command')
+    b.end()
+
+
+LEVELS = {'RearLevel': REAR, 'Bass': BASS}
+
+
+def level_steps(name):
+    """one step each: read, the next level as a bare number, read back. Over 0 and up to both ends"""
+    b = Bench(name)
+    for cmd, f in LEVELS.items():
+        b.q.set(f, 1)
+        time.sleep(0.05)
+        for end, want in (('Down', 0), ('Down', -1), ('Down', -2), ('Up', -1), ('Up', 0), ('Up', 1)):
+            b.q.log.clear()
+            b.q.raw.clear()
+            b.ok('%s%s to %d' % (cmd, end, want), b.send(cmd + end))
+            sent = [x for x in b.q.raw if '"set"' in x]
+            b.check('the exact line, once', len(sent) == 1 and sent[0] == '{"id":%d,"type":"set","feature":"%s","value":%d}' % (
+                json.loads(sent[0])['id'], f, want), sent)
+            b.check('read, set, read back', [x[1] for x in b.q.log if x[2] == f][:3] == ['get', 'set', 'get'], b.q.log)
+            b.check('the Quad has it', b.q.s[f] == want, b.q.s)
+        for end, top in (('Up', 10), ('Down', -10)):
+            sign = top // 10
+            b.q.set(f, top - sign)
+            time.sleep(0.05)
+            b.ok('to the end', b.send(cmd + end))
+            b.check('%d' % top, b.q.s[f] == top, b.q.s)
+            b.q.log.clear()
+            b.ok('%s%s at %d' % (cmd, end, top), b.send(cmd + end))
+            b.check('nothing sent, only read', not b.q.sets() and len(gets(b, f)) == 1, b.q.log)
+            # it was at its end and is no longer, without a notification
+            b.q.set(f, 0, tell=False)
+            b.ok('a step from where it really is', b.send(cmd + end))
+            b.check('%d' % sign, b.q.s[f] == sign, b.q.s)
+    b.check('the volume is untouched', b.q.s[V] == 28 and not b.q.sets(V), b.q.s)
+    b.end()
+
+
+def level_unknown(name):
+    """not known: read first, and nothing is sent when that gives no level"""
+    b = Bench(name, power='off')
+    for f in LEVELS.values():
+        b.q.fault[f] = {'get': 'lost'}
+    b.q.start()
+    wait_for(lambda: len(gets(b)) == len(SETTINGS), 5)
+    time.sleep(0.4)
+    for cmd, f in LEVELS.items():
+        for bad, reason in (('lost', 'did not answer'), ('ERR', 'refused'), ('', 'refused'), ('11', 'refused'),
+                            ('-11', 'refused'), ('3x', 'refused'), ('on', 'refused'), ('1.5', 'refused')):
+            b.q.fault[f] = {'get': bad}
+            b.fails('%s that reads %r' % (cmd, bad), b.send(cmd + 'Up'), reason)
+        b.check('nothing sent', not b.q.sets(f), b.q.sets())
+        b.q.fault.clear()
+        b.q.set(f, -4, tell=False)
+        b.q.log.clear()
+        b.ok(cmd + 'Up', b.send(cmd + 'Up'))
+        b.check('read, set, read', [x[1::2][:2] for x in b.q.log if x[2] == f][:3] == [('get', None), ('set', -3), ('get', None)], b.q.log)
+    b.check('one connection', b.q.accepted == 1, b.q.accepted)
+    b.end()
+
+
+def level_notifications(name):
+    b = Bench(name)
+    for cmd, f in LEVELS.items():
+        for v in (-10, -1, 0, 7, 10):
+            b.q.set(f, v)
+            b.check('%s %d taken' % (f, v), wait_for(lambda: b.logged('%s is %d\n' % (f, v))))
+        b.q.set(f, 6)
+        for bad in ('', '11', '-11', '99999999999999999999', '3x', 'x', 'on', '1.5', '}{"\\'):
+            b.q.notify(f, bad)
+        time.sleep(0.1)
+        b.q.log.clear()
+        b.ok(cmd + 'Down', b.send(cmd + 'Down'))
+        b.check('from 6, whatever else was said', [x[1::2][:2] for x in b.q.log if x[2] == f][:3] == [('get', None), ('set', 5), ('get', None)], b.q.log)
+    # the one is not taken for the other, nor for the volume
+    b.q.set(REAR, 3)
+    b.q.set(BASS, -3)
+    time.sleep(0.05)
+    b.ok('RearLevelUp', b.send('RearLevelUp'))
+    b.ok('BassUp', b.send('BassUp'))
+    b.check('each its own', (b.q.s[REAR], b.q.s[BASS], b.q.s[V]) == (4, -2, 28), b.q.s)
+    b.end()
+
+
+def fresh_steps(b, f):
+    """each step sent was read after the one before it was"""
+    seen = [x[1] for x in b.q.log if x[2] == f]
+    return all('get' in seen[i + 1:j] for i, j in zip([-1] + [i for i, x in enumerate(seen) if x == 'set'],
+                                                     [i for i, x in enumerate(seen) if x == 'set']))
+
+
+def level_missed(name):
+    """a change that was not notified: the step starts from what is there, not from what was known"""
+    b = Bench(name)
+    for cmd, f in LEVELS.items():
+        for known, real, end, want in ((3, 5, 'Up', 6), (3, -7, 'Up', -6), (5, 2, 'Down', 1), (-10, 4, 'Down', 3), (10, 0, 'Up', 1)):
+            b.q.set(f, known)
+            time.sleep(0.05)
+            b.q.set(f, real, tell=False)
+            b.q.log.clear()
+            b.ok('%s%s, known %d, really %d' % (cmd, end, known, real), b.send(cmd + end))
+            b.check('one set, %d' % want, [x[3] for x in b.q.sets(f)] == [want] and b.q.s[f] == want, b.q.sets(f))
+        # known well, and still nothing is sent when the read fails
+        for bad, reason in (('lost', 'did not answer'), ('ERR', 'refused'), ('12', 'refused'), ('', 'refused')):
+            b.q.fault[f] = {'get': bad}
+            b.q.log.clear()
+            b.fails('no read: %r' % bad, b.send(cmd + 'Down'), reason)
+            b.check('nothing sent', not b.q.sets(f) and b.q.s[f] == 1, b.q.sets(f))
+        b.q.fault.clear()
+    b.end()
+
+
+def level_together(name):
+    """all four at once, many times: each step has a read of its own, and none is lost or made twice"""
+    b = Bench(name)
+    b.q.set(BASS, 0)
+    b.q.set(REAR, 0)
+    time.sleep(0.4)
+    b.q.log.clear()
+    for f, cmds, want in ((None, ('BassUp', 'RearLevelDown', 'BassUp', 'RearLevelUp', 'BassDown', 'RearLevelDown', 'BassUp', 'RearLevelDown'), (2, -2)),
+                          (BASS, ('BassUp',) * 8, (10, -2)), (REAR, ('RearLevelDown',) * 8, (10, -10)), (BASS, ('BassUp', 'BassDown') * 4, (10, -10))):
+        ids = [b.send(c) for c in cmds]
+        for i in ids:
+            b.ok('each', i, 8)
+        # the last: Up at the end does nothing, Down goes to 9, Up to 10, ... and Down
+        want = (9, -10) if cmds == ('BassUp', 'BassDown') * 4 else want
+        b.check('together %s' % (want,), (b.q.s[BASS], b.q.s[REAR]) == want, b.q.s)
+    for f in LEVELS.values():
+        b.check('a read before each set', fresh_steps(b, f), b.q.log)
+        sent = [x[3] for x in b.q.sets(f)]
+        b.check('one at a time, in range', all(abs(y - x) == 1 for x, y in zip([0] + sent, sent)) and max(map(abs, sent)) == 10, sent)
+    b.end()
+
+
+def level_notified_meanwhile(name):
+    """notifications around the read, the set and the read back: a step starts from the newest, an old one changes nothing"""
+    b = Bench(name)
+    note = lambda f, v: {'feature': f, 'type': 'notify', 'value': str(v)}  # noqa: E731
+    for cmd, f in LEVELS.items():
+        def start(v, hook=None):
+            b.q.set(f, v)
+            time.sleep(0.5)
+            b.q.log.clear()
+            if hook:
+                b.q.hook[f] = hook
+
+        def newer_after(c, r):
+            b.q.s[f] = 6
+            b.q.tx(c, r, note(f, 6))  # in one piece: read 3, and at once it is 6
+
+        def newer_before(c, r):
+            b.q.s[f] = 6
+            b.q.tx(c, note(f, 6), r)  # the answer is the older one
+
+        def older(c, r):
+            b.q.tx(c, note(f, 1), r, note(f, 2))  # late news of how it came to be 3
+        for what, hook, want in (('changed right after the read', newer_after, 7), ('changed during the read', newer_before, 7),
+                                 ('old ones around the read', older, 4)):
+            start(3, hook)
+            b.ok('%s: %s' % (cmd, what), b.send(cmd + 'Up'))
+            b.check('one set, %d' % want, [x[3] for x in b.q.sets(f)] == [want] and b.q.s[f] == want, b.q.log)
+        # the same news as the read: no second read
+        start(3, lambda c, r: b.q.tx(c, note(f, 3), r))
+        b.ok(cmd + ': the same value', b.send(cmd + 'Up'))
+        b.check('read once', [x[1] for x in b.q.log if x[2] == f][:2] == ['get', 'set'], b.q.log)
+        # an old one after the step was confirmed
+        time.sleep(0.1)
+        n, m = b.logged('%s is 2\n' % f), b.logged('%s is 4\n' % f)
+        b.q.log.clear()
+        b.q.notify(f, 2)
+        b.check('it is read', wait_for(lambda: gets(b, f)), b.q.log)
+        time.sleep(0.1)
+        b.check('and not believed', (b.logged('%s is 2\n' % f), b.logged('%s is 4\n' % f)) == (n, m))
+        b.check('one read', len(gets(b, f)) == 1, gets(b, f))
+        # nobody answers that read: it can be true or old, so the level is not known
+        b.q.fault[f] = {'get': 'lost'}
+        b.q.set(f, 8)
+        b.check('not known', wait_for(lambda: b.logged('%s is not known\n' % f)) and not b.logged('%s is 8\n' % f) and b.q.accepted == 1)
+        b.q.fault.clear()
+        # an input goes between the read and the set, and the level changes meanwhile without a word
+        start(3, lambda c, r: (b.send('InputTV' if b.q.s[I] == 'hdmi1' else 'InputHDMI'), time.sleep(0.05), b.q.tx(c, r),
+                               b.q.later(0.1, lambda: b.q.set(f, -5, tell=False))))
+        b.ok(cmd + ': an input went first', b.send(cmd + 'Up'))
+        b.check('read again, -4', [x[3] for x in b.q.sets(f)] == [-4] and b.q.sets(I), b.q.log)
+    b.q.log.clear()
+    time.sleep(1)
+    b.check('no reads without a reason', not gets(b), gets(b))
+    b.end()
+
+
+def level_faults(name):
+    """a set that did not work leaves nothing assumed: the next step starts from what the Quad says"""
+    b = Bench(name)
+    b.q.set(REAR, 2)
+    for fault, reason in (('ignored', 'did not keep'), ('ERR', 'refused the command'), ('NAK', 'refused the command'), ('lost', 'did not keep')):
+        b.q.fault[REAR] = {'set': fault}
+        b.fails(fault, b.send('RearLevelUp'), reason)
+        b.check('still 2', b.q.s[REAR] == 2 and b.q.sets(REAR)[-1][3] == 3, b.q.s)
+    b.q.fault[REAR] = {'set': 'done, lost'}
+    b.q.hook[REAR] = lambda c, r: (b.q.tx(c, r), b.q.fault[REAR].update(get='lost'))  # the first read is answered
+    b.q.tell_settings = False
+    b.fails('done, but no read says so', b.send('RearLevelUp'), 'did not answer')
+    b.q.fault.clear()
+    b.q.log.clear()
+    b.q.tell_settings = True
+    b.ok('the next', b.send('RearLevelUp'))
+    b.check('read first, then 4', gets(b, REAR)[0][0] < b.q.sets(REAR)[0][0] and b.q.s[REAR] == 4, b.q.log)
+    b.fails('off', b.send('PowerOff') and b.send('RearLevelUp'), STANDBY)
+    b.end()
+
+
+def level_held(name):
+    """held keys: single steps, no jump after a stall, and no level step ends up in the volume or the other way round"""
+    b = Bench(name)
+    b.q.set(BASS, 0)
+    b.send('BassUp', 'press')
+    for _ in range(4):
+        time.sleep(0.15)
+        b.send('BassUp', 'repeat', rid=False)
+    b.send('BassUp', 'release', rid=False)
+    b.check('one step for each beat', wait_for(lambda: b.q.s[BASS] == 5), b.q.s)
+    time.sleep(0.3)
+    b.check('0 to 5 one by one', [x[3] for x in b.q.sets(BASS)] == [1, 2, 3, 4, 5], b.q.sets(BASS))
+    b.q.log.clear()
+    b.q.fault[REAR] = {'get': 'lost'}
+    b.send('RearLevelUp', 'press', rid=False)
+    for _ in range(20):
+        time.sleep(0.02)
+        b.send('RearLevelUp', 'repeat', rid=False)
+    b.q.fault.clear()
+    time.sleep(1.5)
+    b.check('one more after a stall', [x[3] for x in b.q.sets(REAR)] == [1, 2], b.q.sets(REAR))
+    # three keys at once
+    b.q.log.clear()
+    for a in ['press'] + ['repeat'] * 8:
+        for c in ('VolumeUp', 'BassDown', 'RearLevelUp'):
+            b.send(c, a, rid=False)
+        time.sleep(0.1)
+    time.sleep(1)
+    for f, start, sign in ((BASS, 5, -1), (REAR, 2, 1)):
+        got = [x[3] for x in b.q.sets(f)]
+        b.check('%s went step by step' % f, len(got) > 1 and got == [start + sign * (k + 1) for k in range(len(got))], got)
+    b.check('the volume went its own way', b.q.s[V] == 37, (b.q.s[V], b.q.sets(V)))
+    ids = [b.send(c) for c in ('BassUp', 'BassUp', 'BassUp')]
+    was = b.q.s[BASS]
+    for x in ids:
+        b.ok('three presses', x)
+    b.check('three steps', b.q.s[BASS] == was + 3, b.q.s)
+    b.end()
+
+
+def level_connection(name):
+    """a step behind PowerOn whose connection is lost after it was sent is not made twice"""
+    b = Bench(name, power='off')
+    b.q.set(BASS, 4)
+    b.q.fault[BASS] = {'set': 'done, lost'}
+    on, x = b.send('PowerOn'), b.send('BassUp')
+    b.ok('PowerOn', on)
+    b.check('it was sent', wait_for(lambda: b.q.sets(BASS), 5))
+    time.sleep(0.1)
+    b.q.fault.clear()
+    b.q.drop()
+    b.ok('it goes on over a new connection', x)
+    b.check('5, not 6', b.q.s[BASS] == 5 and {s[3] for s in b.q.sets(BASS)} == {5}, b.q.sets(BASS))
+    b.end(power_on=1)
+
+
+def subwoofer(name):
+    """seen by a bass level outside 0 to 2 only, read or notified, and never looked for by setting anything"""
+    seen = 'a subwoofer is connected'
+    b = Bench(name)
+    b.check('5, read at the start', b.logged(seen + ' (bass level 5)') == 1)
+    b.end()
+    b = Bench(name, power='off')
+    b.q.s[BASS] = 1
+    b.q.start()
+    wait_for(lambda: len(gets(b)) == len(SETTINGS), 5)
+    for v in (0, 1, 2, 11, -11, 'x', 1):
+        b.q.notify(BASS, v)
+    time.sleep(0.2)
+    b.check('0, 1, 2 and nonsense say nothing', b.logged(seen) == 0)
+    b.check('and nothing was set', not b.q.sets(), b.q.sets())
+    b.q.set(BASS, 2)
+    time.sleep(0.05)
+    b.ok('BassUp still goes to 3', b.send('BassUp'))
+    b.check('3', b.q.s[BASS] == 3 and b.logged(seen + ' (bass level 3)') == 1, b.q.s)
+    b.q.set(BASS, -1)
+    time.sleep(0.1)
+    b.check('told once', b.logged(seen) == 1)
+    b.end()
+
+
+def note(f, v):
+    return {'feature': f, 'type': 'notify', 'value': str(v)}
+
+
+def cycle_all(name):
+    """PowerOff, a setting, PowerOn: none of the seven is kept for after the start"""
+    b = Bench(name)
+    was = {f: b.q.s[f] for f in SETTINGS}
+    cmds = ['RearLevelUp', 'BassUp', 'VoiceEnhancerOn', 'SoundFieldOn', 'NightModeOn', 'HdmiCecOff', 'AutoStandbyOn']
+    off, ids, on = b.send('PowerOff'), [b.send(c) for c in cmds], b.send('PowerOn')
+    after = b.send('NightModeOn')
+    b.ok('PowerOff', off)
+    for c, i in zip(cmds, ids):
+        b.fails(c, i, STANDBY)
+    b.ok('PowerOn', on)
+    b.ok('one sent after the PowerOn is for then', after)
+    time.sleep(1)
+    b.check('only that one was set', setting_sets(b) == [(NIGHT, 'on')] and
+            {f: b.q.s[f] for f in SETTINGS} == dict(was, **{NIGHT: 'on'}), setting_sets(b))
+    for c in ('RearLevelUp', 'HdmiCecOff'):
+        b.ok(c + ' while it stays on', b.send(c))
+    b.end(power_on=1)
+
+
+def cycle_remote(name):
+    """turned off with the Sony remote while settings wait, then PowerOn"""
+    b = Bench(name)
+    b.q.fault[BASS] = {'get': 'lost'}
+    ids = [b.send(c) for c in ('BassUp', 'NightModeOn', 'HdmiCecOff')]
+    wait_for(lambda: gets(b, BASS))
+    b.q.set(P, 'off')
+    for i in ids:
+        b.fails('off', i, STANDBY)
+    b.q.fault.clear()
+    b.ok('PowerOn', b.send('PowerOn'))
+    time.sleep(1.5)
+    b.check('nothing was set', not setting_sets(b), setting_sets(b))
+    # PowerOff on, On, Off, setting, On: the last PowerOff counts
+    x = [b.send(c) for c in ('PowerOff', 'PowerOn', 'PowerOff', 'BassUp', 'PowerOn')]
+    b.fails('behind the last PowerOff', x[3], STANDBY, 12)
+    b.ok('the last PowerOn', x[4], 12)
+    time.sleep(1.5)
+    b.check('still nothing', not setting_sets(b), setting_sets(b))
+    b.end(power_on=len([s for s in b.q.sets(P) if s[3] == 'on']))
+
+
+def note_late(name):
+    """an old notification long after the read, two in the wrong order, and reads that fail: never believed"""
+    b = Bench(name)
+    for f, old, true in ((BASS, 4, 7), (REAR, -3, 6), (NIGHT, 'on', 'off')):
+        b.q.set(f, true)
+        time.sleep(0.8)
+        n = b.logged('%s is %s\n' % (f, old))
+        for gap in (0.4, 0):
+            b.q.log.clear()
+            time.sleep(gap)
+            b.q.notify(f, old)
+            b.check('%s: it is read' % f, wait_for(lambda: gets(b, f)), b.q.log)
+        time.sleep(0.5)
+        for bad in ('lost', 'ERR', 'x'):
+            b.q.fault[f] = {'get': bad}
+            m = b.logged(f + ' is not known')
+            b.q.log.clear()
+            b.q.notify(f, old)
+            b.q.notify(f, true)
+            b.check('%s: %s, then it is not known' % (f, bad), wait_for(lambda: b.logged(f + ' is not known') == m + 1), b.q.log)
+            b.q.fault.clear()
+            b.q.notify(f, true)
+            time.sleep(0.4)
+        b.check('%s: the old value was never taken' % f, b.logged('%s is %s\n' % (f, old)) == n)
+    b.q.log.clear()
+    b.ok('BassUp', b.send('BassUp'))
+    b.check('from a fresh read', [x[1] for x in b.q.log if x[2] == BASS][:2] == ['get', 'set'] and b.q.s[BASS] == 8, b.q.log)
+    b.check('the same connection', b.q.accepted == 1)
+    b.end()
+
+
+def note_start(name):
+    """notifications while it starts, and in standby, are not taken for what is there afterwards"""
+    b = Bench(name, power='off')
+    b.q.s[BASS] = 4
+    b.q.notify(BASS, 9)
+    b.q.start()
+    wait_for(lambda: b.q.s[P] == 'on')
+    for wait, v in ((0.05, 8), (0.4, 7)):
+        time.sleep(wait)
+        b.q.notify(BASS, v)
+    b.check('it is read', wait_for(lambda: gets(b, BASS), 3))
+    b.check('4', wait_for(lambda: b.logged(BASS + ' is 4\n')))
+    b.check('nothing else', b.logged(BASS + ' is ') == 1, b.logged(BASS + ' is '))
+    b.check('all read', wait_for(lambda: len({x[2] for x in gets(b)}) == len(SETTINGS), 3), gets(b))
+    b.check('once', len(gets(b)) == len(SETTINGS), gets(b))
+    b.end()
+
+
+def conflict_bound(name):
+    """each read contradicted by a notification: a step gives up without a set, and a status read rests"""
+    b = Bench(name)
+    for cmd, f in LEVELS.items():
+        go = [True]
+
+        def h(c, r):
+            if go[0]:
+                b.q.hook[f] = h
+            b.q.tx(c, note(f, 9 - len(gets(b, f)) % 2), r)
+        b.q.set(f, 4)
+        time.sleep(0.5)
+        b.q.log.clear()
+        b.q.hook[f] = h
+        i = b.send(cmd + 'Up')
+        wait_for(lambda: gets(b, f))
+        t = time.monotonic()
+        b.check('VolumeUp meanwhile', b.ok('VolumeUp', b.send('VolumeUp')) - t < 0.6)
+        b.fails(cmd + ' gives up', i, 'keeps changing')
+        n = len(gets(b, f))
+        b.check('few reads, no set', n <= 6 and not b.q.sets(f), b.q.log)
+        time.sleep(3)
+        b.check('then few more', len(gets(b, f)) <= n + 5, len(gets(b, f)))
+        times = [x[0] for x in gets(b, f)]
+        b.check('not in a tight loop', all(y - x > 0.08 for x, y in zip(times, times[1:])), times)
+        go[0] = False
+        b.q.hook.pop(f, None)
+        b.ok(cmd + ' when it is quiet', b.send(cmd + 'Up'))
+        b.check('5', b.q.s[f] == 5, b.q.s)
+    b.end()
+
+
+def off_at_read(name):
+    """off at the first, second and third read of the level, notified or not: standby, and no more reads"""
+    for tell in (True, False):
+        for k in (1, 2, 3):
+            b = Bench(name)
+
+            def h(c, r, n=k):
+                if n > 1:
+                    b.q.hook[BASS] = lambda c, r: h(c, r, n - 1)
+                    return
+                b.q.fault[BASS] = {'get': 'lost'}
+                b.q.later(0, lambda: b.q.set(P, 'off', tell))
+            b.q.hook[BASS] = h
+            b.fails('off at read %d, %s' % (k, 'notified' if tell else 'not notified'), b.send('BassUp'), STANDBY)
+            time.sleep(0.5)
+            b.check('%d reads, none in standby, no set' % k, len(gets(b, BASS)) == k and not b.q.sets(BASS) and
+                    not [x for x in gets(b) if x[4] == 'off'], b.q.log)
+            b.end()
+
+
+def lost_step(name):
+    """a step behind PowerOn loses its connection: one set at most, and success only when it is there"""
+    def on_set(b, then):
+        old = b.q.handle_setting
+
+        def h(c, m):
+            if m['type'] == 'set' and m['feature'] == BASS:
+                b.q.handle_setting = old
+                b.q.log.append((time.monotonic(), 'set', BASS, m['value'], b.q.s[P]))
+                then(m['value'])
+                b.q.drop()
+            else:
+                old(c, m)
+        b.q.handle_setting = h
+    # what becomes of the 5 that is sent, what is there afterwards, and the result
+    for what, level, good in (('carried out', 5, True), ('never arrived', 4, False), ('and somebody went on', 6, False)):
+        b = Bench(name, power='off')
+        b.q.s[BASS] = 4
+        on_set(b, lambda v: b.q.s.__setitem__(BASS, level))
+        on, i = b.send('PowerOn'), b.send('BassUp')
+        b.ok('PowerOn', on, 10)
+        r = b.reply(i, 10)
+        b.check(what, r[1] is good, r)
+        b.check('one set, no other', [x[3] for x in b.q.sets(BASS)] == [5] and b.q.s[BASS] == level, b.q.sets(BASS))
+        b.end(power_on=1)
+    # sent, lost, 6 is there; lost again, and then 7: that is not this step
+    b = Bench(name, power='off')
+    b.q.s[BASS] = 4
+
+    def again(v):
+        b.q.s[BASS] = 6
+        b.q.hook[BASS] = lambda c, r: (b.q.tx(c, r), b.q.s.__setitem__(BASS, 7), b.q.drop())
+    on_set(b, again)
+    b.send('PowerOn')
+    b.fails('a value it never sent is no success', b.send('BassUp'), '', 12)
+    b.check('one set', [x[3] for x in b.q.sets(BASS)] == [5] and b.q.s[BASS] == 7, b.q.sets(BASS))
+    b.end(power_on=1)
+    # 4 was read, 5 is next, an input goes first and the connection is lost: nothing was sent, 5 is there by itself
+    b = Bench(name, power='off', inp='tv')
+    b.q.s[BASS] = 4
+
+    def before(c, r):
+        b.send('InputHDMI')
+        time.sleep(0.05)
+        b.q.mute = 1
+        b.q.tx(c, r)
+        b.q.later(0.1, lambda: (b.q.s.__setitem__(BASS, 5), b.q.drop()))
+    b.q.hook[BASS] = before
+    b.send('PowerOn')
+    b.ok('a target that was not sent does not count', b.send('BassUp'), 12)
+    b.check('6, sent once', [x[3] for x in b.q.sets(BASS)] == [6] and b.q.s[BASS] == 6, b.q.sets(BASS))
+    b.end(power_on=1)
+
+
+def eaten_next(name):
+    """the request after an unanswered setting is lost as well: it is a read, so each command still does its work once"""
+    for cmd, f, want in (('VolumeUp', V, 29), ('InputTV', I, 'tv'), ('PowerOff', P, 'off'), ('BassDown', BASS, 4)):
+        for kind in ('get', 'set'):
+            b = Bench(name)
+            b.q.swallow = True
+            b.q.fault[NIGHT] = {kind: 'lost'}
+            b.send('NightModeOn')
+            b.check('unanswered', wait_for(lambda: b.q.eat), b.q.log)
+            i = b.send(cmd)
+            wait_for(lambda: b.q.eaten)
+            b.q.fault.clear()
+            b.ok('%s after a lost %s' % (cmd, kind), i)
+            b.check('a read was lost, no set', {x[0] for x in b.q.eaten} == {'get'}, b.q.eaten)
+            b.check('done once', [x[3] for x in b.q.sets(f)] == [want] and b.q.s[f] == want and b.q.accepted == 1, b.q.sets(f))
+            b.end()
+
+
+def mutes(b):
+    return [x[3] for x in b.q.sets(MUTE)]
+
+
+def mute_toggle(name):
+    """both ways, from what a read says: power read, mute read, one set of the opposite, read back"""
+    b = Bench(name)
+    for want in ('on', 'off', 'on', 'off'):
+        b.q.log.clear()
+        b.q.raw.clear()
+        b.ok('Mute to ' + want, b.send('Mute'))
+        sent = [x for x in b.q.raw if '"set"' in x]
+        b.check('the exact line, once', len(sent) == 1 and sent[0] == '{"id":%d,"type":"set","feature":"main.mute","value":"%s"}' % (
+            json.loads(sent[0])['id'], want), sent)
+        b.check('power, read, set, read back', [x[1:3] for x in b.q.log][:4] == [('get', P), ('get', MUTE), ('set', MUTE), ('get', MUTE)], b.q.log)
+        b.check('the Quad has it', b.q.s[MUTE] == want, b.q.s)
+        b.check('the Hub is told', wait_for(lambda: b.last().get('muted') is (want == 'on'), 3), b.last())
+    # changed without a notification: what was known does not count
+    for real, want in (('on', 'off'), ('off', 'on')):
+        b.q.set(MUTE, 'off' if real == 'on' else 'on')
+        time.sleep(0.1)
+        b.q.set(MUTE, real, tell=False)
+        b.q.log.clear()
+        b.ok('really ' + real, b.send('Mute'))
+        b.check('to ' + want, mutes(b) == [want] and b.q.s[MUTE] == want, b.q.log)
+    b.check('nothing else changed', b.q.s[V] == 28 and {x[2] for x in b.q.sets()} == {MUTE}, b.q.sets())
+    b.end()
+
+
+def mute_unknown(name):
+    """no valid read: nothing is sent, also when it was known before"""
+    b = Bench(name, power='off')
+    b.q.fault[MUTE] = {'get': 'lost'}
+    b.q.start()
+    b.check('asked', wait_for(lambda: gets(b, MUTE), 5))
+    time.sleep(0.4)
+    b.check('not known, not reported', 'muted' not in b.last(), b.last())
+    for known in (False, True):
+        for bad, reason in (('lost', 'did not answer'), ('ERR', 'refused the status'), ('NAK', 'refused the status'), ('', 'refused the status'),
+                            ('ON', 'refused the status'), ('1', 'refused the status'), ('true', 'refused the status')):
+            b.q.fault[MUTE] = {'get': bad}
+            b.fails('known before: %s, reads %r' % (known, bad), b.send('Mute'), reason)
+        b.check('nothing sent', not mutes(b) and b.q.s[MUTE] == 'off', b.q.sets())
+        b.q.fault.clear()
+        b.q.set(MUTE, 'on')
+        b.q.set(MUTE, 'off')
+        time.sleep(0.3)
+    b.ok('and works again', b.send('Mute'))
+    b.check('on, sent once', mutes(b) == ['on'] and b.q.s[MUTE] == 'on', b.q.sets())
+    b.check('one connection', b.q.accepted == 1, b.q.accepted)
+    b.end()
+
+
+def mute_faults(name):
+    """each kind of answer to the set: sent once, and the read back is the result"""
+    b = Bench(name)
+    for fault, reason in (('ignored', 'did not keep'), ('ERR', 'refused the command'), ('NAK', 'refused the command'), ('lost', 'did not keep')):
+        b.q.fault[MUTE] = {'set': fault}
+        b.q.log.clear()
+        b.fails('set: ' + fault, b.send('Mute'), reason)
+        b.check('sent once, still off', mutes(b) == ['on'] and b.q.s[MUTE] == 'off', b.q.sets())
+    for fault, want in (('done, ERR', 'on'), ('done, lost', 'off')):
+        b.q.fault[MUTE] = {'set': fault}
+        b.q.log.clear()
+        b.ok('set: ' + fault, b.send('Mute'))
+        b.check('sent once, ' + want, mutes(b) == [want] and b.q.s[MUTE] == want, b.q.sets())
+    b.end()
+
+
+def mute_notified(name):
+    """the remote or the app: taken from the notification, told to the Hub, never polled"""
+    b = Bench(name)
+    for v in ('on', 'off', 'on'):
+        b.q.log.clear()
+        b.q.set(MUTE, v)
+        b.check('told: ' + v, wait_for(lambda: b.last().get('muted') is (v == 'on'), 3), b.last())
+        b.check('one read', len(gets(b, MUTE)) == 1, gets(b))
+    for bad in ('', 'ON', '1', 'true', '}{"\\'):
+        b.q.notify(MUTE, bad)
+    time.sleep(1.3)
+    b.check('nonsense is not taken', b.last()['muted'] is True, b.last())
+    b.q.log.clear()
+    b.ok('Mute turns it off', b.send('Mute'))
+    b.check('sent off', mutes(b) == ['off'], b.q.sets())
+    time.sleep(0.3)
+    b.q.log.clear()
+    time.sleep(16)  # past the poll of power, volume and input
+    b.check('the poll went on', [x for x in b.q.log if x[1:3] == ('get', V)], b.q.log)
+    b.check('without mute', not gets(b, MUTE), gets(b))
+    b.q.set(P, 'off')
+    b.check('not told in standby', wait_for(lambda: b.last()['power'] == 'off', 3) and 'muted' not in b.last(), b.last())
+    b.end()
+
+
+def mute_meanwhile(name):
+    """somebody else mutes around the read: it goes from the newest state, or gives up without a set"""
+    b = Bench(name)
+
+    def after(c, r):
+        b.q.s[MUTE] = 'on'
+        b.q.tx(c, r, note(MUTE, 'on'))
+
+    def before(c, r):
+        b.q.s[MUTE] = 'on'
+        b.q.tx(c, note(MUTE, 'on'), r)
+    for what, hook in (('right after the read', after), ('during the read', before)):
+        b.q.set(MUTE, 'off')
+        time.sleep(0.5)
+        b.q.log.clear()
+        b.q.hook[MUTE] = hook
+        b.ok('muted ' + what, b.send('Mute'))
+        b.check('it is unmuted, one set', mutes(b) == ['off'] and b.q.s[MUTE] == 'off', b.q.log)
+    time.sleep(0.5)
+    b.q.log.clear()
+    go = [True]
+
+    def always(c, r):
+        if go[0]:
+            b.q.hook[MUTE] = always
+        b.q.tx(c, note(MUTE, 'on'), r)
+    b.q.hook[MUTE] = always
+    b.fails('contradicted each time', b.send('Mute'), 'the setting keeps changing')
+    b.check('nothing sent', not mutes(b), b.q.sets())
+    go[0] = False
+    b.q.hook.pop(MUTE, None)
+    b.ok('when it is quiet', b.send('Mute'))
+    b.check('one set', mutes(b) == ['on'], b.q.sets())
+    b.end()
+
+
+def mute_presses(name):
+    """a held key toggles once; each separate press once, in turn"""
+    b = Bench(name)
+    b.send('Mute', 'press', rid=False)
+    for a in ['repeat'] * 6 + ['release']:
+        time.sleep(0.05)
+        b.send('Mute', a, rid=False)
+    time.sleep(0.5)
+    b.check('held: once', mutes(b) == ['on'], b.q.sets())
+    b.q.log.clear()
+    ids = [b.send('Mute') for _ in range(5)]
+    for i in ids:
+        b.ok('each press', i)
+    b.check('one set for each, in turn', mutes(b) == ['off', 'on', 'off', 'on', 'off'] and b.q.s[MUTE] == 'off', b.q.sets())
+    b.check('a read before each', fresh_steps(b, MUTE), b.q.log)
+    ids = [b.send(c) for c in ('VolumeUp', 'Mute', 'VolumeUp', 'BassUp')]
+    for i in ids:
+        b.ok('among others', i)
+    b.check('each did its own', (b.q.s[V], b.q.s[MUTE], b.q.s[BASS]) == (30, 'on', 6), b.q.s)
+    b.end()
+
+
+def mute_power(name):
+    """refused in standby, cancelled by PowerOff, not kept for the next start, and done behind a PowerOn"""
+    b = Bench(name, power='off')
+    b.fails('in standby', b.send('Mute'), STANDBY)
+    b.check('nothing asked or sent', not gets(b, MUTE) and not b.q.sets(), b.q.log)
+    on, i = b.send('PowerOn'), b.send('Mute')
+    b.ok('PowerOn', on)
+    b.ok('Mute behind it', i)
+    b.check('once, after the start', mutes(b) == ['on'] and b.q.sets(MUTE)[0][0] - b.q.on_at >= 1.0, b.q.sets())
+    time.sleep(0.5)
+    b.q.fault[MUTE] = {'get': 'lost'}
+    b.q.log.clear()
+    i = b.send('Mute')
+    wait_for(lambda: gets(b, MUTE))
+    off = b.send('PowerOff')
+    b.fails('cancelled', i, 'cancelled by PowerOff')
+    late = b.send('Mute')
+    b.ok('PowerOff', off)
+    b.fails('behind PowerOff', late, STANDBY)
+    b.q.fault.clear()
+    b.q.start()
+    wait_for(lambda: b.q.s[P] == 'on')
+    time.sleep(1.8)
+    b.check('nothing sent, also not after the next start', not mutes(b) and b.q.s[MUTE] == 'on', b.q.sets())
+    # turned off with the remote between the read and the set
+    b.q.log.clear()
+    b.q.hook[MUTE] = lambda c, r: (b.q.set(P, 'off'), b.q.tx(c, r))
+    b.fails('off after the read', b.send('Mute'), STANDBY)
+    b.check('nothing sent', not mutes(b), b.q.sets())
+    b.end()  # the PowerOn is no longer in the log
+
+
+def mute_connection(name):
+    """a lost connection: it fails or only looks, and is never sent twice"""
+    b = Bench(name)
+    b.q.fault[MUTE] = {'get': 'lost'}
+    i = b.send('Mute')
+    wait_for(lambda: gets(b, MUTE))
+    b.q.fault.clear()
+    b.q.drop()
+    b.fails('lost before the set', i, 'connection lost')
+    b.check('nothing sent', not mutes(b), b.q.sets())
+    b.ok('the next connects again', b.send('Mute'))
+    b.check('on, sent once', mutes(b) == ['on'] and b.q.s[MUTE] == 'on', b.q.sets())
+    b.q.fault[MUTE] = {'set': 'done, lost'}
+    b.q.log.clear()
+    i = b.send('Mute')
+    wait_for(lambda: mutes(b))
+    time.sleep(0.05)
+    b.q.fault.clear()
+    b.q.drop()
+    b.fails('lost after the set', i, 'connection lost')
+    b.check('connected again, the state is read', wait_for(lambda: b.last().get('muted') is False, 8), b.last())
+    b.check('not sent again', mutes(b) == ['off'] and b.q.s[MUTE] == 'off', b.q.sets())
+    b.end()
+    # behind a PowerOn it goes on over the new connection: carried out, or never arrived
+    for fault, good, state in (('done, lost', True, 'on'), ('lost', False, 'off')):
+        b = Bench(name, power='off')
+        b.q.fault[MUTE] = {'set': fault}
+        on, i = b.send('PowerOn'), b.send('Mute')
+        b.ok('PowerOn', on)
+        b.check('it was sent', wait_for(lambda: mutes(b), 5))
+        time.sleep(0.05)
+        b.q.fault.clear()
+        b.q.drop()
+        r = b.reply(i, 10)
+        b.check('the result is what is there: ' + state, r[1] is good, r)
+        b.check('one set', mutes(b) == ['on'] and b.q.s[MUTE] == state, b.q.sets())
+        b.end(power_on=1)
+
+
+SETTING = [mute_toggle, mute_unknown, mute_faults, mute_notified, mute_meanwhile, mute_presses, mute_power, mute_connection,
+           cycle_all, cycle_remote, note_late, note_start, conflict_bound, off_at_read, lost_step, eaten_next, level_steps, level_unknown, level_notifications, level_missed, level_together,
+           level_notified_meanwhile, level_faults, level_held, level_connection, subwoofer, switches, switch_notifications, manifest, settings_read, settings_standby, settings_silent, setting_results, setting_gives_way, setting_queue, setting_connection]
 ALL = [standby, standby_unnoticed, standby_after_ack, queued, queued_tv, queued_from_tv, queued_slow_start, queued_latest,
        never_on, power_on_refused, sony_remote, retry, retry_after_start, lost_answers, framing, volume, power_off,
-       reconnect, unreachable, reports, slow_start] + NEW + V011 + V012 + V012B
+       reconnect, unreachable, reports, slow_start] + NEW + V011 + V012 + V012B + SETTING
 
 
 def run(fn):
