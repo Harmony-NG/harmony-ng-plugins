@@ -495,10 +495,24 @@
           "platform": "v4-time64"
         },
         {
+          "version": "0.2.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/music-assistant-v0.2.0/music-assistant-plugin-v4-time64.tar.gz",
+          "sha256": "cf448065a4e41dd3c5d9ad26cfdef24b1ae379f057e5f5e16c68b3afdd8960f7",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64"
+        },
+        {
           "version": "0.1.1",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/music-assistant-v0.1.1/music-assistant-plugin-linux-arm64.tar.gz",
           "sha256": "b4fcf82183cdb80bd7425d7ffbca38b4884d2e5d0dd0eddabf15159d5e0f41ae",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64"
+        },
+        {
+          "version": "0.2.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/music-assistant-v0.2.0/music-assistant-plugin-linux-arm64.tar.gz",
+          "sha256": "6fd15807dd260ee7bec6724580a09cedd4fc3438e7ba9393bb00bd2fdb8e2a19",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64"
         },
         {
@@ -509,10 +523,24 @@
           "platform": "linux-armhf"
         },
         {
+          "version": "0.2.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/music-assistant-v0.2.0/music-assistant-plugin-linux-armhf.tar.gz",
+          "sha256": "d62183e3c7710a79ae29151fd85a69a3be58357701ad0ea8101d114923df5376",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf"
+        },
+        {
           "version": "0.1.1",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/music-assistant-v0.1.1/music-assistant-plugin-linux-x86_64.tar.gz",
           "sha256": "dd3eed44c2d855a896b67c4b17734d8a772896e53ab05c593a9ca406f5a33731",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64"
+        },
+        {
+          "version": "0.2.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/music-assistant-v0.2.0/music-assistant-plugin-linux-x86_64.tar.gz",
+          "sha256": "48e687d0c65a8decfce10b4665eeb29d794d991317248d31a375652d8a1addcc",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64"
         }
       ],
