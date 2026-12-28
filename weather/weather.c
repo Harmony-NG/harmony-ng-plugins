@@ -189,34 +189,66 @@ static void url_text(const char *s, char *out, size_t sz) {
     out[n] = '\0';
 }
 
-/* "Paris, France": the town and what must follow it (country, code, or state; may be empty) */
+/* "Dallas, TX, USA": the town, and the rest after the comma (may be empty) */
 static void split_place(const char *place, char *town, size_t tsz, char *where, size_t wsz) {
     const char *comma = strchr(place, ',');
     snprintf(town, tsz, "%.*s", comma ? (int)(comma - place) : (int)strlen(place), place);
+    for (size_t n = strlen(town); n && town[n - 1] == ' ';) town[--n] = '\0';
     while (comma && (*comma == ',' || *comma == ' ')) comma++;
     snprintf(where, wsz, "%s", comma ? comma : "");
     for (size_t n = strlen(where); n && where[n - 1] == ' ';) where[--n] = '\0';
 }
 
-/* "AL" and "Alabama": the search gives a state's name only, in the US people write its code */
-static int us_state(const char *code, const char *name) {
-    static const char all[] =
-        "AL Alabama|AK Alaska|AZ Arizona|AR Arkansas|CA California|CO Colorado|CT Connecticut|DE Delaware|DC District of Columbia|"
-        "FL Florida|GA Georgia|HI Hawaii|ID Idaho|IL Illinois|IN Indiana|IA Iowa|KS Kansas|KY Kentucky|LA Louisiana|ME Maine|"
-        "MD Maryland|MA Massachusetts|MI Michigan|MN Minnesota|MS Mississippi|MO Missouri|MT Montana|NE Nebraska|NV Nevada|"
-        "NH New Hampshire|NJ New Jersey|NM New Mexico|NY New York|NC North Carolina|ND North Dakota|OH Ohio|OK Oklahoma|"
-        "OR Oregon|PA Pennsylvania|RI Rhode Island|SC South Carolina|SD South Dakota|TN Tennessee|TX Texas|UT Utah|VT Vermont|"
-        "VA Virginia|WA Washington|WV West Virginia|WI Wisconsin|WY Wyoming|";
-    size_t n = strlen(name);
-    if (strlen(code) != 2 || !n) return 0;
-    for (const char *p = all; *p; p = strchr(p, '|') + 1)
-        if (strncasecmp(p, code, 2) == 0) return strncmp(p + 3, name, n) == 0 && p[3 + n] == '|';
+/* What people write and the search does not know: a country's other names, and a state's short name there */
+static int short_for(const char *said, const char *country, const char *state) {
+    static const char *const all[][3] = {
+        { "GB", "UK" }, { "GB", "U.K." }, { "GB", "Great Britain" }, { "US", "USA" }, { "US", "U.S." }, { "US", "U.S.A." },
+        { "US", "United States of America" }, { "AE", "UAE" }, { "NL", "Netherlands" }, { "NL", "Holland" }, { "TR", "Turkey" },
+        { "CZ", "Czech Republic" }, { "KR", "Korea" }, { "MK", "Macedonia" }, { "BA", "Bosnia" }, { "CD", "DR Congo" },
+        { "HK", "Hong Kong" }, { "PR", "Puerto Rico" }, { "JE", "Jersey" },
+        { "US", "AL", "Alabama" }, { "US", "AK", "Alaska" }, { "US", "AZ", "Arizona" }, { "US", "AR", "Arkansas" },
+        { "US", "CA", "California" }, { "US", "CO", "Colorado" }, { "US", "CT", "Connecticut" }, { "US", "DE", "Delaware" },
+        { "US", "DC", "District of Columbia" }, { "US", "FL", "Florida" }, { "US", "GA", "Georgia" }, { "US", "HI", "Hawaii" },
+        { "US", "ID", "Idaho" }, { "US", "IL", "Illinois" }, { "US", "IN", "Indiana" }, { "US", "IA", "Iowa" },
+        { "US", "KS", "Kansas" }, { "US", "KY", "Kentucky" }, { "US", "LA", "Louisiana" }, { "US", "ME", "Maine" },
+        { "US", "MD", "Maryland" }, { "US", "MA", "Massachusetts" }, { "US", "MI", "Michigan" }, { "US", "MN", "Minnesota" },
+        { "US", "MS", "Mississippi" }, { "US", "MO", "Missouri" }, { "US", "MT", "Montana" }, { "US", "NE", "Nebraska" },
+        { "US", "NV", "Nevada" }, { "US", "NH", "New Hampshire" }, { "US", "NJ", "New Jersey" }, { "US", "NM", "New Mexico" },
+        { "US", "NY", "New York" }, { "US", "NC", "North Carolina" }, { "US", "ND", "North Dakota" }, { "US", "OH", "Ohio" },
+        { "US", "OK", "Oklahoma" }, { "US", "OR", "Oregon" }, { "US", "PA", "Pennsylvania" }, { "US", "RI", "Rhode Island" },
+        { "US", "SC", "South Carolina" }, { "US", "SD", "South Dakota" }, { "US", "TN", "Tennessee" }, { "US", "TX", "Texas" },
+        { "US", "UT", "Utah" }, { "US", "VT", "Vermont" }, { "US", "VA", "Virginia" }, { "US", "WA", "Washington" },
+        { "US", "WV", "West Virginia" }, { "US", "WI", "Wisconsin" }, { "US", "WY", "Wyoming" },
+        { "CA", "AB", "Alberta" }, { "CA", "BC", "British Columbia" }, { "CA", "MB", "Manitoba" },
+        { "CA", "NB", "New Brunswick" }, { "CA", "NL", "Newfoundland and Labrador" }, { "CA", "NS", "Nova Scotia" },
+        { "CA", "NT", "Northwest Territories" }, { "CA", "NU", "Nunavut" }, { "CA", "ON", "Ontario" },
+        { "CA", "PE", "Prince Edward Island" }, { "CA", "QC", "Quebec" }, { "CA", "SK", "Saskatchewan" },
+        { "CA", "YT", "Yukon" },
+        { "AU", "ACT", "Australian Capital Territory" }, { "AU", "NSW", "New South Wales" },
+        { "AU", "NT", "Northern Territory" }, { "AU", "QLD", "Queensland" }, { "AU", "SA", "South Australia" },
+        { "AU", "TAS", "Tasmania" }, { "AU", "VIC", "Victoria" }, { "AU", "WA", "Western Australia" },
+    };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+        if (strcmp(all[i][0], country) == 0 && strcasecmp(all[i][1], said) == 0 && (!all[i][2] || strcmp(all[i][2], state) == 0)) return 1;
     return 0;
+}
+
+/* Whether a town is in all that the user named: "TX", "France", "Ontario, Canada" */
+static int is_in(const char *town, const char *where) {
+    static const char *const keys[] = { "country", "country_code", "admin1", "admin2" };
+    char said[96], rest[96], more[96], text[4][96];
+    for (size_t k = 0; k < 4; k++) plg_json_str(town, keys[k], text[k], sizeof(text[k]));
+    for (strcpy(rest, where); rest[0]; strcpy(rest, more)) {
+        split_place(rest, said, sizeof(said), more, sizeof(more));
+        int fits = !said[0] || short_for(said, text[1], text[2]);
+        for (size_t k = 0; k < 4 && !fits; k++) fits = strcasecmp(text[k], said) == 0;
+        if (!fits) return 0;
+    }
+    return 1;
 }
 
 /* The first town of the search's answer that is where the user said. 1 when there is one. */
 static int take_town(place_t *w, const char *json) {
-    static const char *const keys[] = { "country", "country_code", "admin1", "admin2" };
     char town[96], where[96];
     split_place(w->place, town, sizeof(town), where, sizeof(where));
     const char *p = strstr(json, "\"results\":[");
@@ -229,16 +261,8 @@ static int take_town(place_t *w, const char *json) {
             continue;
         }
         snprintf(one, sizeof(one), "%.*s", (int)(end - p), p);
-        int fits = !where[0];
-        for (size_t k = 0; !fits && k < sizeof(keys) / sizeof(keys[0]); k++) {
-            plg_json_str(one, keys[k], text, sizeof(text));
-            fits = strcasecmp(text, where) == 0;
-        }
-        plg_json_str(one, "country_code", lat, sizeof(lat));
-        plg_json_str(one, "admin1", text, sizeof(text));
-        fits = fits || (strcmp(lat, "US") == 0 && us_state(where, text));
         const char *la = value_at(one, one + strlen(one), "latitude", 0), *lo = value_at(one, one + strlen(one), "longitude", 0);
-        if (fits && la && lo) {
+        if (la && lo && is_in(one, where)) {
             snprintf(lat, sizeof(lat), "%.10g", strtod(la, NULL));
             snprintf(text, sizeof(text), "%s,%.10g", lat, strtod(lo, NULL));
             plg_json_str(one, "name", w->town, sizeof(w->town));
