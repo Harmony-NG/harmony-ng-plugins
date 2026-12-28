@@ -54,6 +54,7 @@ jobs:
       build: ${{ steps.changed.outputs.build }}
       rust: ${{ steps.changed.outputs.rust }}
       groups: ${{ steps.changed.outputs.groups }}
+      self_hosted: ${{ steps.runners.outputs.self_hosted || '[]' }}
     steps:
       # with the history, but without the old files
       - uses: actions/checkout@v7
@@ -69,6 +70,29 @@ jobs:
           set -o pipefail
           python3 scripts/changed_plugins.py | tee -a "$GITHUB_OUTPUT"
 
+      # As many jobs as there are idle self-hosted runners go there, the others to GitHub's. Without an
+      # answer all go to GitHub's. Builds with harmony-matter always do: Rust needs more memory than
+      # the self-hosted runners have.
+      - name: Idle self-hosted runners
+        id: runners
+        if: github.event_name == 'pull_request' && github.actor == 'iranl' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'iranl'
+        continue-on-error: true
+        env:
+          # a token of the organization with only "Self-hosted runners: read"
+          GH_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          CODE: ${{ steps.changed.outputs.code }}
+          BUILD: ${{ steps.changed.outputs.build == 'true' && steps.changed.outputs.rust != 'true' }}
+          TEST_GROUPS: ${{ steps.changed.outputs.groups }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::notice::no secret RUNNER_CHECK_TOKEN: every job runs on GitHub's runners"; exit 0; }
+          idle=$(gh api "orgs/$ORG/actions/runners?per_page=100" --jq '[.runners[] | select(.status == "online" and (.busy | not))] | length')
+          jobs=$(jq -nc --argjson idle "$idle" --argjson code "$CODE" --argjson build "$BUILD" --argjson groups "$TEST_GROUPS" \
+            '[if $code then "tests-\($groups[])" else empty end,
+              if $build then "build", "linux-arm64", "linux-armhf", "linux-x86_64" else empty end][:$idle]')
+          echo "$idle idle, for: $jobs"
+          echo "self_hosted=$jobs" >> "$GITHUB_OUTPUT"
+
   # The host tests on one to six machines at the same time, by how long they take.
   # scripts/host_groups.sh deals them by their times. harmony-matter (Rust) is in the job "build",
   # which has its toolchain. The first machine also runs when no plugin changed: for the checks of
@@ -77,7 +101,7 @@ jobs:
     name: Host tests (group ${{ matrix.group }} of ${{ strategy.job-total }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.actor == 'iranl' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'iranl') && 'self-hosted' || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.self_hosted), format('tests-{0}', matrix.group)) && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -110,8 +134,7 @@ jobs:
     if: needs.changes.outputs.build == 'true'
     env:
       PLUGINS: ${{ needs.changes.outputs.plugins }}
-    # not self-hosted with harmony-matter: its Rust build needs more memory than those runners have
-    runs-on: ${{ (needs.changes.outputs.rust != 'true' && github.event_name == 'pull_request' && github.actor == 'iranl' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'iranl') && 'self-hosted' || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.self_hosted), 'build') && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -265,8 +288,7 @@ jobs:
     env:
       PLUGINS: ${{ needs.changes.outputs.plugins }}
     timeout-minutes: 30
-    # not self-hosted with harmony-matter: its Rust build needs more memory than those runners have
-    runs-on: ${{ (needs.changes.outputs.rust != 'true' && github.event_name == 'pull_request' && github.actor == 'iranl' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'iranl') && 'self-hosted' || 'ubuntu-latest' }}
+    runs-on: ${{ contains(fromJSON(needs.changes.outputs.self_hosted), matrix.platform) && 'self-hosted' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
 
