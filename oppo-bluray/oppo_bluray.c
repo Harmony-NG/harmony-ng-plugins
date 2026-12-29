@@ -202,7 +202,7 @@ static int tcp_send_cmd(const char *host, int port, const char *code, int wait_r
             if (err_out && err_size > 0) snprintf(err_out, err_size, "connect failed");
             return -1;
         }
-        if (plg_send_all(s_tcp_fd, wire, (size_t)len, ANSWER_MS) == 0) {
+        if (plg_send_all(s_tcp_fd, wire, (size_t)len) == 0) {
             s_last_tx_ms = plg_mono_ms();
             if (wait_reply) {
                 return tcp_wait_answer(err_out, err_size);
@@ -263,7 +263,7 @@ static void wol_retry_step(void) {
     s_wol_next_ms = plg_mono_ms() + WOL_RETRY_STEP_MS;
 }
 
-static void handle(const char *buf) {
+static void handle(int ipc_fd, const char *buf) {
     plg_msg_t m;
     plg_parse(buf, &m);
 
@@ -277,7 +277,7 @@ static void handle(const char *buf) {
         plg_json_str(buf, "ip_address", host, sizeof(host));
     }
     if (!host[0]) {
-        plg_reply(ID, 0, "missing host");
+        plg_reply(ipc_fd, &m, 0, "missing host");
         return;
     }
 
@@ -288,27 +288,27 @@ static void handle(const char *buf) {
     const char *code = lookup_code(m.command, raw_code);
     if (!code) {
         printf("[-] " ID ": unknown command '%s'\n", m.command);
-        plg_reply(ID, 0, "unknown command");
+        plg_reply(ipc_fd, &m, 0, "unknown command");
         return;
     }
 
     int is_power_on = (strcmp(code, "PON") == 0);
 
     if (m.is_release) {
-        plg_reply(ID, 1, "");
+        plg_reply(ipc_fd, &m, 1, "");
         return;
     }
     if (m.is_repeat && !is_repeatable(code)) {
-        plg_reply(ID, 1, "");
+        plg_reply(ipc_fd, &m, 1, "");
         return;
     }
     if (!is_repeatable(code) && !plg_once(&m)) {
-        plg_reply(ID, 1, "");
+        plg_reply(ipc_fd, &m, 1, "");
         return;
     }
 
     if (!is_power_on && s_tcp_fd < 0 && s_backoff_until_ms > plg_mono_ms()) {
-        plg_reply(ID, 0, "player offline");
+        plg_reply(ipc_fd, &m, 0, "player offline");
         return;
     }
 
@@ -316,7 +316,7 @@ static void handle(const char *buf) {
     err[0] = '\0';
     if (tcp_send_cmd(host, port, code, 1, err, sizeof(err)) == 0) {
         if (is_power_on) s_wol_pending = 0;
-        plg_reply(ID, 1, "");
+        plg_reply(ipc_fd, &m, 1, "");
         return;
     }
 
@@ -330,7 +330,7 @@ static void handle(const char *buf) {
             s_wol_pending = 1;
             s_wol_until_ms = plg_mono_ms() + WOL_RETRY_WINDOW_MS;
             s_wol_next_ms = plg_mono_ms() + WOL_RETRY_STEP_MS;
-            plg_reply(ID, 1, "");
+            plg_reply(ipc_fd, &m, 1, "");
             return;
         }
     } else {
@@ -338,7 +338,7 @@ static void handle(const char *buf) {
     }
 
     printf("[-] " ID ": failed to send %s (%s) to %s:%d: %s\n", m.command, code, host, port, err);
-    plg_reply(ID, 0, err[0] ? err : "send failed");
+    plg_reply(ipc_fd, &m, 0, err[0] ? err : "send failed");
 }
 
 int main(int argc, char **argv) {
@@ -363,7 +363,7 @@ int main(int argc, char **argv) {
 
         int r = plg_recv(fd, buf, sizeof(buf), wait);
         if (r < 0) break;
-        if (r > 0) handle(buf);
+        if (r > 0) handle(fd, buf);
 
         now = plg_mono_ms();
         if (s_wol_pending && now >= s_wol_next_ms) {
@@ -375,7 +375,7 @@ int main(int argc, char **argv) {
             if (tcp_drain(NULL, 0) == 0 && s_tcp_fd >= 0) {
                 char wire[16];
                 int len = wire_format(wire, sizeof(wire), s_port, "QPW");
-                if (len > 0 && plg_send_all(s_tcp_fd, wire, (size_t)len, ANSWER_MS) == 0) {
+                if (len > 0 && plg_send_all(s_tcp_fd, wire, (size_t)len) == 0) {
                     s_last_tx_ms = plg_mono_ms();
                     tcp_wait_answer(NULL, 0);
                 } else {
