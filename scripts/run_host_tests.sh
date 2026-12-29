@@ -167,7 +167,7 @@ if mine mantelmount-udp; then
         echo "--- plugin log ---"; cat "$WORK/mantelmount_e2e/plugin.log"; exit 1; }
 fi
 
-# Plugins on common/ against fake devices (scripts/fake_ws.py): build_tv <dir> <source> <test> [cflags]
+# Plugins on common/ against fake devices (scripts/fake_ws.py):  <dir> <source> <test> [cflags]
 build_tv() {
     local d=$1 src=$2 t=$3
     shift 3
@@ -282,7 +282,7 @@ if mine ps5-ava; then
 fi
 build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000
 build_tv onkyo-eiscp onkyo_eiscp.c test_fake_onkyo.py
-build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py
+build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DKEEPALIVE_INTERVAL_MS=2000
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
     -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=5000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DWIIM_TIMEOUT_MS=800 \
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
