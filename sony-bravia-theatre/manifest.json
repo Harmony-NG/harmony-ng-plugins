@@ -1,0 +1,62 @@
+{
+  "id": "sony-bravia-theatre",
+  "name": "Sony BRAVIA Theatre",
+  "version": "0.2.0",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.1.0",
+  "author": "Harmony-NG Community",
+  "description": "Control Sony BRAVIA Theatre soundbars and home theatre systems. Tested on the Sony BRAVIA Theatre Quad (HT-A9M2), with expected compatibility for HT-A9, BRAVIA Theatre Bar 8 and BRAVIA Theatre Bar 9. Uses local TCP control port 33336, with live state.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/sony-bravia-theatre",
+  "entrypoint": "bin/sony_bravia_theatre",
+  "files": [
+    "manifest.json",
+    "bin/sony_bravia_theatre"
+  ],
+  "events": [
+    "config_changed"
+  ],
+  "device_definition": {
+    "device_type": "sony_bravia_theatre",
+    "display_name": "Sony BRAVIA Theatre",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "IP Address or Host Name",
+        "type": "string",
+        "placeholder": "192.168.1.50"
+      },
+      {
+        "key": "port",
+        "label": "Control Port",
+        "type": "number",
+        "default": 33336
+      }
+    ],
+    "default_commands": [
+      { "name": "PowerOn", "keyCode": "PLUGIN:sony-bravia-theatre:PowerOn" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:sony-bravia-theatre:PowerOff" },
+      { "name": "VolumeUp", "keyCode": "PLUGIN:sony-bravia-theatre:VolumeUp" },
+      { "name": "VolumeDown", "keyCode": "PLUGIN:sony-bravia-theatre:VolumeDown" },
+      { "name": "Volume", "keyCode": "PLUGIN:sony-bravia-theatre:Volume", "range": [0, 100] },
+      { "name": "Mute", "keyCode": "PLUGIN:sony-bravia-theatre:Mute" },
+      { "name": "InputTV", "keyCode": "PLUGIN:sony-bravia-theatre:InputTV" },
+      { "name": "InputHDMI", "keyCode": "PLUGIN:sony-bravia-theatre:InputHDMI" },
+      { "name": "RearLevelUp", "keyCode": "PLUGIN:sony-bravia-theatre:RearLevelUp" },
+      { "name": "RearLevelDown", "keyCode": "PLUGIN:sony-bravia-theatre:RearLevelDown" },
+      { "name": "BassUp", "keyCode": "PLUGIN:sony-bravia-theatre:BassUp" },
+      { "name": "BassDown", "keyCode": "PLUGIN:sony-bravia-theatre:BassDown" },
+      { "name": "VoiceEnhancerOn", "keyCode": "PLUGIN:sony-bravia-theatre:VoiceEnhancerOn" },
+      { "name": "VoiceEnhancerOff", "keyCode": "PLUGIN:sony-bravia-theatre:VoiceEnhancerOff" },
+      { "name": "SoundFieldOn", "keyCode": "PLUGIN:sony-bravia-theatre:SoundFieldOn" },
+      { "name": "SoundFieldOff", "keyCode": "PLUGIN:sony-bravia-theatre:SoundFieldOff" },
+      { "name": "NightModeOn", "keyCode": "PLUGIN:sony-bravia-theatre:NightModeOn" },
+      { "name": "NightModeOff", "keyCode": "PLUGIN:sony-bravia-theatre:NightModeOff" }
+    ],
+    "optional_commands": [
+      { "name": "HdmiCecOn", "keyCode": "PLUGIN:sony-bravia-theatre:HdmiCecOn" },
+      { "name": "HdmiCecOff", "keyCode": "PLUGIN:sony-bravia-theatre:HdmiCecOff" },
+      { "name": "AutoStandbyOn", "keyCode": "PLUGIN:sony-bravia-theatre:AutoStandbyOn" },
+      { "name": "AutoStandbyOff", "keyCode": "PLUGIN:sony-bravia-theatre:AutoStandbyOff" }
+    ]
+  }
+}

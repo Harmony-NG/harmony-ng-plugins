@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 pimw1
  * The JSON reader below is from onkyo-eiscp/onkyo_eiscp.c (by rylos), under this repository's LICENSE. */
-/* Harmony-NG plugin: Sony BRAVIA Theatre Quad (HT-A9M2) over its TCP control port (33336).
+/* Harmony-NG plugin: Sony BRAVIA Theatre over the TCP control port (33336). Tested on the Quad (HT-A9M2).
  *
  * JSON objects both ways, no authentication. The Quad ends no object with a newline and may join
  * or split them. What a real Quad was measured to do shapes this file:
@@ -18,12 +18,20 @@
  *     and what waits behind it go on over a new connection, up to POWER_ON_MAX_MS after PowerOn began.
  *     An input goes on in the same way for INPUT_PATIENCE_MS after its turn came, and a PowerOff
  *     for POWER_OFF_MAX_MS. A PowerOff is sent again only after a read says that the Quad is on.
+ *   - The settings (levels, voice, sound field, night mode, HDMI-CEC, auto standby, mute) are of less weight than
+ *     power, volume and input: they have a queue of their own that runs only while no other command waits,
+ *     and a setting that is not answered says nothing about the connection. They are read when the Quad
+ *     is on and settled, never in standby, and after that only notifications and commands change them.
+ *   - There is no request for "one step up" of a level, only for a level: each step reads it, sends the next
+ *     one and reads it back before another step begins. It is sent once at most, whatever is lost.
+ *   - A notification can come later than the answer to a read that is newer. One that differs from what is
+ *     known of a setting only causes a read.
  * Nothing here turns the Quad on except the command PowerOn. */
 #include "plugin.h"
 #include "events.h"
 #include <stdarg.h>
 
-#define ID "sony-theatre-quad"
+#define ID "sony-bravia-theatre"
 #define DEFAULT_PORT 33336
 #define MAX_DEVS 4
 #define MAX_INPUTS 32
@@ -56,6 +64,14 @@
 #define VOLUME_CHECK_MS 50
 #define VOLUME_CHECKS 4
 #define REPLY_MS 1000              /* an answer takes 2 to 60 ms */
+#define SETTING_REPLY_MS 250       /* the same for a setting that nobody or something more important waits for */
+#define SETTING_CHECK_MS 50        /* between the reads after a setting was sent */
+#define SETTING_CHECKS 20
+#define LEVEL_FRESH_MS 300         /* a level read so long ago is read again before a step is made from it */
+#define CONFLICT_MAX 4             /* so many reads in a row that a notification contradicts */
+#define CONFLICT_GAP_MS 100        /* between them */
+#define CONFLICT_REST_MS 5000      /* after them */
+#define LEVEL_MAX 10               /* rear and bass level: -10 to 10 */
 #define LOST_MAX 3                 /* so many unanswered in a row: the connection is dropped */
 #define CONNECT_TIMEOUT_MS 1500
 #define CONNECT_RETRY_MS 3000
@@ -72,14 +88,45 @@
 #define R_LOST "device did not answer"
 #define R_STILL_ON "device did not turn off"
 
-enum { F_POWER, F_VOLUME, F_INPUT, F_COUNT };
-static const char *const s_feature[F_COUNT] = {"main.power", "main.volumestep", "main.input"};
+/* From F_SETTING on: the settings, all handled alike */
+enum { F_POWER, F_VOLUME, F_INPUT, F_SETTING, F_REAR = F_SETTING, F_BASS, F_VOICE, F_FIELD, F_NIGHT, F_CEC, F_STANDBY,
+       F_MUTE, F_COUNT };
+#define WANT_SETTINGS ((1u << F_COUNT) - (1u << F_SETTING))
+static const char *const s_feature[F_COUNT] = {
+    "main.power", "main.volumestep", "main.input", "main.rearvolumestep", "main.bassstep", "audio.voiceenhancer",
+    "audio.soundfield", "audio.nightmode", "hdmi.cec", "system.autostandby", "main.mute",
+};
+/* The values of a switch, {off, on}; none: a level */
+static const char *const s_switch[F_COUNT][2] = {
+    [F_VOICE] = {"upoff", "upon"}, [F_FIELD] = {"off", "on"}, [F_NIGHT] = {"off", "on"},
+    [F_CEC] = {"off", "on"}, [F_STANDBY] = {"off", "on"}, [F_MUTE] = {"off", "on"},
+};
+#define SETTING_UNKNOWN (-128)
+/* step: a level goes up or down by it, a switch goes to its other value; else a switch is set to value */
+static const struct { const char *cmd; int feature, value, step; } s_setting_cmds[] = {
+    {"RearLevelUp", F_REAR, 0, 1},
+    {"RearLevelDown", F_REAR, 0, -1},
+    {"BassUp", F_BASS, 0, 1},
+    {"BassDown", F_BASS, 0, -1},
+    {"VoiceEnhancerOn", F_VOICE, 1, 0},
+    {"VoiceEnhancerOff", F_VOICE, 0, 0},
+    {"SoundFieldOn", F_FIELD, 1, 0},
+    {"SoundFieldOff", F_FIELD, 0, 0},
+    {"NightModeOn", F_NIGHT, 1, 0},
+    {"NightModeOff", F_NIGHT, 0, 0},
+    {"HdmiCecOn", F_CEC, 1, 0},
+    {"HdmiCecOff", F_CEC, 0, 0},
+    {"AutoStandbyOn", F_STANDBY, 1, 0},
+    {"AutoStandbyOff", F_STANDBY, 0, 0},
+    {"Mute", F_MUTE, 0, 1},
+};
 enum { IN_UNKNOWN = -1, IN_TV, IN_HDMI, IN_OTHER };
 static const struct { const char *cmd, *value, *name; } s_inputs[] = {
     {"InputTV", "tv", "TV"},
     {"InputHDMI", "hdmi1", "HDMI"},
 };
-enum { OP_ON, OP_OFF, OP_INPUT, OP_VOLUME };
+enum { OP_ON, OP_OFF, OP_INPUT, OP_VOLUME, OP_SETTING }; /* OP_SETTING: only in the queue of the settings */
+enum { REQ_STATUS, REQ_OP, REQ_SETTING }; /* what a request is for: a status read, the first of ops, of settings */
 enum { ST_GATE, ST_READ, ST_SET, ST_CHECK_POWER, ST_CHECK };
 enum { A_LOST = -1, A_REFUSED, A_OK };
 
@@ -89,8 +136,12 @@ typedef struct {
     int kind, step;
     plg_msg_t m;              /* for the reply */
     int done;                 /* replied; it leaves the queue when no answer is outstanding */
-    int target;               /* the input, or the volume (-1: delta) */
+    int target;               /* the input, or the volume (-1: a step, from the volume that is read first) */
     int delta;
+    int feature;              /* OP_SETTING: which one. With a delta it is a level's step or a toggle */
+    int conflicts;            /* a step: reads contradicted by a notification */
+    int behind_off;           /* a setting queued behind a PowerOff: not for the time after a later PowerOn */
+    const char *fail;         /* a setting: why it ends, told when a read says that the Quad is on */
     int started;              /* it waited for a start of the Quad */
     int tries, checks, lost;
     int in_start;             /* a PowerOn that began, or a command queued behind one */
@@ -114,7 +165,7 @@ typedef struct {
     char rx[RX_BUF];
     size_t rx_len;
     int req_id;               /* the request without an answer, 0 none */
-    int req_feature, req_set, req_op; /* req_op: of the first command, else a status read */
+    int req_feature, req_set, req_op; /* req_op: a REQ_ value */
     uint64_t req_ms;
     int next_id, lost;
     int power, volume, input; /* as last read, -1 not known */
@@ -131,6 +182,16 @@ typedef struct {
     uint64_t poll_ms, recheck_ms;
     op_t ops[MAX_OPS];
     int nops;
+    op_t settings[MAX_OPS];   /* the queue of the settings: runs only while ops is empty */
+    int nsettings;
+    int setting[F_COUNT];     /* as last read or notified: a level, or 0 or 1; SETTING_UNKNOWN */
+    uint64_t read_ms[F_COUNT]; /* a setting: when it was read */
+    unsigned newer;           /* a bit per setting: notified (noted) since its last read was sent */
+    int noted[F_COUNT];
+    unsigned doubt;           /* a bit per setting: a notification says otherwise, and no read has settled it */
+    int conflicts[F_COUNT];   /* status reads in a row that did not settle it */
+    uint64_t check_ms[F_COUNT]; /* no status read of it before */
+    int subwoofer;            /* 1: a bass level was seen that exists only with one. 0 says nothing */
 } tquad_t;
 
 static tquad_t s_devs[MAX_DEVS];
@@ -213,6 +274,59 @@ static void carry_over(tquad_t *d, const char *reason) {
     d->nops = n;
 }
 
+/* ---------------------------------------------------------------- settings: the queue */
+
+static void settings_forget(tquad_t *d) {
+    for (int f = F_SETTING; f < F_COUNT; f++) {
+        d->setting[f] = SETTING_UNKNOWN;
+        d->read_ms[f] = d->check_ms[f] = 0;
+        d->conflicts[f] = 0;
+    }
+    d->newer = d->doubt = 0;
+}
+
+/* It waits behind a PowerOn that still has time */
+static int setting_awaits_on(const tquad_t *d, const op_t *op) {
+    for (int i = 0; op->in_start && i < d->nops; i++) if (d->ops[i].kind == OP_ON && !d->ops[i].done) return 1;
+    return 0;
+}
+
+static int setting_is_patient(const tquad_t *d, const op_t *op) {
+    return setting_awaits_on(d, op) || (op->in_start && plg_mono_ms() < d->start_until_ms);
+}
+
+/* A read said "off": what was asked before is not for the time after the next start, whoever starts it */
+static void settings_standby(tquad_t *d) {
+    for (int i = 0; i < d->nsettings; i++)
+        if (!setting_awaits_on(d, &d->settings[i])) op_reply(&d->settings[i], 0, R_STANDBY);
+}
+
+/* There is no connection: what waits behind a PowerOn starts over on the next one, the rest fails */
+static void settings_carry_over(tquad_t *d, const char *reason) {
+    int n = 0;
+    for (int i = 0; i < d->nsettings; i++) {
+        op_t *op = &d->settings[i];
+        if (op->done) continue;
+        if (!setting_is_patient(d, op)) {
+            op_reply(op, 0, reason);
+            continue;
+        }
+        op->resumed = 1;
+        op->step = ST_GATE;
+        op->next_ms = 0;
+        op->checks = 0;
+        op->fail = NULL;
+        if (n != i) d->settings[n] = *op;
+        n++;
+    }
+    d->nsettings = n;
+}
+
+/* The first stays in the queue, done, while its answer is outstanding: dev_tick takes them out */
+static void settings_cancel(tquad_t *d, const char *reason) {
+    for (int i = 0; i < d->nsettings; i++) op_reply(&d->settings[i], 0, reason);
+}
+
 /* ---------------------------------------------------------------- connection */
 
 static void dev_reset(tquad_t *d, const char *reason) {
@@ -225,6 +339,8 @@ static void dev_reset(tquad_t *d, const char *reason) {
     d->want = 0;
     d->recheck_ms = 0;
     d->power = d->volume = d->input = -1;
+    d->subwoofer = 0;
+    settings_forget(d);
     s_dirty = 1;
 }
 
@@ -232,12 +348,15 @@ static void dev_reset(tquad_t *d, const char *reason) {
 static void dev_close(tquad_t *d, const char *reason) {
     dev_reset(d, reason);
     fail_all(d, reason);
+    settings_cancel(d, reason);
+    d->nsettings = 0;
 }
 
 static void conn_lost(tquad_t *d, const char *reason) {
     dev_reset(d, reason);
     carry_over(d, reason);
-    if (d->nops) d->connect_next_ms = plg_mono_ms() + START_RECONNECT_MS;
+    settings_carry_over(d, reason);
+    if (d->nops || d->nsettings) d->connect_next_ms = plg_mono_ms() + START_RECONNECT_MS;
 }
 
 static void connect_failed(tquad_t *d) {
@@ -245,7 +364,7 @@ static void connect_failed(tquad_t *d) {
     for (int i = 0; i < d->connect_fails && wait < CONNECT_BACKOFF_MAX_MS; i++) wait *= 2;
     if (wait > CONNECT_BACKOFF_MAX_MS) wait = CONNECT_BACKOFF_MAX_MS;
     if (d->connect_fails == 0) printf("[-] " ID ": %s:%d does not answer (is External control on?)\n", d->host, d->port);
-    if (!d->nops || !d->connect_fails) d->connect_fails++; /* a command's quick attempts do not make later ones rare */
+    if ((!d->nops && !d->nsettings) || !d->connect_fails) d->connect_fails++; /* a command's quick attempts do not make later ones rare */
     d->connect_next_ms = plg_mono_ms() + wait;
     conn_lost(d, R_LOST);
 }
@@ -282,19 +401,26 @@ static void connect_start(tquad_t *d) {
 }
 
 /* One request; the caller made sure that none is unanswered. value NULL: a read. */
-static void request(tquad_t *d, int feature, const char *value, int is_op) {
+static void request(tquad_t *d, int feature, const char *value, int req_op) {
     char b[160];
     if (++d->next_id > 60000) d->next_id = 11;
+    if (!value && feature >= F_SETTING) { /* what was notified until now is older than what this will say */
+        d->newer &= ~(1u << feature);
+        d->want &= ~(1u << feature);
+    }
     int n = value ? snprintf(b, sizeof(b), "{\"id\":%d,\"type\":\"set\",\"feature\":\"%s\",\"value\":%s}\n",
                              d->next_id, s_feature[feature], value)
                   : snprintf(b, sizeof(b), "{\"id\":%d,\"type\":\"get\",\"feature\":\"%s\"}\n", d->next_id, s_feature[feature]);
     d->req_id = d->next_id;
     d->req_feature = feature;
     d->req_set = value != NULL;
-    d->req_op = is_op;
+    d->req_op = req_op;
     d->req_old = 0;
     d->req_ms = plg_mono_ms();
-    if (send(d->sock, b, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT) != n) conn_lost(d, "sending failed");
+    ssize_t sent = send(d->sock, b, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (sent == n) return;
+    if (sent <= 0 && value && req_op == REQ_SETTING) d->settings[0].tries = 0; /* nothing of it went out */
+    conn_lost(d, "sending failed");
 }
 
 /* ---------------------------------------------------------------- what the Quad says */
@@ -311,14 +437,17 @@ static void power_is(tquad_t *d, int on) {
         d->off_read = !on;
         d->off_read_ms = now;
         d->doubt_ms = 0;
+        if (!on) settings_standby(d);
     }
     if (on && d->power != 1) {
         /* just turned on, by whomever, or just connected: the input is not to be trusted yet */
         d->settled_ms = now + STARTUP_DELAY_MS;
         d->unsettled = 1;
         d->input = IN_UNKNOWN;
+        settings_forget(d); /* read again when it settled */
     }
     if (!on) {
+        d->want &= ~WANT_SETTINGS;
         d->unsettled = 0;
         d->recheck_ms = 0;
         d->input = IN_UNKNOWN; /* what a read gives in standby is not what comes at power on */
@@ -339,6 +468,7 @@ static void off_notified(tquad_t *d) {
     d->want |= 1u << F_POWER;
     if (d->power != 1) return;
     d->power = d->unsettled = 0;
+    d->want &= ~WANT_SETTINGS;
     d->recheck_ms = 0;
     d->input = IN_UNKNOWN;
     d->off_unread = 1;
@@ -348,6 +478,90 @@ static void off_notified(tquad_t *d) {
 static int input_of(const char *v) {
     for (int i = 0; i < 2; i++) if (strcmp(v, s_inputs[i].value) == 0) return i;
     return v[0] ? IN_OTHER : IN_UNKNOWN;
+}
+
+/* The value v names, in *out. 0 when it is none */
+static int setting_parse(tquad_t *d, int feature, const char *v, int *out) {
+    int n;
+    if (s_switch[feature][0]) {
+        n = strcmp(v, s_switch[feature][1]) == 0;
+        if (!n && strcmp(v, s_switch[feature][0]) != 0) return 0;
+    } else {
+        char *end;
+        long l = strtol(v, &end, 10);
+        if (end == v || *end || l < -LEVEL_MAX || l > LEVEL_MAX) return 0;
+        n = (int)l;
+        /* without a subwoofer the bass is 0, 1 or 2, so these values prove neither */
+        if (feature == F_BASS && (n < 0 || n > 2) && !d->subwoofer) {
+            d->subwoofer = 1;
+            printf("[*] " ID ": a subwoofer is connected (bass level %d)\n", n);
+        }
+    }
+    *out = n;
+    return 1;
+}
+
+/* The Hub has a field in a state report for mute only, so a change of the others is just logged */
+static void setting_is(tquad_t *d, int feature, int n) {
+    if (d->setting[feature] == n) return;
+    d->setting[feature] = n;
+    if (feature == F_MUTE) s_dirty = 1;
+    if (n == SETTING_UNKNOWN) printf("[*] " ID ": %s is not known\n", s_feature[feature]);
+    else if (s_switch[feature][0]) printf("[*] " ID ": %s is %s\n", s_feature[feature], s_switch[feature][n]);
+    else printf("[*] " ID ": %s is %d\n", s_feature[feature], n);
+}
+
+/* What was notified around a read differs from what it said, or it failed: one of them is old. It is read
+ * again, not at once, and after CONFLICT_MAX in a row only when it had time to calm down. */
+static void setting_conflict(tquad_t *d, int feature) {
+    uint64_t now = plg_mono_ms();
+    d->doubt |= 1u << feature;
+    d->want |= 1u << feature;
+    d->check_ms[feature] = now + CONFLICT_GAP_MS;
+    if (d->req_op != REQ_STATUS || ++d->conflicts[feature] < CONFLICT_MAX) return; /* a command has its own count */
+    d->conflicts[feature] = 0;
+    d->check_ms[feature] = now + CONFLICT_REST_MS;
+    setting_is(d, feature, SETTING_UNKNOWN);
+}
+
+/* A setting just read. 0 when v is no value of it */
+static int setting_read(tquad_t *d, int feature, const char *v) {
+    unsigned bit = 1u << feature;
+    int n;
+    if (!setting_parse(d, feature, v, &n)) return 0;
+    setting_is(d, feature, n);
+    d->read_ms[feature] = plg_mono_ms();
+    if ((d->newer & bit) && d->noted[feature] != n) {
+        setting_conflict(d, feature);
+        return 1;
+    }
+    d->newer &= ~bit;
+    d->doubt &= ~bit;
+    d->want &= ~bit;
+    d->conflicts[feature] = 0;
+    return 1;
+}
+
+/* The read of a setting failed: what a notification had put in doubt is not known any more */
+static void setting_unread(tquad_t *d, int feature) {
+    unsigned bit = 1u << feature;
+    if (d->doubt & bit) setting_is(d, feature, SETTING_UNKNOWN);
+    d->doubt &= ~bit;
+    if (d->newer & bit) setting_conflict(d, feature);
+}
+
+/* A notification can be older than what was read: another value than the known one only causes a read.
+ * In standby and while the Quad starts it says nothing: all are read when it settled. */
+static void setting_notified(tquad_t *d, int feature, const char *v) {
+    unsigned bit = 1u << feature;
+    int n, reading = d->req_id && !d->req_set && d->req_feature == feature;
+    if (!setting_parse(d, feature, v, &n) || d->power != 1 || d->unsettled) return;
+    if (!reading && n == d->setting[feature]) return;
+    d->noted[feature] = n;
+    d->newer |= bit;
+    d->want |= bit;
+    if (!reading && d->setting[feature] == SETTING_UNKNOWN) setting_is(d, feature, n); /* better than nothing */
+    else d->doubt |= bit;
 }
 
 /* A value just read. 0 when it is none. */
@@ -365,6 +579,7 @@ static int value_read(tquad_t *d, int feature, const char *v) {
         d->volume = (int)n;
         return 1;
     }
+    if (feature >= F_SETTING) return setting_read(d, feature, v);
     int in = input_of(v);
     if (in == IN_UNKNOWN) return 0;
     if (d->power == 1 && !d->unsettled && d->input != in) {
@@ -375,15 +590,18 @@ static int value_read(tquad_t *d, int feature, const char *v) {
 }
 
 static void op_answer(tquad_t *d, op_t *op, int result, const char *v);
+static void setting_answer(tquad_t *d, op_t *op, int result);
 
 static void answer(tquad_t *d, int result, const char *v) {
-    int feature = d->req_feature, set = d->req_set, is_op = d->req_op;
+    int feature = d->req_feature, set = d->req_set, req_op = d->req_op;
     d->req_id = 0;
     if (!set && result == A_OK && !value_read(d, feature, v)) result = A_REFUSED;
     if (!set && feature == F_POWER && result != A_OK) off_doubted(d);
+    if (!set && feature >= F_SETTING && result != A_OK) setting_unread(d, feature);
     if (result != A_OK && d->power == 0 && !d->off_read && d->poll_ms > plg_mono_ms() + POLL_MS / 30)
         d->poll_ms = plg_mono_ms() + POLL_MS / 30; /* still to be read, and soon */
-    if (is_op && d->nops) op_answer(d, &d->ops[0], result, v);
+    if (req_op == REQ_OP && d->nops) op_answer(d, &d->ops[0], result, v);
+    else if (req_op == REQ_SETTING && d->nsettings) setting_answer(d, &d->settings[0], result);
 }
 
 static void message(tquad_t *d, const char *msg) {
@@ -403,6 +621,8 @@ static void message(tquad_t *d, const char *msg) {
             value_read(d, F_VOLUME, v);
         } else if (strcmp(feature, s_feature[F_INPUT]) == 0) {
             d->want |= 1u << F_INPUT;
+        } else {
+            for (int f = F_SETTING; f < F_COUNT; f++) if (strcmp(feature, s_feature[f]) == 0) setting_notified(d, f, v);
         }
         return; /* the Quad notifies more features than these */
     }
@@ -470,13 +690,13 @@ static void op_run(tquad_t *d, op_t *op) {
     switch (op->step) {
     case ST_GATE:
     case ST_CHECK_POWER:
-        request(d, F_POWER, NULL, 1);
+        request(d, F_POWER, NULL, REQ_OP);
         break;
     case ST_READ:
-        request(d, F_VOLUME, NULL, 1);
+        request(d, F_VOLUME, NULL, REQ_OP);
         break;
     case ST_CHECK:
-        request(d, op->kind == OP_INPUT ? F_INPUT : op->kind == OP_VOLUME ? F_VOLUME : F_POWER, NULL, 1);
+        request(d, op->kind == OP_INPUT ? F_INPUT : op->kind == OP_VOLUME ? F_VOLUME : F_POWER, NULL, REQ_OP);
         break;
     case ST_SET:
         op->tries++;
@@ -485,12 +705,12 @@ static void op_run(tquad_t *d, op_t *op) {
         op->refused = 0;
         if (op->kind == OP_INPUT) {
             snprintf(v, sizeof(v), "\"%s\"", s_inputs[op->target].value);
-            request(d, F_INPUT, v, 1);
+            request(d, F_INPUT, v, REQ_OP);
         } else if (op->kind == OP_VOLUME) {
             snprintf(v, sizeof(v), "%d", op->target);
-            request(d, F_VOLUME, v, 1);
+            request(d, F_VOLUME, v, REQ_OP);
         } else {
-            request(d, F_POWER, op->kind == OP_ON ? "\"on\"" : "\"off\"", 1);
+            request(d, F_POWER, op->kind == OP_ON ? "\"on\"" : "\"off\"", REQ_OP);
         }
         break;
     }
@@ -592,6 +812,127 @@ static void op_answer(tquad_t *d, op_t *op, int result, const char *v) {
     }
 }
 
+/* A level or mute that a notification contradicts each time it is read: no step is made from it. 1 when it gave up. */
+static int step_conflict(op_t *op) {
+    if (++op->conflicts <= CONFLICT_MAX) return 0;
+    op_reply(op, 0, s_switch[op->feature][0] ? "the setting keeps changing" : "the level keeps changing");
+    return 1;
+}
+
+/* The next request of the first setting. Only called when none is unanswered and no other command waits. */
+static void setting_run(tquad_t *d, op_t *op) {
+    char v[16];
+    int f = op->feature;
+    /* "off" came in: nothing is asked or sent before a read of the power */
+    if ((op->step == ST_READ || op->step == ST_SET) && (d->power != 1 || d->unsettled)) op->step = ST_GATE;
+    if (op->step == ST_CHECK && d->power != 1) op->step = ST_CHECK_POWER;
+    if (op->step == ST_SET && op->delta) {
+        /* a notification came in since the level was read, or another command went first */
+        if (d->newer & (1u << f)) {
+            if (step_conflict(op)) return;
+            op->step = ST_READ;
+        } else if (plg_mono_ms() - d->read_ms[f] >= LEVEL_FRESH_MS) op->step = ST_READ;
+    }
+    switch (op->step) {
+    case ST_GATE:
+    case ST_CHECK_POWER:
+        request(d, F_POWER, NULL, REQ_SETTING);
+        break;
+    case ST_SET:
+        /* a notification or the end of the connection that is in already: first that, dev_read is next */
+        if (recv(d->sock, v, 1, MSG_PEEK | MSG_DONTWAIT) >= 0) return;
+        op->tries++;
+        op->checks = 0;
+        if (s_switch[f][0]) snprintf(v, sizeof(v), "\"%s\"", s_switch[f][op->target]);
+        else snprintf(v, sizeof(v), "%d", op->target);
+        d->setting[f] = SETTING_UNKNOWN; /* until it is read or notified, whatever the answer */
+        request(d, f, v, REQ_SETTING);
+        break;
+    default: /* ST_READ, ST_CHECK */
+        request(d, f, NULL, REQ_SETTING);
+    }
+}
+
+/* The answer to the request of setting_run; what it says is in d. An ACK is never a success here either. */
+static void setting_answer(tquad_t *d, op_t *op, int result) {
+    int known = d->setting[op->feature];
+    int of_power = op->step == ST_GATE || op->step == ST_CHECK_POWER;
+    if (op->done) return;
+    if (op->step == ST_SET) { /* refused or not answered: it may have been carried out all the same */
+        op->refused = result == A_REFUSED;
+        op_go(op, ST_CHECK, 0);
+        return;
+    }
+    if (result != A_OK) {
+        if (result == A_LOST && ++op->lost >= LOST_MAX) op->fail = R_LOST;
+        if (result == A_REFUSED) op->fail = op->refused ? "device refused the command" : "device refused the status request";
+        if (!of_power) op_go(op, op->step == ST_READ ? ST_GATE : ST_CHECK_POWER, 0); /* it may be off by now: that first */
+        else if (op->fail) op_reply(op, 0, op->fail);
+        return;
+    }
+    switch (op->step) {
+    case ST_GATE:
+    case ST_CHECK_POWER:
+        if (d->power != 1) op_reply(op, 0, R_STANDBY);
+        else if (op->fail) op_reply(op, 0, op->fail);
+        else if (op->step == ST_CHECK_POWER) op_go(op, ST_CHECK, 0);
+        else if (d->unsettled) op->next_ms = d->settled_ms;
+        /* a step that was sent before the connection was lost is never sent again: made or not, it only looks */
+        else op_go(op, !op->delta ? ST_SET : op->tries ? ST_CHECK : ST_READ, 0);
+        return;
+    case ST_READ:
+        if (d->newer & (1u << op->feature)) {
+            if (!step_conflict(op)) op_go(op, ST_READ, CONFLICT_GAP_MS);
+            return;
+        }
+        if (s_switch[op->feature][0]) { /* a toggle: the other one than was just read */
+            op->target = !known;
+            op_go(op, ST_SET, 0);
+            return;
+        }
+        if (abs(known + op->delta) > LEVEL_MAX) {
+            op_reply(op, 1, NULL); /* there is no further step, as for the volume */
+            return;
+        }
+        op->target = known + op->delta;
+        op_go(op, ST_SET, 0);
+        return;
+    case ST_CHECK:
+        if (known == op->target) op_reply(op, 1, NULL);
+        else if (++op->checks < SETTING_CHECKS) op_go(op, ST_CHECK, SETTING_CHECK_MS);
+        else op_reply(op, 0, op->refused ? "device refused the command" : "device did not keep the setting");
+        return;
+    }
+}
+
+static void add_setting(tquad_t *d, const plg_msg_t *m, int feature, int target, int delta) {
+    op_t op;
+    if (m->is_repeat) {
+        /* a held key: at most one step waits behind the one under way, and none becomes a larger one */
+        int n = 0;
+        for (int i = 0; i < d->nsettings; i++) n += !d->settings[i].done && d->settings[i].feature == feature;
+        if (n >= 2) return;
+    }
+    memset(&op, 0, sizeof(op));
+    op.kind = OP_SETTING;
+    op.m = *m;
+    op.feature = feature;
+    op.target = target;
+    op.delta = delta;
+    for (int i = 0; i < d->nops; i++) {
+        const op_t *o = &d->ops[i];
+        if (o->done) continue;
+        if (o->kind == OP_ON || o->kind == OP_OFF) op.behind_off = o->kind == OP_OFF; /* the last one counts */
+        op.in_start = !op.behind_off && (op.in_start || o->in_start || o->kind == OP_ON);
+    }
+    if (d->nsettings >= MAX_OPS) {
+        op_reply(&op, 0, "too many commands waiting");
+        return;
+    }
+    d->settings[d->nsettings++] = op;
+    connect_start(d);
+}
+
 static int is_cancellable(const op_t *op) {
     return !op->done && (op->kind == OP_INPUT || op->kind == OP_VOLUME);
 }
@@ -617,6 +958,7 @@ static void add_op(tquad_t *d, const plg_msg_t *m, int kind, int target, int del
         else if (kind == OP_INPUT && o->kind == OP_INPUT && o->target != target) op_reply(o, 0, "replaced by a later input");
     }
     if (kind == OP_OFF) {
+        settings_cancel(d, "cancelled by PowerOff");
         /* what it cancelled makes room for it. The first stays while its answer is outstanding */
         int n = 0;
         for (int i = 0; i < d->nops; i++)
@@ -640,15 +982,36 @@ static void add_op(tquad_t *d, const plg_msg_t *m, int kind, int target, int del
         op_reply(&op, 0, "too many commands waiting");
         return;
     }
+    if (kind == OP_ON) { /* it goes before the settings that wait: those for the time before it end here */
+        int off = d->power == 0 && d->off_read;
+        for (int i = 0; i < d->nsettings; i++)
+            if (d->settings[i].behind_off || (off && !d->settings[i].in_start)) op_reply(&d->settings[i], 0, R_STANDBY);
+    }
     d->ops[d->nops++] = op;
     connect_start(d); /* without a connection: now, whatever the retry interval; a failure is for carry_over */
 }
 
-static void dev_command(tquad_t *d, const plg_msg_t *m) {
+/* The "value" of a Volume, -1 when it is not a whole number from 0 to VOLUME_MAX. A value that is missing or
+ * no number must not count as 0, as it does in plg_msg_t: that would be silence. */
+static int volume_value(const char *buf) {
+    char v[32], *end;
+    plg_json_str(buf, "value", v, sizeof(v));
+    long n = strtol(v, &end, 10);
+    return end == v || *end || n < 0 || n > VOLUME_MAX ? -1 : (int)n;
+}
+
+static void dev_command(tquad_t *d, const plg_msg_t *m, const char *buf) {
     const char *c = m->command;
     int up = plg_streq(c, "VolumeUp");
     if (up || plg_streq(c, "VolumeDown")) {
         if (!m->is_release && !m->stale) add_op(d, m, OP_VOLUME, -1, up ? 1 : -1);
+        return;
+    }
+    for (size_t i = 0; i < sizeof(s_setting_cmds) / sizeof(s_setting_cmds[0]); i++) {
+        int step = s_setting_cmds[i].step, is_level = !s_switch[s_setting_cmds[i].feature][0];
+        if (!plg_streq(c, s_setting_cmds[i].cmd)) continue;
+        if (is_level ? !m->is_release && !m->stale : plg_once(m)) /* a held key: a toggle once */
+            add_setting(d, m, s_setting_cmds[i].feature, s_setting_cmds[i].value, step);
         return;
     }
     if (!plg_once(m)) return;
@@ -657,8 +1020,9 @@ static void dev_command(tquad_t *d, const plg_msg_t *m) {
     else if (plg_streq(c, "InputTV")) add_op(d, m, OP_INPUT, IN_TV, 0);
     else if (plg_streq(c, "InputHDMI")) add_op(d, m, OP_INPUT, IN_HDMI, 0);
     else if (plg_streq(c, "Volume")) {
-        if (m->value < 0 || m->value > VOLUME_MAX) plg_reply(s_hub, m, 0, "volume out of range");
-        else add_op(d, m, OP_VOLUME, (int)m->value, 0);
+        int n = volume_value(buf);
+        if (n < 0) plg_reply(s_hub, m, 0, "volume out of range (a whole number from 0 to 100)");
+        else add_op(d, m, OP_VOLUME, n, 0);
     } else {
         printf("[-] " ID ": unknown command '%s'\n", c);
         plg_reply(s_hub, m, 0, "unknown command");
@@ -683,9 +1047,31 @@ static void op_expired(tquad_t *d, uint64_t now) {
     }
 }
 
+/* How long the unanswered request is waited for. A setting holds up nothing else: its read at the start is
+ * not made again, and a command's gives way when another command or a status read waits. */
+static uint64_t reply_ms(const tquad_t *d) {
+    if (d->req_feature < F_SETTING) return REPLY_MS;
+    return d->req_op == REQ_STATUS || d->nops || (d->want & ~WANT_SETTINGS) ? SETTING_REPLY_MS : REPLY_MS;
+}
+
+/* The settings, when nothing else is to be done: first the commands, then the reads at the start and after a notification */
+static void settings_tick(tquad_t *d, uint64_t now) {
+    if (d->nsettings) {
+        if (now >= d->settings[0].next_ms) setting_run(d, &d->settings[0]);
+        return;
+    }
+    for (int f = F_SETTING; f < F_COUNT; f++) {
+        if (!(d->want & (1u << f)) || now < d->check_ms[f]) continue;
+        request(d, f, NULL, REQ_STATUS);
+        return;
+    }
+}
+
 static void dev_tick(tquad_t *d) {
     uint64_t now = plg_mono_ms();
     op_expired(d, now);
+    /* behind a PowerOn whose time is up, and still no connection */
+    if ((d->sock < 0 || d->connecting) && d->nsettings && d->settings[0].resumed) settings_carry_over(d, R_LOST);
     if (d->sock < 0) {
         if (d->host[0] && now >= d->connect_next_ms) connect_start(d);
         return;
@@ -694,18 +1080,23 @@ static void dev_tick(tquad_t *d) {
         if (now >= d->connect_until_ms) connect_failed(d);
         return;
     }
-    if (d->req_id && now - d->req_ms >= REPLY_MS) {
+    if (d->req_id && now - d->req_ms >= reply_ms(d)) {
+        int is_setting = d->req_feature >= F_SETTING; /* no sign of a dead connection */
         printf("[-] " ID ": no answer about %s\n", s_feature[d->req_feature]);
-        if (!d->req_op && !d->req_set) d->want |= 1u << d->req_feature;
+        if (d->req_op == REQ_STATUS && !is_setting) d->want |= 1u << d->req_feature;
         /* an unanswered PowerOn or PowerOff: the connection may be dead since long, a new one tells soonest */
-        int power_set = d->req_op && d->req_set && d->nops && !d->ops[0].done &&
+        int power_set = d->req_op == REQ_OP && d->req_set && d->nops && !d->ops[0].done &&
                         (d->ops[0].kind == OP_ON || d->ops[0].kind == OP_OFF);
-        if (++d->lost >= LOST_MAX || power_set) {
+        if (!is_setting && (++d->lost >= LOST_MAX || power_set)) {
             d->connect_next_ms = now + CONNECT_RETRY_MS;
             conn_lost(d, R_LOST);
             return;
         }
         answer(d, A_LOST, "");
+        if (is_setting) { /* the Quad can lose what comes right after it too: let that be a read, not a PowerOff */
+            request(d, F_POWER, NULL, REQ_STATUS);
+            return;
+        }
     }
     if (d->off_unread == 1 && now - d->off_ms >= OFF_UNREAD_MS) {
         d->off_unread = 2;
@@ -717,7 +1108,7 @@ static void dev_tick(tquad_t *d) {
     }
     if (d->unsettled && now >= d->settled_ms) {
         d->unsettled = 0;
-        d->want |= 1u << F_INPUT;
+        d->want |= (1u << F_INPUT) | WANT_SETTINGS;
         d->recheck_ms = now + STARTUP_DELAY_MS;
         s_dirty = 1;
     }
@@ -731,17 +1122,20 @@ static void dev_tick(tquad_t *d) {
     }
     if (d->req_id) return;
     while (d->nops && d->ops[0].done) op_pop(d);
+    while (d->nsettings && d->settings[0].done)
+        memmove(d->settings, d->settings + 1, sizeof(d->settings[0]) * (size_t)--d->nsettings);
     if (d->nops && now >= d->ops[0].next_ms) {
         op_run(d, &d->ops[0]);
         return;
     }
-    for (int f = 0; f < F_COUNT; f++) {
+    for (int f = 0; f < F_SETTING; f++) {
         if (!(d->want & (1u << f))) continue;
         d->want &= ~(1u << f);
         if (f == F_INPUT && (d->power != 1 || d->unsettled)) continue; /* read when it settled */
-        request(d, f, NULL, 0);
+        request(d, f, NULL, REQ_STATUS);
         return;
     }
+    if (!d->nops) settings_tick(d, now);
 }
 
 /* ms until dev_tick has something to do */
@@ -750,9 +1144,12 @@ static int dev_wait(const tquad_t *d) {
     if (d->sock < 0 || d->connecting) return 100;
     if (d->unsettled && d->settled_ms < at) at = d->settled_ms;
     if (!d->req_id) {
-        if (d->want || (d->nops && d->ops[0].done)) return 0;
-        if (d->nops && d->ops[0].next_ms < at) at = d->ops[0].next_ms;
-    }
+        const op_t *next = d->nops ? &d->ops[0] : d->nsettings ? &d->settings[0] : NULL;
+        if ((d->want & ~WANT_SETTINGS) || (next && next->done)) return 0;
+        if (next && next->next_ms < at) at = next->next_ms;
+        for (int f = F_SETTING; !next && f < F_COUNT; f++)
+            if ((d->want & (1u << f)) && d->check_ms[f] < at) at = d->check_ms[f];
+    } else if (d->req_feature >= F_SETTING && d->req_ms + reply_ms(d) < at) at = d->req_ms + reply_ms(d);
     return at > now ? (int)(at - now) : 0;
 }
 
@@ -968,6 +1365,7 @@ static void dev_init(tquad_t *d) {
     d->sock = -1;
     d->port = DEFAULT_PORT;
     d->power = d->volume = d->input = -1;
+    settings_forget(d);
 }
 
 /* 1 a device of this plugin, 0 another one, -1 malformed */
@@ -1147,6 +1545,8 @@ static void report(void) {
         p = add(b, sizeof(b), p, "%s{\"device\":\"%s\",\"available\":%s,\"power\":\"%s\"", count++ ? "," : "", esc,
                 d->sock >= 0 ? "true" : "false", power < 0 ? "unknown" : power ? "on" : "off");
         if (d->volume >= 0) p = add(b, sizeof(b), p, ",\"volume\":%d.%02d", d->volume / 100, d->volume % 100);
+        if (power == 1 && d->setting[F_MUTE] != SETTING_UNKNOWN)
+            p = add(b, sizeof(b), p, ",\"muted\":%s", d->setting[F_MUTE] ? "true" : "false");
         /* null in standby, while starting and for a source that is not in the device's list */
         const char *name = d->input != IN_TV && d->input != IN_HDMI ? "" :
                            d->ninputs ? d->input_name[d->input] : s_inputs[d->input].name;
@@ -1181,7 +1581,7 @@ static void hub_datagram(const char *buf) {
         d->port = port > 0 && port <= 65535 ? (int)port : DEFAULT_PORT;
     }
     if (!d || !d->host[0]) plg_reply(s_hub, &m, 0, "no host configured");
-    else dev_command(d, &m);
+    else dev_command(d, &m, buf);
 }
 
 int main(int argc, char **argv) {
