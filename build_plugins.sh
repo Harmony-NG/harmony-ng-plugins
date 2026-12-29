@@ -212,6 +212,8 @@ build_c() {
     $STRIP "$OUT/$1/bin/$3"
     echo "[+] $3 binary built: $(ls -lh "$OUT/$1/bin/$3" | awk '{print $5}')"
 }
+build_c jmgo-n3-ultimate jmgo.c jmgo "$PLUGINS_ROOT/jmgo-n3-ultimate/remote_worker.c $BEARSSL_LINK"
+if wants jmgo-n3-ultimate; then cat "$PLUGINS_ROOT/jmgo-n3-ultimate/LICENSE" "$PLUGINS_ROOT/LICENSE" > "$OUT/jmgo-n3-ultimate/bin/LICENSE"; fi
 build_c wol wol.c wol
 build_c sony-bravia sony_bravia.c sony_bravia
 build_c sony-audio sony_audio.c sony_audio
@@ -247,13 +249,6 @@ for_platform() {
         "$PLUGINS_ROOT/$1/manifest.json" "$PLATFORM"
 }
 ONLY_SOME=""
-# jmgo-n3-ultimate: standalone native C plugin, Hub platform only.
-if wants jmgo-n3-ultimate && for_platform jmgo-n3-ultimate; then
-    PLUGIN_TC="$(command -v "$CC")"
-    PLUGIN_TC="${PLUGIN_TC%gcc}"
-    make -C "$PLUGINS_ROOT/jmgo-n3-ultimate" hub TC_PREFIX="$PLUGIN_TC"
-    ONLY_SOME="$ONLY_SOME jmgo-n3-ultimate"
-fi
 # hdmi-cec: the Linux HDMI-CEC adapter (/dev/cec0, e.g. a Raspberry Pi's HDMI port); a Hub has none
 if wants hdmi-cec && for_platform hdmi-cec; then
     build_c hdmi-cec hdmi_cec.c hdmi_cec
@@ -297,7 +292,7 @@ fi
 # The plugins run on the Linux 6.18 Hub system (shared uClibc-ng, the toolchain's own C library):
 # the stock uClibc 0.9.30 limits (no <ctype.h>, __ctype_*_loc) are gone. (harmony-matter is static
 # and needs no library.)
-for b in openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
+for b in jmgo-n3-ultimate/bin/jmgo openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
          sony-bravia/bin/sony_bravia sony-audio/bin/sony_audio sony-theatre-quad/bin/sony_theatre_quad onkyo-eiscp/bin/onkyo_eiscp yamaha-musiccast/bin/yamaha_musiccast denon-avr/bin/denon_avr fire-tv/bin/fire_tv android-adb/bin/android_adb samsung-tv/bin/samsung_tv samsung-soundbar/bin/samsung_soundbar lg-webos/bin/lg_webos ps5-remote/bin/ps5_remote \
          ps5-ava/bin/ps5_ava android-tv/bin/android_tv apple-tv/bin/apple_tv sonos-upnp/bin/sonos_upnp sky-q/bin/skyq wiim/bin/wiim eversolo/bin/eversolo weather/bin/weather music-assistant/bin/music_assistant roon/bin/roon lyrion/bin/lyrion mantelmount-udp/bin/mantelmount_udp xbox/bin/xbox \
          $(for p in ${ONLY_SOME/harmony-matter/}; do ls "$OUT/$p/bin/" | sed "s|^|$p/bin/|"; done); do
@@ -322,7 +317,7 @@ done
 # 7. Package into dist/. The archives are reproducible (sorted names, no times or owners, modes
 # not taken from the umask: 0644/0755), so the same binaries always give the same SHA-256.
 mkdir -p "$PLUGINS_ROOT/dist"
-for p in openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-theatre-quad onkyo-eiscp yamaha-musiccast denon-avr fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather music-assistant roon lyrion mantelmount-udp xbox $ONLY_SOME; do
+for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-theatre-quad onkyo-eiscp yamaha-musiccast denon-avr fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather music-assistant roon lyrion mantelmount-udp xbox $ONLY_SOME; do
     wants "$p" || continue
     echo "[*] Packaging $p..."
     # The manifest names the platform: the Hub refuses a plugin of another platform, or of none.
@@ -340,11 +335,7 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(json.dumps(m, inden
         echo "[!] $p/manifest.json needs \"platform\": \"v4-time64\"" >&2
         exit 1
     fi
-    if [ "$p" = "jmgo-n3-ultimate" ]; then
-        mapfile -t archive_files < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["files"]))' "$OUT/$p/manifest.json")
-    else
-        archive_files=(manifest.json bin/)
-    fi
+    archive_files=(manifest.json bin/)
     tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
         -cf - -C "$OUT/${p}" "${archive_files[@]}" | gzip -n -9 > "$PLUGINS_ROOT/dist/${p}-plugin-$PLATFORM.tar.gz"
     echo "[+] Created dist/${p}-plugin-$PLATFORM.tar.gz ($(ls -lh "$PLUGINS_ROOT/dist/${p}-plugin-$PLATFORM.tar.gz" | awk '{print $5}'))"

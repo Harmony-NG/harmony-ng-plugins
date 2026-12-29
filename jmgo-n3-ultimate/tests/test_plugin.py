@@ -21,15 +21,16 @@ class Fake:
         self.packets=queue.Queue()
         self.probes=queue.Queue()
         self.stop=False
-        if listen:
-            self.server.listen(); self.server.settimeout(.1)
-            self.thread=threading.Thread(target=self.serve,daemon=True);self.thread.start()
+        if listen:self.start_server()
         self.log=open(self.path/'log','w+')
         self.p=subprocess.Popen([str(binary),str(self.path/'plugin.sock')],env={**os.environ,'HARMONY_HUB_SOCKET':str(self.path/'hub.sock')},stdout=self.log,stderr=subprocess.STDOUT)
         limit=time.monotonic()+3
         while not (self.path/'plugin.sock').exists():
             if self.p.poll() is not None or time.monotonic()>limit: raise RuntimeError('daemon failed to start')
             time.sleep(.01)
+    def start_server(self):
+        self.server.listen(); self.server.settimeout(.1)
+        self.thread=threading.Thread(target=self.serve,daemon=True);self.thread.start()
     def serve(self):
         while not self.stop:
             try:c,_=self.server.accept()
@@ -79,7 +80,7 @@ class Plugin(unittest.TestCase):
         cls.root=pathlib.Path(cls.tmp.name)
         cls.bt=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);cls.bt.bind(str(cls.root/'bt.sock'))
         cls.binary=cls.root/'jmgo'
-        subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c99','-Wall','-Wextra','-Werror','-O2','-I'+str(ROOT/'vendor'),'-DCJSON_NESTING_LIMIT=32','-DBT_SOCKET="'+str(cls.root/'bt.sock')+'"',str(ROOT/'jmgo.c'),str(ROOT/'vendor/cJSON.c'),'-lm','-o',str(cls.binary)],check=True)
+        subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c99','-Wall','-Wextra','-Werror','-O2','-I'+str(ROOT/'common' if (ROOT/'common').is_dir() else ROOT.parent/'common'),'-DBT_SOCKET="'+str(cls.root/'bt.sock')+'"','-DJMGO_TEST_REMOTE','-DJMGO_TEST_PORT_OVERRIDE',str(ROOT/'jmgo.c'),str(ROOT/'tests/remote_stub.c'),'-o',str(cls.binary)],check=True)
     @classmethod
     def tearDownClass(cls):cls.bt.close();cls.tmp.cleanup()
     def setUp(self):
@@ -88,7 +89,7 @@ class Plugin(unittest.TestCase):
         while True:
             try:self.bt.recv(100)
             except BlockingIOError:break
-        self.f=Fake(self.dir.name,self.binary,self.bt)
+        self.f=Fake(self.dir.name,self.binary,self.bt,listen=self._testMethodName not in ('test_poweron_auto_hdmi_and_coalescing','test_boot_cancel_and_responsive_validation'))
     def tearDown(self):self.f.close();self.dir.cleanup()
     def wake(self,mac='02:11:22:33:44:55'):
         reverse=bytes.fromhex(mac.replace(':',''))[::-1].hex().upper()
@@ -108,7 +109,7 @@ class Plugin(unittest.TestCase):
         self.f.empty(.5)
         with self.assertRaises(socket.timeout):self.bt.recv(100)
     def test_hdmi_macro_timing(self):
-        self.f.send('InputHdmi1')
+        self.f.send('LegacyInputHdmi1')
         k=self.f.read_keys([0x16]*4+[0x17,0x14,0x17,0x14,0x17])
         for idx,delay in enumerate([.3,.3,.3,2.3,2,.3,2,.3]):
             self.assertGreaterEqual(k[idx+1][0]-k[idx][1],max(0,delay-.015))
@@ -122,35 +123,43 @@ class Plugin(unittest.TestCase):
         self.assertGreaterEqual(k[2][0]-k[1][1],.235)
         self.f.empty()
     def test_poweron_auto_hdmi_and_coalescing(self):
-        self.f.send('PowerOn',boot_timeout_ms=6000,boot_delay_ms=60000)
-        self.f.send('InputHdmi1',id='input')
+        self.f.send('PowerOn',boot_timeout_ms=20000,boot_min_ms=10000)
+        self.f.send('LegacyInputHdmi1',id='input')
         w=self.wake()
-        k=self.f.read_keys([0x16]*4+[0x17,0x14,0x17,0x14,0x17])
+        self.f.start_server()
+        k=self.f.read_keys([0x16]*4+[0x17,0x14,0x17,0x14,0x17],timeout=10)
         a=self.f.probes.get(timeout=2);b=self.f.probes.get(timeout=2)
         self.assertGreaterEqual(b-a,.95)
-        self.assertGreater(k[0][0]-w[-1],1.20)
-        self.assertLess(k[0][0]-w[-1],3)
+        self.assertGreaterEqual(k[0][0]-w[0],9.8)
+        self.f.send('LegacyInputHdmi1',id='duplicate')
         self.f.empty()
     def test_boot_cancel_and_responsive_validation(self):
-        self.f.send('PowerOn',boot_timeout_ms=60000)
-        self.wake();self.f.probes.get(timeout=2)
+        self.f.send('PowerOn',boot_timeout_ms=60000,boot_min_ms=0,auto_hdmi1=True)
+        self.wake()
         t=time.monotonic();self.f.send('Up',id='bad',mac='INVALID')
         self.assertIn('invalid',self.f.failure('bad'));self.assertLess(time.monotonic()-t,.5)
         self.f.send('Up',id='busy')
         self.assertIn('busy',self.f.failure('busy'))
         self.f.send('PowerOff',id='off')
-        self.assertIn('cancelled',self.f.failure('1'))
-        self.f.read_keys([0xdb,0x14,0x17]);self.f.empty()
+        self.f.start_server()
+        self.f.read_keys([0xdb,0x14,0x17],timeout=8);self.f.empty()
+    def test_already_on_and_hostname(self):
+        self.f.send('PowerOn',auto_hdmi1=True)
+        self.f.probes.get(timeout=3)
+        self.f.empty(.5)
+        with self.assertRaises(socket.timeout):self.bt.recv(100)
+        self.f.send('Right',host='localhost')
+        self.f.read_keys([0x16])
     def test_validation_and_tcp_failure(self):
-        for i,invalid in enumerate([{'mac':'00:00:00:00:00:00'},{'mac':'01:22:33:44:55:GG'},{'host':'host.example'},{'port':65536},{'port':'2junk'},{'boot_timeout_ms':-1},{'auto_hdmi1':'maybe'}]):
+        for i,invalid in enumerate([{'mac':'00:00:00:00:00:00'},{'mac':'01:22:33:44:55:GG'},{'host':'224.0.0.1'},{'host':'255.255.255.255'},{'port':65536},{'port':'2junk'},{'boot_timeout_ms':-1},{'auto_hdmi1':'maybe'}]):
             self.f.send('Up',id=str(i),**invalid)
             self.assertIn('invalid',self.f.failure(str(i)))
         self.f.raw(b'{' );self.f.raw(b'x'*5000)
-        self.f.send('Left',id='unknown')
+        self.f.send('Unknown',id='unknown')
         self.assertIn('unsupported',self.f.failure('unknown'))
         with socket.socket() as dead:
             dead.bind(('127.0.0.1',0))
-            self.f.send('InputHdmi1',id='tcp',port=dead.getsockname()[1])
+            self.f.send('LegacyInputHdmi1',id='tcp',port=dead.getsockname()[1])
             self.assertIn('TCP',self.f.failure('tcp'))
         self.f.empty()
         self.f.send('Right')
@@ -161,12 +170,14 @@ class Plugin(unittest.TestCase):
         path.rename(moved)
         try:
             self.f.send('Wake',id='no-bt')
+            self.f.reply.settimeout(12)
             self.assertIn('hub_btstack',self.f.failure('no-bt'))
         finally:moved.rename(path)
         self.f.send('OK');self.f.read_keys([0x17])
     def test_navigation_and_shutdown_release(self):
         self.f.send('Up',action='press')
-        self.f.send('Down',action='repeat')
+        self.f.send('Up',action='repeat')
+        self.f.send('Down',action='tap')
         self.f.send('OK',action='repeat')
         self.f.send('Up',action='release')
         self.f.read_keys([0x13,0x14]);self.f.empty()

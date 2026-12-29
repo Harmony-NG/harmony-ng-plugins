@@ -1,17 +1,16 @@
 {
   "id": "jmgo-n3-ultimate",
   "name": "JMGO N3 Ultimate (BLE + LAN)",
-  "version": "0.1.3",
+  "version": "0.3.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "ChronosWing",
-  "description": "Native BLE wake and TCP control for the JMGO N3 Ultimate. For the projector's own Bluetooth adapter MAC, enable ADB on the projector and run: adb shell settings get secure bluetooth_address. Enter the result as displayed (not the Wi-Fi/Ethernet MAC or remote's MAC); the plugin reverses the bytes automatically.",
+  "description": "Native BLE wake, TCP power-off, and paired Google TV Remote v2 direct HDMI1/HDMI2. No ADB or separate Android TV plugin required.",
   "entrypoint": "bin/jmgo",
   "files": [
     "manifest.json",
     "bin/jmgo",
-    "LICENSE",
-    "THIRD-PARTY-NOTICES.txt"
+    "bin/LICENSE"
   ],
   "device_definition": {
     "device_type": "jmgo_n3_ultimate",
@@ -19,7 +18,7 @@
     "config_fields": [
       {
         "key": "host",
-        "label": "Projector IPv4 address",
+        "label": "Projector IP address or host name",
         "type": "string",
         "placeholder": "192.0.2.50"
       },
@@ -30,22 +29,22 @@
         "placeholder": "AA:BB:CC:DD:EE:FF"
       },
       {
-        "key": "port",
-        "label": "TCP port",
-        "type": "number",
-        "default": 9005
-      },
-      {
         "key": "auto_hdmi1",
-        "label": "PowerOn also selects HDMI 1",
+        "label": "After cold wake, run legacy Google TV home-screen HDMI1 macro",
         "type": "boolean",
-        "default": true
+        "default": false
       },
       {
         "key": "boot_timeout_ms",
         "label": "Maximum startup readiness wait (milliseconds)",
         "type": "number",
         "default": 60000
+      },
+      {
+        "key": "boot_min_ms",
+        "label": "Minimum startup delay from wake (milliseconds)",
+        "type": "number",
+        "default": 15000
       }
     ],
     "default_commands": [
@@ -84,11 +83,46 @@
       {
         "name": "OK",
         "keyCode": "PLUGIN:jmgo-n3-ultimate:OK"
+      },
+      {
+        "name": "InputHdmi2",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:InputHdmi2"
+      },
+      {
+        "name": "Connect",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Connect"
+      },
+      {
+        "name": "Home",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Home"
+      },
+      {
+        "name": "Back",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Back"
+      },
+      {
+        "name": "Left",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Left"
+      },
+      {
+        "name": "LegacyInputHdmi1",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:LegacyInputHdmi1"
       }
     ]
   },
-  "platforms": [
-    "v4-time64"
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/jmgo-n3-ultimate",
+  "requires_libs": [
+    "libbearssl.so.0"
   ],
-  "homepage": "https://github.com/ChronosWing/harmony-ng-jmgo-n3-ultimate"
+  "pairing": {
+    "supported": true,
+    "type": "pin_display",
+    "title": "Pair JMGO projector",
+    "button_label": "Pair with JMGO",
+    "description": "Pair the built-in Google TV remote transport for direct HDMI selection. First use creates a unique private identity; retry after creation completes.",
+    "host_label": "Projector host",
+    "instructions": "Turn on the projector and use the same host as the JMGO device configuration.",
+    "prompt": "Enter the six-character code shown on your projector:",
+    "pin_length": 6
+  }
 }
