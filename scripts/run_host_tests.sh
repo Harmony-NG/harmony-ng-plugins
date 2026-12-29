@@ -222,6 +222,8 @@ PART=events build_tv samsung-soundbar samsung_soundbar.c test_soundbar.py -DHUB_
 PART=events build_tv samsung-soundbar samsung_soundbar.c test_ip_control.py -DHUB_API_PORT=18089 -DHEARTBEAT_MS=60000 -DREAD_IPC_MS=60000 -DREAD_SLOW_MS=60000 \
     -DREAD_OFF_MS=60000
 build_tv lg-webos lg_webos.c test_fake_lg.py -DIDLE_PING_MS=1500
+build_tv lg-webos lg_webos.c test_state.py -DHUB_API_PORT=18089 -DINVENTORY_MS=60000 -DIDLE_PING_MS=800 -DPONG_MS=1500 -DDOUBT_MS=4000 \
+    -DASK_AGAIN_MS=700 -DHEARTBEAT_MS=2000 -DHOLD_MS=1500 -DOFF_CHECK_MS=700 -DRETRY_UNIT_MS=200 -DSTABLE_MS=1000 -DOTHER_TV_MS=1500
 if mine sonos-upnp:self-check; then
     echo "[*] sonos-upnp self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/sonos-upnp/test_sonos_upnp.c" -o "$WORK/sonos_upnp_selfcheck"

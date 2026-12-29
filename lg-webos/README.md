@@ -34,6 +34,22 @@ LG's signed app manifest and, when newer firmware refuses it, the unsigned one.
 | `Connect` / `Disconnect` | open or close the connection, nothing sent |
 | `WakeOnLan` | the magic packet only |
 
+## Live power state
+
+Set the device's **State source** to **Plugin** and pair the TV. The plugin then stays connected
+and reports the TV's power to the Hub, also when it is changed with the TV's own remote.
+
+- **On** when the TV says `Active`; **off** when it says `Active Standby`, `Suspend` or `Power Off`.
+  While it is shutting down or starting nothing is reported until it is done (about 4 s).
+- A lost connection is never taken as off. The plugin connects again by itself (after 1 s, later
+  every 30 s, every 5 s while the TV is off); after 30 s without the TV its power is **unknown**.
+  A TV that said it is off, and then leaves the network, stays off.
+- When the plugin starts while the TV is off the network, the power is unknown until the TV is on.
+- After `Disconnect` the plugin connects again.
+- One TV: with several LG TVs, the first one in the device list. A command for another TV takes the
+  connection for 30 s.
+- A TV without `getPowerState` stays unknown: leave its state source as it was.
+
 ## Switching inputs while the TV starts
 
 A TV that is still starting drops or ignores an input change. `HDMI 1`-`HDMI 4` therefore read

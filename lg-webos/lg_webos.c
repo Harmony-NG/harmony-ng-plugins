@@ -1,9 +1,12 @@
 /* LG webOS TV (2014 and later) over its SSAP WebSocket: wss://<tv>:3001 (ws://<tv>:3000 on
  * older firmware). The TV gives a client key once the user accepts the Hub on the TV screen.
  * Remote buttons go to the TV's pointer input socket; volume, channels, inputs, apps, text and
- * power are SSAP requests. Wake-on-LAN for PowerOn while the TV is off the network. One poll()
- * loop, no threads. Protocol as in aiowebostv (Apache-2.0). */
+ * power are SSAP requests. Wake-on-LAN for PowerOn while the TV is off the network. The power of a
+ * device with "stateSource": "plugin" is reported to the Hub as the TV tells it (docs/API.md 13.4).
+ * One poll() loop, no threads. Protocol as in aiowebostv (Apache-2.0). */
 #include "plugin.h"
+#include "events.h"
+#include "hub_devices.h"
 #include "tls.h"
 #include "ws.h"
 #include "wol.h"
@@ -27,6 +30,45 @@
 #define INPUT_SETTLE_MS 4000
 #endif
 #define REPLY_WAIT_MS 2000
+
+/* Live power state */
+#ifndef PONG_MS /* a healthy TV was seen to take more than 10 s */
+#define PONG_MS 15000
+#endif
+#ifndef DOUBT_MS /* a state in doubt (connection lost, shutdown or start announced) is not reported, then unknown */
+#define DOUBT_MS 30000
+#endif
+#ifndef ASK_AGAIN_MS /* a state in doubt is read again */
+#define ASK_AGAIN_MS 10000
+#endif
+#ifndef AUDIT_MS /* and any other: a subscription can go silent */
+#define AUDIT_MS 300000
+#endif
+#ifndef HEARTBEAT_MS /* the Hub takes a device as unknown after 90 s without a report */
+#define HEARTBEAT_MS 25000
+#endif
+#define REPORT_GAP_MS 1100 /* the Hub refuses a second report within 1 s */
+#ifndef HOLD_MS /* after a power command: the Hub takes an old state reported now as its result */
+#define HOLD_MS 2500
+#endif
+#ifndef OFF_CHECK_MS /* how often a TV that is off is looked for */
+#define OFF_CHECK_MS 5000
+#endif
+#ifndef RETRY_UNIT_MS
+#define RETRY_UNIT_MS 1000
+#endif
+#ifndef STABLE_MS /* a connection this old: the next one is tried at once again */
+#define STABLE_MS 30000
+#endif
+#ifndef OTHER_TV_MS /* the connection stays with another TV so long after its last command */
+#define OTHER_TV_MS 30000
+#endif
+#define TRY_CONNECT_MS 2000
+#ifndef TRY_MS /* a TV that starts took 4 to 8 s until the TLS handshake worked */
+#define TRY_MS 12000
+#endif
+#define REGISTER_MS 15000
+#define MAX_DEVS 8
 
 #ifndef LG_PORT_WSS
 #define LG_PORT_WSS 3001
@@ -55,11 +97,47 @@ static struct { char id[32]; int done, ok; char app[64], state[32], processing[4
 static const char *s_data;
 static unsigned s_req_id;
 
+/* The TV whose power is reported, one at a time */
+enum { PW_UNKNOWN = -1, PW_OFF, PW_ON };
+static struct {
+    char host[64];              /* empty: none */
+    char id[MAX_DEVS][64];      /* the Hub's devices with this TV */
+    int n_id;
+    int power;                  /* the last one that the TV confirmed */
+    uint64_t doubt_ms;          /* since when it may not hold any more, 0: it does */
+    int answers;                /* a TV that was off takes connections: that is the doubt */
+    unsigned conn;              /* number of the connection, in the ids of its subscriptions */
+    int sub;                    /* subscribed on the connection there is */
+    int no_power;               /* this TV has no getPowerState */
+    int opened;                 /* the connection was opened here, not for a command */
+    int blocked;                /* the TV wants to pair again: not without the user */
+    uint64_t up_ms, asked_ms, ping_ms; /* subscribed; state read last; ping not answered yet, 0 none */
+    int tries;
+    uint64_t next_ms;           /* the next attempt to connect */
+    pid_t pid;                  /* a child finds out whether the TV takes connections */
+    uint64_t try_end_ms;
+    uint64_t other_ms;          /* the last command for another TV */
+    int dirty, empty;           /* something new to report; no device left: say so once */
+    uint64_t reported_ms, hold_ms;
+} s_live = { .power = PW_UNKNOWN };
+static inv_t s_inv = { .fd = -1 };
+static struct { char host[64], id[MAX_DEVS][64]; int n; } s_new; /* the device list being read */
+
+static void live_lost(void);
+static void live_subscribe(void);
+static void live_message(const char *msg, int ok);
+
 static void key_path(const char *host, char *out, size_t sz) {
     snprintf(out, sz, "%s/key-%s", s_data, host);
 }
 
+static int live_is(const char *host) {
+    return s_live.host[0] && plg_streq(s_live.host, host);
+}
+
 static void tv_close(void) {
+    if (s_live.sub) live_lost();
+    s_live.opened = 0;
     ws_close(&s_pws);
     ws_close(&s_ws);
     s_tv.registered = 0;
@@ -120,6 +198,12 @@ static void on_msg(const char *msg) {
         s_reply.ok = strcmp(type, "response") == 0 && strcmp(rv, "false") != 0;
         s_reply.done = 1;
     }
+    char sub[32];
+    snprintf(sub, sizeof(sub), "st%u_power", s_live.conn);
+    if (s_live.sub && strcmp(id, sub) == 0) { /* an earlier connection has another number */
+        live_message(msg, strcmp(type, "response") == 0);
+        return;
+    }
     if (strcmp(type, "registered") == 0) {
         char key[80], path[200];
         plg_json_str(msg, "client-key", key, sizeof(key));
@@ -133,12 +217,19 @@ static void on_msg(const char *msg) {
         ws_send_text(&s_ws, "{\"type\":\"request\",\"id\":\"pointer\","
                             "\"uri\":\"ssap://com.webos.service.networkinput/getPointerInputSocket\"}");
         if (s_pair.host[0] && strcmp(s_pair.host, s_tv.host) == 0) pair_end(1, "Paired: the TV accepted the Hub");
+        if (live_is(s_tv.host)) live_subscribe();
     } else if (strcmp(type, "response") == 0 && strcmp(id, "pointer") == 0) {
         plg_json_str(msg, "socketPath", s_tv.pointer_url, sizeof(s_tv.pointer_url));
     } else if (strcmp(type, "response") == 0 && strcmp(id, "register_0") == 0) {
         char pt[16];
         plg_json_str(msg, "pairingType", pt, sizeof(pt));
         if (strcmp(pt, "PROMPT") == 0) printf("[*] " ID ": %s asks to accept the Hub: choose Accept on the TV\n", s_tv.host);
+        if (strcmp(pt, "PROMPT") == 0 && s_live.opened && !s_pair.host[0]) {
+            /* nobody asked for this connection: no prompt again and again */
+            printf("[-] " ID ": %s does not know the Hub any more, its power is not known: pair again\n", s_tv.host);
+            s_live.blocked = 1;
+            tv_close();
+        }
     } else if (strcmp(type, "error") == 0) {
         char err[128];
         plg_json_str(msg, "error", err, sizeof(err));
@@ -183,13 +274,8 @@ static void pump(ws_t *w, int wait_ms, int until_registered) {
              (until_registered ? !s_tv.registered : !s_tv.pointer_url[0]));
 }
 
-/* Registered connection to host (wss, else ws). 0 when the TV takes requests; -1 when it is
- * off the network, refuses, or shows its accept prompt (the connection stays open for it). */
-static int tv_connect(const char *host) {
-    if (s_ws.fd >= 0 && strcmp(s_tv.host, host) == 0) {
-        if (s_tv.registered && ws_alive(&s_ws, IDLE_PING_MS, 1000, on_msg)) return 0;
-        if (!s_tv.registered && s_ws.fd >= 0) return -1; /* the prompt is still up */
-    }
+/* A new connection to host (wss, else ws) with the registration sent. 0 when the TV took it. */
+static int tv_open(const char *host) {
     tv_close();
     snprintf(s_tv.host, sizeof(s_tv.host), "%s", host);
     char pin[200];
@@ -204,6 +290,18 @@ static int tv_connect(const char *host) {
         s_tv.host[0] = '\0';
         return -1;
     }
+    return 0;
+}
+
+/* Registered connection to host. 0 when the TV takes requests; -1 when it is off the network,
+ * refuses, or shows its accept prompt (the connection stays open for it). */
+static int tv_connect(const char *host) {
+    if (s_ws.fd >= 0 && strcmp(s_tv.host, host) == 0) {
+        if (s_tv.registered && ws_alive(&s_ws, IDLE_PING_MS, 1000, on_msg)) return 0;
+        /* the prompt is still up, or live_step() just sent the registration */
+        if (!s_tv.registered && s_ws.fd >= 0 && !s_live.opened) return -1;
+    }
+    if (!(s_ws.fd >= 0 && !s_tv.registered && strcmp(s_tv.host, host) == 0) && tv_open(host) != 0) return -1;
     pump(&s_ws, READY_WAIT_MS, 1);
     if (!s_tv.registered) return -1;
     pump(&s_ws, 1500, 0); /* the pointer socket's address */
@@ -321,6 +419,287 @@ static void input_step(void) {
     s_input.next_ms = plg_mono_ms() + (uint64_t)wait_ms;
 }
 
+/* ---- Live power state ----
+ * The TV says what it does over the subscription to getPowerState. As an LG G4 (webOS 26) does it:
+ *   off:  Active + "Request Power Off", ... "Prepare Active Standby", after 4 s Active Standby; it stays
+ *         connected for 3 minutes, then leaves the network without a word
+ *   on:   Active Standby + "Prepare Power On", "LastInput Ready", "Screen On", after 3 s Active
+ * So a lost connection says nothing about the power. While the state is in doubt nothing is reported,
+ * and after DOUBT_MS it is unknown. "off" stays when the TV leaves the network after it. */
+
+static void live_set(int power) {
+    if (power != s_live.power) {
+        printf("[*] " ID ": %s is %s\n", s_live.host, power == PW_ON ? "on" : power == PW_OFF ? "off" :
+               "not known to be on or off");
+        s_live.power = power;
+        s_live.hold_ms = 0;
+        s_live.dirty = 1;
+    } else if (s_live.doubt_ms) {
+        s_live.dirty = 1;
+    }
+    s_live.doubt_ms = 0;
+    s_live.answers = 0;
+}
+
+static void live_doubt(void) {
+    if (s_live.power != PW_UNKNOWN && !s_live.doubt_ms) s_live.doubt_ms = plg_mono_ms();
+}
+
+/* An answer or a notification of the subscription, or the answer to live_send() */
+static void live_message(const char *msg, int ok) {
+    char rv[8], st[32], pr[48];
+    plg_json_str(msg, "returnValue", rv, sizeof(rv));
+    if (!ok) {
+        char err[96];
+        plg_json_str(msg, "error", err, sizeof(err));
+        printf("[-] " ID ": %s does not tell its power state: %s\n", s_live.host, err);
+        s_live.no_power = 1;
+        live_set(PW_UNKNOWN);
+        return;
+    }
+    plg_json_str(msg, "state", st, sizeof(st));
+    if (strcmp(rv, "false") == 0 || !st[0]) return;
+    plg_json_str(msg, "processing", pr, sizeof(pr));
+    printf("[*] " ID ": %s says: %s%s%s\n", s_live.host, st, pr[0] ? ", " : "", pr);
+    s_live.asked_ms = plg_mono_ms();
+    int off = !strcmp(st, "Active Standby") || !strcmp(st, "Suspend") || !strcmp(st, "Power Off");
+    int on = !strcmp(st, "Active") || /* these two only keep a TV on */
+             (s_live.power == PW_ON && (!strcmp(st, "Screen Saver") || !strcmp(st, "Screen Off")));
+    if (off && !strcasestr(pr, "Power On") && !strcasestr(pr, "Screen On") && !strcasestr(pr, "LastInput"))
+        live_set(PW_OFF);
+    else if (on && !strcasestr(pr, "Power Off") && !strcasestr(pr, "Standby") && !strcasestr(pr, "Suspend"))
+        live_set(PW_ON);
+    else
+        live_doubt(); /* on its way, or a state not known here */
+}
+
+static int live_send(const char *type) {
+    char msg[200];
+    snprintf(msg, sizeof(msg), "{\"type\":\"%s\",\"id\":\"st%u_power\",\"uri\":\"ssap://com.webos.service.tvpower/"
+             "power/getPowerState\"}", type, s_live.conn);
+    s_live.asked_ms = plg_mono_ms();
+    return ws_send_text(&s_ws, msg);
+}
+
+/* Registered: called once for each connection */
+static void live_subscribe(void) {
+    s_live.conn++;
+    s_live.sub = 1;
+    s_live.no_power = s_live.blocked = 0;
+    s_live.ping_ms = 0;
+    s_live.up_ms = plg_mono_ms();
+    live_send("subscribe"); /* when it fails, live_step() finds the connection closed */
+}
+
+static void live_later(void) {
+    static const int wait[] = { 1, 2, 5, 10, 20, 30 };
+    int n = (int)(sizeof(wait) / sizeof(wait[0]));
+    s_live.next_ms = plg_mono_ms() + (uint64_t)(s_live.power == PW_OFF ? OFF_CHECK_MS :
+                                                wait[s_live.tries < n ? s_live.tries : n - 1] * RETRY_UNIT_MS);
+    if (s_live.tries < n) s_live.tries++;
+}
+
+/* The connection with the subscription is being closed, whoever does it */
+static void live_lost(void) {
+    s_live.sub = 0;
+    s_live.ping_ms = 0;
+    if (plg_mono_ms() - s_live.up_ms >= STABLE_MS) s_live.tries = 0;
+    if (s_live.power != PW_OFF) live_doubt();
+    live_later();
+}
+
+static void try_stop(void) {
+    if (s_live.pid <= 0) return;
+    kill(s_live.pid, SIGKILL);
+    while (waitpid(s_live.pid, NULL, 0) < 0 && errno == EINTR) {}
+    s_live.pid = 0;
+}
+
+/* Whether the TV takes a WebSocket: found out by a child, since a TV that is off or starting keeps
+ * whoever asks waiting for seconds, and the keys must not wait. Exit code 0: wss, 1: ws, else no. */
+static void try_start(void) {
+    char pin[200];
+    snprintf(pin, sizeof(pin), "%s/tv-%s.pin", s_data, s_live.host);
+    s_live.try_end_ms = plg_mono_ms() + TRY_MS;
+    s_live.pid = fork();
+    if (s_live.pid != 0) return;
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    for (int fd = 3; fd < 256; fd++) close(fd); /* not the plugin's connections */
+    int null = open("/dev/null", O_WRONLY);
+    if (null >= 0) dup2(null, STDOUT_FILENO);
+    for (int ws = 0; ws < 2; ws++) {
+        int port = ws ? LG_PORT_WS : LG_PORT_WSS, fd = plg_tcp_connect(s_live.host, port, TRY_CONNECT_MS);
+        if (fd < 0) continue;
+        close(fd);
+        ws_t w = { .fd = -1 };
+        if (ws_connect(&w, s_live.host, port, "/", ws ? NULL : &s_tls, pin, TRY_MS) == 0) _exit(ws);
+    }
+    _exit(2);
+}
+
+static int has_key(const char *host) {
+    char key[80] = "", path[200];
+    key_path(host, path, sizeof(path));
+    plg_read_file(path, key, sizeof(key));
+    return key[0] != '\0';
+}
+
+/* Keeps the connection, called from the main loop */
+static void live_step(void) {
+    if (!s_live.host[0]) return;
+    if (s_live.sub && s_ws.fd < 0) tv_close();
+    uint64_t now = plg_mono_ms();
+    if (s_live.doubt_ms && now - s_live.doubt_ms >= DOUBT_MS) live_set(PW_UNKNOWN);
+
+    if (s_ws.fd >= 0 && live_is(s_tv.host)) {
+        try_stop();
+        if (!s_live.sub) { /* the registration is on its way, or the TV shows its prompt for the user */
+            if (s_live.opened && now - s_live.up_ms >= REGISTER_MS && !s_pair.host[0]) {
+                tv_close();
+                live_later();
+            }
+            return;
+        }
+        if (s_live.ping_ms && s_ws.last_rx_ms >= s_live.ping_ms) s_live.ping_ms = 0;
+        if (s_live.ping_ms && now - s_live.ping_ms >= PONG_MS) {
+            printf("[-] " ID ": %s does not answer any more, connecting again\n", s_live.host);
+            tv_close();
+        } else if (!s_live.ping_ms && now - s_ws.last_rx_ms >= IDLE_PING_MS) {
+            s_live.ping_ms = now;
+            if (ws_send_frame(&s_ws, 9, "hng", 3) != 0) tv_close();
+        } else if (!s_live.no_power && now - s_live.asked_ms >= (s_live.doubt_ms || s_live.power == PW_UNKNOWN ?
+                                                                 ASK_AGAIN_MS : AUDIT_MS)) {
+            live_send("request");
+        }
+        return;
+    }
+    /* pairing, or another TV has the connection */
+    if (s_live.blocked || s_pair.host[0] || (s_input.host[0] && !live_is(s_input.host)) ||
+        (s_live.other_ms && now - s_live.other_ms < OTHER_TV_MS)) {
+        try_stop();
+        return;
+    }
+    if (s_live.pid > 0) {
+        int st = 0;
+        pid_t w = waitpid(s_live.pid, &st, WNOHANG);
+        if (w == 0 && now < s_live.try_end_ms) return;
+        if (w == 0) try_stop();
+        s_live.pid = 0;
+        if (w <= 0 || !WIFEXITED(st) || WEXITSTATUS(st) > 1) {
+            if (s_live.answers) live_set(s_live.power); /* off the network again: still off */
+            live_later();
+            return;
+        }
+        if (s_live.power == PW_OFF && !s_live.doubt_ms) {
+            live_doubt();
+            s_live.answers = 1;
+        }
+        s_tv.prefer_ws = WEXITSTATUS(st);
+        if (tv_open(s_live.host) != 0) {
+            live_later();
+            return;
+        }
+        s_live.opened = 1;
+        s_live.up_ms = plg_mono_ms();
+        return;
+    }
+    if (now < s_live.next_ms) return;
+    if (has_key(s_live.host)) try_start();
+    if (s_live.pid <= 0) live_later(); /* not paired */
+}
+
+/* A power command was sent to host: what is known is older than it. Reported again when nothing changes. */
+static void live_power_sent(const char *host, int wake) {
+    if (!live_is(host)) return;
+    s_live.hold_ms = plg_mono_ms() + HOLD_MS;
+    s_live.dirty = 1;
+    if (!wake || s_live.sub) return;
+    s_live.tries = 0;
+    s_live.next_ms = plg_mono_ms() + RETRY_UNIT_MS;
+}
+
+static void inv_device(const char *dev, const char *cfg) {
+    static int said;
+    char v[16], id[64], host[64];
+    plg_json_str(dev, "plugin", v, sizeof(v));
+    if (strcmp(v, ID) != 0) return;
+    plg_json_str(dev, "stateSource", v, sizeof(v));
+    if (strcmp(v, "plugin") != 0) return; /* the Hub refuses its state */
+    if (!cfg[0]) cfg = dev;
+    plg_json_str(dev, "id", id, sizeof(id));
+    plg_json_str(cfg, "host", host, sizeof(host));
+    if (!host[0]) plg_json_str(cfg, "ip_address", host, sizeof(host));
+    if (!id[0] || !host[0] || s_new.n == MAX_DEVS) return;
+    if (s_new.n && !plg_streq(s_new.host, host)) {
+        if (!said) printf("[-] " ID ": the power of one TV is reported, %s, not of %s\n", s_new.host, host);
+        said = 1;
+        return;
+    }
+    for (int i = 0; i < s_new.n; i++) if (strcmp(s_new.id[i], id) == 0) return; /* refused with the whole report */
+    snprintf(s_new.host, sizeof(s_new.host), "%s", host);
+    snprintf(s_new.id[s_new.n++], sizeof(s_new.id[0]), "%s", id);
+}
+
+/* The whole list was read: it replaces the devices known until now */
+static void inv_done(void) {
+    if (s_new.n == s_live.n_id && strcmp(s_new.host, s_live.host) == 0 && !memcmp(s_new.id, s_live.id, sizeof(s_new.id))) return;
+    if (strcmp(s_new.host, s_live.host) != 0) {
+        try_stop();
+        unsigned conn = s_live.conn;
+        uint64_t reported = s_live.reported_ms;
+        memset(&s_live, 0, sizeof(s_live));
+        s_live.conn = conn;
+        s_live.reported_ms = reported;
+        s_live.power = PW_UNKNOWN;
+        s_live.doubt_ms = plg_mono_ms(); /* not "unknown" at once: the TV is asked now */
+        snprintf(s_live.host, sizeof(s_live.host), "%s", s_new.host);
+        if (s_ws.fd >= 0 && s_tv.registered && live_is(s_tv.host)) live_subscribe();
+    }
+    s_live.empty = !s_new.n;
+    s_live.n_id = s_new.n;
+    memcpy(s_live.id, s_new.id, sizeof(s_live.id));
+    s_live.dirty = 1;
+    printf("[*] " ID ": reporting the power of %d device(s) to the Hub\n", s_live.n_id);
+    if (s_live.n_id && !has_key(s_live.host)) printf("[-] " ID ": %s is not paired, its power is not known\n", s_live.host);
+}
+
+static void inv_read(void) {
+    if (s_inv.fd >= 0) close(s_inv.fd);
+    memset(&s_new, 0, sizeof(s_new));
+    inv_start(&s_inv);
+    if (s_inv.fd >= 0 && plg_event_on("config_changed")) s_inv.next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+}
+
+/* When the next report is due */
+static uint64_t report_at(void) {
+    if (s_live.empty) return s_live.reported_ms + REPORT_GAP_MS;
+    if (!s_live.n_id || s_live.doubt_ms) return UINT64_MAX;
+    uint64_t at = s_live.dirty ? 0 : s_live.reported_ms + HEARTBEAT_MS;
+    if (at < s_live.hold_ms) at = s_live.hold_ms;
+    return s_live.reported_ms && at < s_live.reported_ms + REPORT_GAP_MS ? s_live.reported_ms + REPORT_GAP_MS : at;
+}
+
+static void report(int fd) {
+    for (int i = 0; i < s_live.n_id; i++)
+        hub_state_add(&(hub_state_t){ .id = s_live.id[i], .available = s_live.power != PW_UNKNOWN,
+                                      .power = s_live.power == PW_ON ? "on" : "off", .volume = -1, .muted = -1 });
+    errno = 0; /* hub_state_send() does not say whether the Hub took it */
+    hub_state_send(fd, ID);
+    s_live.dirty = errno != 0; /* again after REPORT_GAP_MS */
+    if (!s_live.dirty) s_live.empty = 0;
+    s_live.reported_ms = plg_mono_ms();
+}
+
+/* How long poll() may wait */
+static int live_wait(int most) {
+    uint64_t now = plg_mono_ms(), at = report_at();
+    if (s_live.pid > 0 && most > 100) most = 100;
+    if (s_live.host[0] && !s_live.sub && s_live.next_ms > now && s_live.next_ms < at) at = s_live.next_ms;
+    if (at <= now) return 0;
+    return at - now < (uint64_t)most ? (int)(at - now) : most;
+}
+
 typedef struct { const char *name, *value; } map_t;
 /* Remote buttons (pointer socket names) */
 static const map_t s_buttons[] = {
@@ -368,6 +747,11 @@ static int repeats(const char *b) {
 }
 
 static void handle(const char *buf) {
+    char event[32];
+    if (plg_event(buf, event, sizeof(event))) { /* first: an event is never a command */
+        if (strcmp(event, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv.next = 0;
+        return;
+    }
     plg_msg_t m;
     plg_parse(buf, &m);
     if (plg_streq(m.action, "start_pair")) {
@@ -385,6 +769,7 @@ static void handle(const char *buf) {
         return;
     }
     if (m.stale || !m.command[0] || !m.host[0]) return;
+    if (s_live.host[0]) s_live.other_ms = live_is(m.host) ? 0 : plg_mono_ms();
     const char *cmd = m.command;
     char payload[600], esc[512];
 
@@ -425,8 +810,10 @@ static void handle(const char *buf) {
             printf("[-] " ID ": %s is off and its MAC is not known: set the MAC Address, or turn the TV on once "
                    "while the plugin runs\n", m.host);
         }
+        live_power_sent(m.host, 1);
     } else if (plg_streq(cmd, "PowerOff")) {
         if (request(m.host, "system/turnOff", NULL) != 0) printf("[-] " ID ": %s does not answer\n", m.host);
+        live_power_sent(m.host, 0);
     } else if (plg_streq(cmd, "Volume")) {
         snprintf(payload, sizeof(payload), "{\"volume\":%ld}", m.value < 0 ? 0 : m.value > 100 ? 100 : m.value);
         request(m.host, "audio/setVolume", payload);
@@ -470,19 +857,28 @@ int main(int argc, char **argv) {
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
     s_data = plg_data_dir(ID);
+    const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
+    int reports = hub && hub[0];
     char buf[4096];
     while (plg_running) {
-        struct pollfd pfd[3] = { { .fd = fd, .events = POLLIN }, { .fd = s_ws.fd, .events = POLLIN },
-                                 { .fd = s_pws.fd, .events = POLLIN } };
+        if (reports && plg_mono_ms() >= s_inv.next && (s_inv.fd < 0 || !s_inv.next)) inv_read();
+        struct pollfd pfd[4] = { { .fd = fd, .events = POLLIN }, { .fd = s_ws.fd, .events = POLLIN },
+                                 { .fd = s_pws.fd, .events = POLLIN },
+                                 { .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT } };
         int pending = ws_pending(&s_ws) || ws_pending(&s_pws);
-        int pr = pending ? 1 : poll(pfd, 3, s_pair.host[0] || s_input.host[0] ? 100 : 1000);
+        int pr = pending ? 1 : poll(pfd, 4, live_wait(s_pair.host[0] || s_input.host[0] ? 100 : 1000));
         if (pr < 0 && errno != EINTR) break;
         if (s_ws.fd >= 0 && (ws_pending(&s_ws) || (pfd[1].revents & (POLLIN | POLLHUP | POLLERR)))) pump(&s_ws, 0, 1);
         if (s_pws.fd >= 0 && (ws_pending(&s_pws) || (pfd[2].revents & (POLLIN | POLLHUP | POLLERR)))) pump(&s_pws, 0, 1);
         if (s_pair.host[0] && plg_mono_ms() > s_pair.until_ms) pair_end(0, "No answer on the TV: choose Accept when it asks, then pair again");
         if (pr > 0 && (pfd[0].revents & POLLIN) && plg_recv(fd, buf, sizeof(buf), 0) > 0) handle(buf);
         input_step();
+        if (s_inv.fd >= 0 && inv_step(&s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) inv_done();
+        live_step();
+        if (reports && plg_mono_ms() >= report_at()) report(fd);
     }
+    try_stop();
+    if (s_inv.fd >= 0) close(s_inv.fd);
     tv_close();
     close(fd);
     unlink(path);
