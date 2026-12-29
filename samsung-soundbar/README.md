@@ -11,7 +11,7 @@ Press **Find and check**: the plugin then says what works. Nothing changes on th
 | Soundbars | What works | How |
 |---|---|---|
 | Wi-Fi models with Samsung's older network API, such as the HW-Q90R (2019), HW-Q900T (2020) and HW-Q950A (2021) | nearly everything, with changes as they happen | that API ("WAM") |
-| 2024 and later, such as HW-Q990D, Q930D, Q800D, QS730D, S800D, S801D, S700D, S60D, S61D, LS60D, Q990F, Q990H | power, volume, mute, inputs, sound modes, woofer up and down | IP control, which has to be turned on (below). **Untested, it needs a tester** |
+| 2024 and later, such as HW-Q990D, Q930D, Q800D, QS730D, S800D, S801D, S700D, S60D, S61D, LS60D, Q990F, Q995F, Q990H | power, volume, mute, inputs, sound modes, woofer up and down | IP control, which has to be turned on (below). Tested on a HW-Q995F, other models need a tester |
 | Models with neither of the two, reported for the HW-Q990B and HW-Q990C (2022, 2023) | volume and mute at most | UPnP, if the soundbar answers there |
 | Without a network connection | nothing | use infrared |
 
@@ -169,10 +169,11 @@ change with its usual reads.
 | On a real HW-Q90R (2019, firmware 1012.6), with the plugin on a Hub | finding it, power, volume with held buttons, mute, the inputs TV, HDMI 1, HDMI 2, Bluetooth and Wi-Fi, the four sound modes by infrared, equalizer presets, bass, treble, woofer, live state, also after its own remote and with the TV switching it on and off |
 | On a HW-Q900T (2020, firmware 1022.0), by its owner, with a test build | finding it, power, volume, mute, the inputs TV, HDMI 1, HDMI 2 and Bluetooth, equalizer presets, bass, treble, woofer. The network did not change the sound mode; by infrared it is not tested yet. Wi-Fi did not switch, also not by hand |
 | On a HW-Q950A (2021, firmware 1011.1), by its owner, with version 1.0.1 | power, volume, mute, the inputs HDMI 1, HDMI 2 and Bluetooth, the four sound modes by infrared, woofer, rear level |
+| On a HW-Q995F (2025, firmware 1103.1), by its owner, with version 1.0.2, over IP control | finding it, volume, the inputs TV, HDMI 1 and HDMI 2, live state (power, input, volume, mute). `PowerOff` was accepted, but the soundbar stayed on while the TV it is connected to over eARC was on |
 | Its API, by hand on the HW-Q90R | rear level, sleep timer, voice feedback, TV speakers |
 | The same API, by hand, by its owner | HW-Q950A: bass, treble, an equalizer preset. The network did not change the sound mode. Wi-Fi did not switch; when something else had selected it, the soundbar did not tell its input |
-| Against a simulated soundbar only | everything else, and all of IP control |
-| Needs a tester | IP control on a 2024 or later model; the older API on port 55001; the plugin itself on other models than these three; the sound mode by infrared on a HW-Q900T; which models without the two APIs answer over UPnP |
+| Against a simulated soundbar only | everything else, and the rest of IP control |
+| Needs a tester | IP control on other 2024 and later models, and power, sound modes and woofer over IP control; the older API on port 55001; the plugin itself on other models than these three; the sound mode by infrared on a HW-Q900T; which models without the two APIs answer over UPnP |
 
 ### Confirmed models
 
@@ -181,6 +182,7 @@ change with its usual reads.
 | HW-Q90R | older API on port 56001, UPnP | us |
 | HW-Q900T | older API on port 56001 | BTallack |
 | HW-Q950A | older API on port 56001 | aurelmarius |
+| HW-Q995F | IP control (port 1516) | ProphetSe7en |
 
 To add yours, run this on the Hub over SSH and post what it prints in an issue. It only reads, and it prints no
 address, name or number of your device:
