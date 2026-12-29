@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""lg-webos: the power and volume reported to the Hub, against a fake webOS TV on 127.0.0.1:3001 and a fake Hub.
+"""lg-webos: the power, volume, input and app reported to the Hub, against a fake webOS TV on 127.0.0.1:3001 and a fake Hub.
 The messages of the TV are those of an LG G4 (OLED77G45LW, webOS 26), its waits are shorter. Built with
-short times, see scripts/run_host_tests.sh. PART=power or PART=volume:
-one of the two. Usage: test_state.py <binary> <work dir>"""
+short times, see scripts/run_host_tests.sh. PART=power, volume or input:
+one of them. Usage: test_state.py <binary> <work dir>"""
 import http.server, json, os, socket, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import FakeWsServer, Plugin, check, failures, wait_for  # noqa: E402
@@ -12,6 +12,9 @@ PART = os.environ.get('PART', '')
 KEY, HOST = 'c0ffee-key-1234', '127.0.0.1'
 POWER = 'ssap://com.webos.service.tvpower/power/getPowerState'
 VOLUME = 'ssap://audio/getVolume'
+APP = 'ssap://com.webos.applicationManager/getForegroundAppInfo'
+NAME = 'ssap://com.webos.applicationManager/getAppInfo'
+INPUTS = 'ssap://tv/getExternalInputList'
 DOUBT = 4.0  # DOUBT_MS of this build
 
 
@@ -45,12 +48,39 @@ def old(volume, **more):
     return dict({'returnValue': True, 'scenario': 'mastervolume_tv_speaker', 'volume': volume, 'muted': False}, **more)
 
 
+def app(i):
+    """getForegroundAppInfo of the G4"""
+    return {'subscribed': True, 'returnValue': True, 'appId': i, 'appCategory': [], 'processId': '', 'windowId': ''}
+
+
+HDMI, LIVE = ['com.webos.app.hdmi%d' % n for n in range(5)], 'com.webos.app.livetv'
+HOME, APPS, YOUTUBE = 'com.webos.app.home', 'com.webos.app.discovery', 'youtube.leanback.v4'
+# getAppInfo of the G4 (without YouTube: not installed there)
+TITLES = {'netflix': 'Netflix', HOME: 'Home', APPS: 'Apps', LIVE: 'Live TV', HDMI[1]: 'HDMI1', HDMI[2]: 'HDMI2', YOUTUBE: 'YouTube',
+          'com.webos.app.lgchannels': 'LG Channels', 'epoxyaisports': 'LG Sports Playbook'}
+
+
+def ports(labels=('Apple OTT', 'Sony Sound Bar', 'HDMI 3', 'CoreELEC'), apps=HDMI[1:]):
+    """getExternalInputList of the G4, with the lists inside that have an id of their own"""
+    return {'devices': [{'subList': [{'id': 'SIMPLINK', 'portId': n + 1, 'osdName': 'x "HDMI_4" }', 'appId': 'wrong'}], 'id': 'HDMI_%d' % (n + 1),
+                         'label': labels[n], 'port': n + 1, 'connected': n != 2, 'appId': apps[n],
+                         'icon': 'https://192.168.99.99:3001/resources/' + 'a' * 300} for n in range(4)], 'returnValue': True}
+
+
+def named(i, title):
+    return title if isinstance(title, dict) else {'appId': i, 'returnValue': True, 'appInfo': {
+        'closeOnBackground': False, 'params': {'title': 'not this one'}, 'title': title, 'icon': 'https://x/' + 'a' * 900}}
+
+
 class TV:
-    """volume: the answer to getVolume, None: 404, 'silent': none. state: the answer to getPowerState, None: 404. register: ok, silent, prompt or refuse"""
+    """app: the answer to getForegroundAppInfo, None: 404. names: of getAppInfo; a dict as value is the whole
+    answer, None: none at all. ports: of getExternalInputList. volume: the answer to getVolume, None: 404, 'silent': none. state: the answer to getPowerState, None: 404. register: ok, silent, prompt or refuse"""
     def __init__(self):
         self.state, self.register, self.key_ok = ACTIVE, 'ok', True
         self.registers, self.subs, self.reads, self.uris = [], [], [], []
         self.volume, self.vsubs, self.vreads = vol(12), [], []
+        self.app, self.asubs, self.areads = app(HDMI[2]), [], []
+        self.names, self.asked, self.ports, self.listed = dict(TITLES), [], ports(), []
         self.srv = None
 
     def start(self):
@@ -97,6 +127,27 @@ class TV:
                 reply({}, 'error', error='404 no such service or method')
             elif self.volume != 'silent':
                 reply(self.volume)
+        elif m['uri'] == APP and m['id'].startswith('st'):
+            (self.asubs if m['type'] == 'subscribe' else self.areads).append((time.monotonic(), c, m['id']))
+            if self.app is None:
+                reply({}, 'error', error='404 no such service or method')
+            else:
+                reply(self.app)
+        elif m['uri'] == APP:  # the HDMI command looks where the TV is
+            reply(self.app)
+        elif m['uri'] == NAME:
+            i = m['payload']['id']
+            self.asked.append((time.monotonic(), c, m['id'], i))
+            if i not in self.names:
+                reply({}, 'error', error='1 Invalid appId specified OR Unsupported Application Type: ' + i)
+            elif self.names[i] is not None:
+                reply(named(i, self.names[i]))
+        elif m['uri'] == INPUTS:
+            self.listed.append(m)
+            if self.ports is None:
+                reply({}, 'error', error='401 insufficient permissions')
+            else:
+                reply(self.ports)
         elif m['uri'].endswith('getPointerInputSocket'):
             reply({'returnValue': True, 'socketPath': 'wss://192.168.99.99:3001/resources/abc/netinput.pointer.sock'})
         else:
@@ -112,6 +163,11 @@ class TV:
         self.volume = payload
         _, c, i = sub or self.vsubs[-1]
         c.send({'type': 'response', 'id': i, 'payload': payload})
+
+    def show(self, i, sub=None):
+        self.app = i if isinstance(i, dict) else app(i)
+        _, c, sid = sub or self.asubs[-1]
+        c.send({'type': 'response', 'id': sid, 'payload': self.app})
 
     def got(self, end, since):
         return [u for t, u in self.uris if t > since and u.endswith(end)]
@@ -132,9 +188,16 @@ class Hub(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def device(i, host=HOST, source='plugin'):
-    return {'id': i, 'plugin': 'lg-webos', 'stateSource': source, 'config': {'host': host},
-            'commands': [{'name': 'Home', 'keyCode': 'PLUGIN:lg-webos:Home'}]}
+def device(i, host=HOST, source='plugin', inputs=None):
+    """inputs: (name, the plugin's command behind it, or another command's name, or None)"""
+    d = {'id': i, 'plugin': 'lg-webos', 'stateSource': source, 'config': {'host': host},
+         'commands': [{'name': 'Home', 'keyCode': 'PLUGIN:lg-webos:Home'}]}
+    if inputs is not None:
+        d['inputs'] = []
+        for n, (name, cmd) in enumerate(inputs):
+            d['inputs'].append({'name': name, 'command': 'Cmd%d' % n} if cmd else {'name': name})
+            d['commands'].append({'name': 'Cmd%d' % n, 'keyCode': cmd if (cmd or '').startswith('IR:') else 'PLUGIN:lg-webos:%s' % cmd})
+    return d
 
 
 reports = []  # (time, the datagram)
@@ -167,6 +230,15 @@ def volumes(since=0.0):
 def vol_now(v, timeout=3.0):
     """The last report says so. Not 0 for None: they are different"""
     return wait_for(lambda: reports and volumes()[-1:] == [v] and type(volumes()[-1]) in (type(None), float), timeout)
+
+
+def seen(since=0.0, dev='1'):
+    """(input, app) of the reports"""
+    return [(s['input'], s['app']) for t, m in list(reports) for s in m['states'] if t > since and s['device'] == dev]
+
+
+def shows(inp, name, timeout=3.0, dev='1'):
+    return wait_for(lambda: seen(0, dev)[-1:] == [(inp, name)], timeout)
 
 
 def now(power, timeout=3.0, dev='1'):
@@ -227,10 +299,10 @@ def test_power():
         check('paired: connects without a command, and reports the first state', now('on', 12))
         m = reports[-1][1]
         check('the format of a report', m['reporter'] == 'lg-webos' and m['session'] > 1.7e12 and m['states'][0] == {
-            'device': '1', 'available': True, 'power': 'on', 'input': None, 'volume': 0.12, 'muted': None, 'playing': None, 'app': None})
+            'device': '1', 'available': True, 'power': 'on', 'input': 'HDMI 2', 'volume': 0.12, 'muted': None, 'playing': None, 'app': None})
         check('both devices with this TV, not another TV', [s['device'] for s in m['states']] == ['1', '2'] and p.logged('not of 127.0.0.9'))
         check('one subscription', len(tv.subs) == 1)
-        check('no input asked', not [u for _, u in tv.uris if 'Foreground' in u or 'ExternalInput' in u])
+        check('the app: one subscription for each connection', len(tv.asubs) == len(tv.subs) and len(tv.listed) == len(tv.subs))
         settle()
 
         # ---- the G4 goes off and on
@@ -575,13 +647,242 @@ def test_volume():
         check('then it is', vol_now(0.35))
         gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
         check('never two reports within a second (%.2f s)' % min(gaps), min(gaps) >= 1.0)
-        check('no input asked', not [u for _, u in tv.uris if 'Foreground' in u or 'ExternalInput' in u])
+        check('the app: one subscription for each connection', len(tv.asubs) == len(tv.subs) and len(tv.listed) == len(tv.subs))
     finally:
         rc = p.stop()
     check('stops on SIGTERM', rc == 0)
 
 
-for name, part in (('power', test_power), ('volume', test_volume)):
+def test_input():
+    tv.start()
+    mine = [('Apple TV', 'HDMI 1'), ('Soundbar', 'app:hdmi2'), ('Media', 'HDMI_4'), ('Tuner', 'app:livetv'), ('Films', 'app:netflix'),
+            ('Second', 'HDMI 1')]
+    Hub.devices = [device('1', inputs=mine), device('2')]
+    os.makedirs(os.path.join(WORK, 'data'), exist_ok=True)
+    with open(os.path.join(WORK, 'data', 'key-' + HOST), 'w') as f:
+        f.write(KEY)
+    p = start()
+    cfg = {'host': HOST, 'mac': '00:11:22:33:44:55'}
+
+    def pause():
+        time.sleep(1.2)
+        return time.monotonic()
+
+    def lists(*devices):
+        Hub.devices = list(devices)
+        event(p, ['devices'])
+        return pause()
+
+    try:
+        # ---- the inputs
+        check('first report: the input with power and volume', wait_for(lambda: reports, 8) and reports[0][1]['states'][0] == {
+            'device': '1', 'available': True, 'power': 'on', 'input': 'Soundbar', 'volume': 0.12, 'muted': None, 'playing': None, 'app': None})
+        check('the other device has no list: HDMI 2', shows('HDMI 2', None, dev='2'))
+        time.sleep(1.5)
+        check('one subscription, the input list read once', len(tv.asubs) == 1 and len(tv.listed) == 1)
+        t = pause()
+        tv.show(HDMI[1])
+        check('G4 HDMI 1: at once, by its own name (the first of two)', wait_for(lambda: seen(t) == [('Apple TV', None)], 0.5))
+        check('without a list: HDMI 1', shows('HDMI 1', None, dev='2'))
+        tv.show(HDMI[3])
+        check('G4 HDMI 3, not in the list: not sent, the Hub would drop it', shows(None, None) and shows('HDMI 3', None, dev='2'))
+        tv.show(HDMI[4])
+        check('G4 HDMI 4', shows('Media', None) and shows('HDMI 4', None, dev='2'))
+        tv.show(LIVE)
+        check('G4 Live TV', shows('Tuner', None) and shows('Live TV', None, dev='2'))
+        check('no name asked for inputs', not tv.asked)
+
+        # ---- apps, as the G4 went on
+        t = pause()
+        tv.show(APPS)
+        check('G4 Apps: app only', shows(None, 'Apps') and shows('Apps', 'Apps', dev='2'))
+        check('never without its name', set(seen(t)) == {(None, 'Apps')})
+        t = pause()
+        tv.show('')
+        time.sleep(2.1)
+        tv.show('netflix')
+        check('G4 no app for 2.1 s, then Netflix, which is in the list: both', shows('Films', 'Netflix'))
+        check('nothing else between', set(seen(t)) <= {(None, 'Apps'), ('Films', 'Netflix')})
+        tv.show(HOME)
+        check('G4 Home', shows(None, 'Home'))
+        tv.show(HDMI[2])
+        check('back to HDMI 2: no app', shows('Soundbar', None))
+        n = len(tv.asked)
+        for i, name in ((HOME, 'Home'), (APPS, 'Apps'), ('netflix', 'Netflix')):
+            tv.show(i)
+            check(name + ' again', wait_for(lambda: seen()[-1][1] == name, 3))
+        check('names are asked once (%d)' % n, len(tv.asked) == n == 3)
+        tv.show(YOUTUBE)
+        check('YouTube, not in the list: app', shows(None, 'YouTube') and shows('YouTube', 'YouTube', dev='2'))
+        tv.show('')
+        t = time.monotonic()
+        check('no app any more: known for 3 s, then not', shows(None, None, 5) and 2.8 < time.monotonic() - t < 4.3 and shows(None, None, dev='2'))
+        pause()
+        tv.show(HDMI[1])
+        shows('Apple TV', None)
+        t = pause()
+        tv.show('')
+        time.sleep(1.5)
+        tv.say_volume(vol(14))
+        time.sleep(0.5)
+        check('a report meanwhile has the last input', vol_now(0.14, 1) and seen()[-1] == ('Apple TV', None))
+        check('then not known, volume and power stay', shows(None, None, 3) and vol_now(0.14) and set(powers(t)) == {'on'})
+
+        # ---- names that are none
+        for what, i, answer in (
+                ('unknown app', 'no.such.app', None), ('no title', 'a.1', {'returnValue': True, 'appId': 'a.1', 'appInfo': {'params': {'title': 'x'}}}),
+                ('empty title', 'a.2', ''), ('title is a number', 'a.3', 5), ('title null', 'a.4', {'returnValue': True, 'appInfo': {'title': None}}),
+                ('returnValue false', 'a.5', {'returnValue': False, 'appInfo': {'title': 'x'}}), ('only spaces', 'a.6', ' \n '),
+                ('the answer is about another app', 'a.7', {'returnValue': True, 'appId': 'netflix', 'appInfo': {'title': 'Netflix'}}),
+                ('nothing', 'a.8', {}), ('longer than the plugin reads', 'a.9', {'returnValue': True, 'appInfo': {'x': 'a' * 20000, 'title': 'x'}})):
+            if answer is not None:
+                tv.names[i] = answer
+            tv.show(HOME)
+            ok = shows(None, 'Home')
+            t = time.monotonic()
+            tv.show(i)
+            check('%s: no name is made up' % what, ok and shows(None, None) and shows(None, None, dev='2') and set(seen(t)) == {(None, None)})
+        n = len(tv.asked)
+        tv.show(HOME)
+        shows(None, 'Home')
+        tv.show('no.such.app')
+        check('a failed one is not asked at once again', shows(None, None) and len(tv.asked) == n)
+        for i in ({'returnValue': True}, app(None), app(7), app({'appId': 1}), app('bad id"'), app('a' * 90), {'returnValue': False, 'appId': HDMI[1]}):
+            tv.show(HDMI[1])
+            ok = shows('Apple TV', None)
+            t = time.monotonic()
+            tv.show(i)
+            check('no app id (%.40s): not known at once' % json.dumps(i), ok and shows(None, None, 2) and time.monotonic() - t < 2)
+        check('and never asked', len(tv.asked) == n)
+        for i, title, want in (('b.1', 'A name of exactly 32 bytes, yes!', 'A name of exactly 32 bytes, yes!'),
+                               ('b.2', 'Caf\u00e9 "Zoo" 123456789 123456789 123456789', None), ('b.3', '\u00e9' * 20, '\u00e9' * 16),
+                               ('b.4', '"' * 40, None), ('b.5', 'a' * 31 + '\u00e9', 'a' * 31)):
+            tv.names[i] = title
+            tv.show(i)
+            ok = wait_for(lambda: seen()[-1][1] and seen()[-1][1][:3] == title[:3], 3)
+            got = seen()[-1][1] or ''
+            check('a long name: %d of %d bytes, whole characters' % (len(got.encode()), len(title.encode())),
+                  ok and 0 < len(got.encode()) <= 32 and title.startswith(got) and got == (want or got))
+
+        # ---- fast switching
+        for i in ('c.1', 'c.2', 'c.3'):
+            tv.names[i] = None  # answered below, late and the other way round
+        t = pause()
+        for i in ('c.1', 'c.2', 'c.3'):
+            tv.show(i)
+        wait_for(lambda: len(tv.asked) >= n + 8, 2)
+        late = {i: (c, sid) for _, c, sid, i in tv.asked}
+        for i in ('c.3', 'c.1', 'c.2'):
+            late[i][0].send({'type': 'response', 'id': late[i][1], 'payload': named(i, 'Name ' + i)})
+            time.sleep(0.3)
+        check('late names: only the one in front', shows(None, 'Name c.3') and set(seen(t)) <= {(None, 'Name c.3')})
+        tv.show('c.1')
+        check('the others are kept', shows(None, 'Name c.1'))
+        tv.names['c.4'] = None
+        t = pause()
+        tv.show('c.4')
+        check('no answer about the name: reported without it, soon', wait_for(lambda: seen(t), 1.5) and seen(t) == [(None, None)])
+        t = pause()
+        tv.show('c.5')
+        tv.names['c.5'] = None
+        for i in (HDMI[1], 'netflix', HDMI[4], HOME, LIVE, YOUTUBE, HDMI[2]):
+            tv.show(i)
+        check('fast switching: ends right', shows('Soundbar', None))
+        time.sleep(1.3)
+        check('no input with the app of another moment', set(seen(t)) <= {(None, None), ('Apple TV', None), ('Films', 'Netflix'), ('Media', None),
+                                                                        (None, 'Home'), ('Tuner', None), (None, 'YouTube'), ('Soundbar', None)}
+              and len(seen(t)) <= 3)
+
+        # ---- the lists on the Hub
+        tv.ports = ports(labels=('Netflix', 'HDMI 1', '', 'AM6'))
+        t = lists(device('1', inputs=[('hdmi 2', None), ('HDMI 1', 'HDMI 3'), ('HDMI 4', 'IR:0x20DF'), ('TV', None), ('youtube', None),
+                                      ('Home', 'app:netflix'), ('Netflix', 'ssap:tv/switchInput {}')]), device('2', inputs=[]))
+        check('a changed list, an input without a command: by its name', shows('hdmi 2', None) and shows('HDMI 2', None, dev='2'))
+        for i, want in ((HDMI[1], (None, None)), (HDMI[3], ('HDMI 1', None)), (HDMI[4], ('HDMI 4', None)), (LIVE, ('TV', None)),
+                        (YOUTUBE, ('youtube', 'YouTube')), (HOME, (None, 'Home')), ('netflix', ('Home', 'Netflix'))):
+            tv.show(i)
+            check('%s: %s, the command counts before the name' % (i, want), shows(*want))
+        lists(device('1', inputs=mine), device('2'))
+
+        # ---- a command for an input
+        tv.show('netflix')
+        shows('Films', 'Netflix')
+        t = pause()
+        p.send('HDMI 1', config=cfg)
+        check('HDMI 1: sent', wait_for(lambda: tv.got('tv/switchInput', t), 2))
+        time.sleep(0.9)
+        check('the old input is not reported as its result', not seen(t))
+        tv.show(HDMI[1])
+        check('the new one is, at once', wait_for(lambda: seen(t) == [('Apple TV', None)], 0.5))
+        t = pause()
+        p.send('app:youtube', config=cfg)
+        check('app: sent, held back', wait_for(lambda: tv.got('launcher/launch', t), 2) and quiet(1.0, t))
+        check('the TV stays: told later', wait_for(lambda: seen(t), 2) and set(seen(t)) == {('Apple TV', None)})
+        p.send('HDMI 1', config=cfg)
+        tv.say(STANDBY)
+        check('off at once, whatever is held back', now('off', 1.5))
+
+        # ---- off and on
+        check('off: no input, no app', seen()[-1] == (None, None))
+        t = pause()
+        tv.show('')
+        tv.show(HOME)
+        time.sleep(2.3)
+        check('nor by a message while it is off', set(seen(t)) == {(None, None)} and set(powers(t)) == {'off'})
+        n, t = len(tv.areads), time.monotonic()
+        for s in G4_ON[:2]:
+            tv.say(s)
+        tv.show(HDMI[2])
+        tv.say(G4_ON[2])
+        tv.say(ACTIVE)
+        check('G4 on: the input in the same report', now('on') and seen(t)[0] == ('Soundbar', None) and wait_for(lambda: len(tv.areads) > n, 2))
+
+        # ---- the connection
+        tv.show('netflix')
+        shows('Films', 'Netflix')
+        time.sleep(1.3)
+        n, old, t = len(tv.asubs), tv.asubs[-1], time.monotonic()
+        name = [a for a in tv.asked if a[3] == 'netflix'][-1]
+        tv.app = app(HOME)
+        tv.drop()
+        check('connection lost: subscribed again, new id, what is shown now', wait_for(lambda: len(tv.asubs) == n + 1, 6) and shows(None, 'Home')
+              and tv.asubs[-1][2] != old[2] and len(tv.listed) == n + 1)
+        check('the old one is not reported again', set(seen(t)) == {(None, 'Home')} and set(powers(t)) == {'on'})
+        t = time.monotonic()
+        c = tv.asubs[-1][1]
+        c.send({'type': 'response', 'id': old[2], 'payload': app(HDMI[1])})
+        c.send({'type': 'response', 'id': name[2], 'payload': named(HOME, 'Wrong')})
+        time.sleep(1.5)
+        check('old ids count for nothing', set(seen(t)) <= {(None, 'Home')})
+        t = time.monotonic()
+        tv.stop()
+        check('network gone: then nothing is known', now('unknown', DOUBT + 3) and seen()[-1] == (None, None))
+        tv.ports, tv.app = None, app(HDMI[4])
+        tv.start()
+        check('back, the TV refuses its input list: the usual ids', now('on', 9) and shows('Media', None))
+        tv.ports = ports(apps=[HDMI[2], HDMI[1], HDMI[3], HDMI[4]])
+        n = len(tv.asubs)
+        tv.app = app(HDMI[2])
+        tv.drop()
+        check('a TV that lists other ids: its list counts', wait_for(lambda: len(tv.asubs) > n, 6) and shows('Apple TV', None) and shows('HDMI 1', None, dev='2'))
+        n, t = len(tv.asubs), time.monotonic()
+        tv.app = None
+        tv.drop()
+        check('a TV that does not tell its app: power and volume all the same', wait_for(lambda: len(tv.asubs) > n, 6) and shows(None, None)
+              and now('on') and vol_now(0.14))
+
+        # ---- all reports together
+        gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
+        check('never two reports within a second (%.2f s)' % min(gaps), min(gaps) >= 1.0)
+        allowed = {n for n, _ in mine} | {'hdmi 2', 'HDMI 1', 'HDMI 4', 'TV', 'youtube', 'Home', None}
+        check('a device with a list: never an input that is not in it', {i for i, _ in seen()} <= allowed and 'Apps' not in {i for i, _ in seen()})
+        check('an app is never the reason for an input', all(i in (None, 'Films', 'youtube', 'Home') for i, a in seen() if a))
+    finally:
+        rc = p.stop()
+    check('stops on SIGTERM', rc == 0)
+
+
+for name, part in (('power', test_power), ('volume', test_volume), ('input', test_input)):
     if PART in ('', name):
         if tv.srv:
             tv.stop()

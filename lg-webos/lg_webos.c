@@ -1,11 +1,13 @@
 /* LG webOS TV (2014 and later) over its SSAP WebSocket: wss://<tv>:3001 (ws://<tv>:3000 on
  * older firmware). The TV gives a client key once the user accepts the Hub on the TV screen.
  * Remote buttons go to the TV's pointer input socket; volume, channels, inputs, apps, text and
- * power are SSAP requests. Wake-on-LAN for PowerOn while the TV is off the network. The power and
- * volume of a device with "stateSource": "plugin" are reported to the Hub as the TV tells them (docs/API.md 13.4).
+ * power are SSAP requests. Wake-on-LAN for PowerOn while the TV is off the network. The power,
+ * volume, input and app of a device with "stateSource": "plugin" are reported to the Hub as the TV tells them
+ * (docs/API.md 13.4).
  * One poll() loop, no threads. Protocol as in aiowebostv (Apache-2.0). */
 #include "plugin.h"
 #include "events.h"
+#define HUB_INPUTS input_command /* the device's inputs, for the state report */
 #include "hub_devices.h"
 #include "tls.h"
 #include "ws.h"
@@ -68,7 +70,11 @@
 #define TRY_MS 12000
 #endif
 #define REGISTER_MS 15000
-#define VOL_WAIT_MS 500 /* the first report of a connection waits so long for the volume */
+#define VOL_WAIT_MS 500 /* the first report of a connection waits so long for the volume, and for the app */
+#define APP_EMPTY_MS 3000 /* no app at all: between two (2.1 s seen); then not known */
+#define NAME_AGAIN_MS 60000 /* an app without a name is asked for again, when it is seen again */
+#define MAX_INPUTS 16 /* as hub_devices.h reads them */
+#define MAX_NAMES 16
 #define MAX_DEVS 8
 
 #ifndef LG_PORT_WSS
@@ -98,16 +104,33 @@ static struct { char id[32]; int done, ok; char app[64], state[32], processing[4
 static const char *s_data;
 static unsigned s_req_id;
 
+/* A device of the Hub with this TV, and its own list of inputs */
+typedef struct {
+    char id[64];
+    int n_in;
+    struct {
+        char name[64];
+        char app[64]; /* the app its command leads to; empty: not known which */
+        int by_name;  /* no command of this plugin: its name tells */
+    } in[MAX_INPUTS];
+} hdev_t;
+
 /* The TV whose state is reported, one at a time */
 enum { PW_UNKNOWN = -1, PW_OFF, PW_ON };
 static struct {
     char host[64];              /* empty: none */
-    char id[MAX_DEVS][64];      /* the Hub's devices with this TV */
+    hdev_t dev[MAX_DEVS];       /* the Hub's devices with this TV */
     int n_id;
     int power;                  /* the last one that the TV confirmed */
     uint64_t doubt_ms;          /* since when it may not hold any more, 0: it does */
     int vol;                    /* 0 to 100, -1: not known */
     uint64_t vol_wait_ms;       /* until when a report waits for the first one of this connection */
+    char app[64];               /* id of the app in front, HDMI inputs and the tuner are ones too. Empty: not known */
+    uint64_t empty_ms;          /* since when the TV names none, 0: it does */
+    uint64_t app_wait_ms;       /* until when a report waits for the first app, or for the name of a new one */
+    char port_app[4][64];       /* the apps of HDMI 1 to 4 as the TV lists them */
+    struct { char id[64], title[64]; unsigned seq; uint64_t ms; enum { NM_FREE, NM_ASKED, NM_KNOWN, NM_NONE } st; } name[MAX_NAMES];
+    unsigned name_seq;
     int answers;                /* a TV that was off takes connections: that is the doubt */
     unsigned conn;              /* number of the connection, in the ids of its subscriptions */
     int sub;                    /* subscribed on the connection there is */
@@ -121,15 +144,19 @@ static struct {
     uint64_t try_end_ms;
     uint64_t other_ms;          /* the last command for another TV */
     int dirty, empty;           /* something new to report; no device left: say so once */
-    uint64_t reported_ms, hold_ms;
+    uint64_t reported_ms, hold_ms, hold_in_ms; /* hold: after a power command, after one for an input */
 } s_live = { .power = PW_UNKNOWN, .vol = -1 };
 static inv_t s_inv = { .fd = -1 };
-static struct { char host[64], id[MAX_DEVS][64]; int n; } s_new; /* the device list being read */
+static struct { char host[64]; hdev_t dev[MAX_DEVS]; int n; } s_new; /* the device list being read */
 
 static void live_lost(void);
 static void live_subscribe(void);
 static void live_message(const char *msg, int ok);
 static void live_volume(const char *msg, int ok);
+static void live_app(const char *msg, int ok);
+static void live_name(const char *msg, int ok, unsigned seq);
+static void live_ports(const char *msg, int ok);
+static const char *app_id(const char *name);
 
 static void key_path(const char *host, char *out, size_t sz) {
     snprintf(out, sz, "%s/key-%s", s_data, host);
@@ -205,7 +232,13 @@ static void on_msg(const char *msg) {
     char sub[16];
     int n = snprintf(sub, sizeof(sub), "st%u_", s_live.conn);
     if (s_live.sub && strncmp(id, sub, (size_t)n) == 0) { /* an earlier connection has another number */
-        (strncmp(id + n, "volume", 6) == 0 ? live_volume : live_message)(msg, strcmp(type, "response") == 0);
+        const char *what = id + n;
+        int ok = strcmp(type, "response") == 0;
+        if (strncmp(what, "power", 5) == 0) live_message(msg, ok);
+        else if (strncmp(what, "volume", 6) == 0) live_volume(msg, ok);
+        else if (strncmp(what, "app", 3) == 0) live_app(msg, ok);
+        else if (strncmp(what, "inputs", 6) == 0) live_ports(msg, ok);
+        else if (strncmp(what, "name", 4) == 0) live_name(msg, ok, (unsigned)strtoul(what + 4, NULL, 10));
         return;
     }
     if (strcmp(type, "registered") == 0) {
@@ -432,7 +465,12 @@ static void input_step(void) {
  * and after DOUBT_MS it is unknown. "off" stays when the TV leaves the network after it.
  *
  * The volume comes the same way, over getVolume. With a soundbar on eARC the G4 says volumeSyncable false
- * and a "volume" that starts at 0 and counts the presses: not the soundbar's, so it is not known. */
+ * and a "volume" that starts at 0 and counts the presses: not the soundbar's, so it is not known.
+ *
+ * What it shows is the app in front, over getForegroundAppInfo: an HDMI input is com.webos.app.hdmi1 to 4, the
+ * tuner com.webos.app.livetv. The Hub uses "input" when it runs an activity, and drops a name that is not in the
+ * device's list: only an input that is meant goes there. "app" is only shown: every other app, by the name that
+ * the TV has for it (getAppInfo). The labels of the TV's inputs change by themselves and are not used. */
 
 /* Subscription (or, with type "request", a single answer, under an id of its own) */
 static int live_send(const char *type, const char *what, const char *uri) {
@@ -440,6 +478,15 @@ static int live_send(const char *type, const char *what, const char *uri) {
     snprintf(msg, sizeof(msg), "{\"type\":\"%s\",\"id\":\"st%u_%s%s\",\"uri\":\"ssap://%s\"}", type, s_live.conn, what,
              strcmp(type, "request") == 0 ? "_again" : "", uri);
     return ws_send_text(&s_ws, msg);
+}
+
+static int live_ask_app(const char *type) {
+    return live_send(type, "app", "com.webos.applicationManager/getForegroundAppInfo");
+}
+
+static void app_clear(void) {
+    s_live.app[0] = '\0';
+    s_live.empty_ms = s_live.app_wait_ms = 0;
 }
 
 static int live_ask_power(const char *type) {
@@ -454,11 +501,15 @@ static int live_ask_volume(const char *type) {
 static void live_set(int power) {
     if (power != s_live.power) {
         /* changes are told while the TV is off too; read again all the same, in case one was not */
-        if (power == PW_ON && s_live.power == PW_OFF && s_live.sub) live_ask_volume("request");
+        if (power == PW_ON && s_live.power == PW_OFF && s_live.sub) {
+            live_ask_volume("request");
+            live_ask_app("request");
+        }
+        if (power == PW_OFF) app_clear();
         printf("[*] " ID ": %s is %s\n", s_live.host, power == PW_ON ? "on" : power == PW_OFF ? "off" :
                "not known to be on or off");
         s_live.power = power;
-        s_live.hold_ms = 0;
+        s_live.hold_ms = s_live.hold_in_ms = 0;
         s_live.dirty = 1;
     } else if (s_live.doubt_ms) {
         s_live.dirty = 1;
@@ -526,6 +577,207 @@ static void live_volume(const char *msg, int ok) {
     s_live.vol = vol;
 }
 
+/* Where the value of the first "key" in msg starts, when it starts with the character c. Else NULL */
+static const char *json_at(const char *msg, const char *key, char c) {
+    char search[24];
+    snprintf(search, sizeof(search), "\"%s\":", key);
+    const char *p = strstr(msg, search);
+    if (!p) return NULL;
+    for (p += strlen(search); *p == ' '; p++) {}
+    return *p == c ? p : NULL;
+}
+
+/* The JSON object at p ('{') without the objects and lists inside it, so that plg_json_str() finds only its own
+ * values. Returns where it ends, NULL when it does not (cut off). */
+static const char *json_own(const char *p, char *out, size_t sz) {
+    int depth = 0;
+    size_t n = 0;
+    for (; *p; p++) {
+        const char *from = p;
+        int own = depth == 1;
+        if (*p == '"') {
+            for (p++; *p && *p != '"'; p++) if (*p == '\\' && p[1]) p++;
+            if (!*p) return NULL;
+        } else if (*p == '{' || *p == '[') {
+            depth++;
+            continue;
+        } else if (*p == '}' || *p == ']') {
+            if (--depth == 0) {
+                out[n] = '\0';
+                return p + 1;
+            }
+            continue;
+        }
+        size_t len = (size_t)(p - from) + 1;
+        if (own && n + len < sz) {
+            memcpy(out + n, from, len);
+            n += len;
+        }
+    }
+    return NULL;
+}
+
+/* 1 to 4 for an HDMI input, 0 for another app */
+static int port_of(const char *app) {
+    for (int i = 0; i < 4; i++) if (s_live.port_app[i][0] && strcmp(s_live.port_app[i], app) == 0) return i + 1;
+    static const char pre[] = "com.webos.app.hdmi";
+    const char *n = app + sizeof(pre) - 1;
+    if (strncmp(app, pre, sizeof(pre) - 1) != 0 || *n < '1' || *n > '4' || n[1]) return 0;
+    return s_live.port_app[*n - '1'][0] ? 0 : *n - '0'; /* the TV lists another app for that port */
+}
+
+/* The name of an input that every TV has; NULL: another app */
+static const char *std_input(const char *app) {
+    static const char *const hdmi[] = { "HDMI 1", "HDMI 2", "HDMI 3", "HDMI 4" };
+    int port = port_of(app);
+    return port ? hdmi[port - 1] : strcmp(app, "com.webos.app.livetv") == 0 ? "Live TV" : NULL;
+}
+
+/* The TV's name for an app, NULL when it is not known (yet) */
+static const char *title_of(const char *app) {
+    for (int i = 0; i < MAX_NAMES; i++)
+        if (s_live.name[i].st == NM_KNOWN && strcmp(s_live.name[i].id, app) == 0) return s_live.name[i].title;
+    return NULL;
+}
+
+/* Asks the TV for the name of app, once. 1 while the answer is awaited. */
+static int title_ask(const char *app) {
+    uint64_t now = plg_mono_ms();
+    int k = 0;
+    for (int i = 0; i < MAX_NAMES; i++) {
+        if (s_live.name[i].st != NM_FREE && strcmp(s_live.name[i].id, app) == 0) {
+            k = i;
+            break;
+        }
+        if (s_live.name[i].ms < s_live.name[k].ms) k = i; /* a free one has 0, else the oldest goes */
+    }
+    if (strcmp(s_live.name[k].id, app) == 0) {
+        if (s_live.name[k].st == NM_KNOWN) {
+            s_live.name[k].ms = now;
+            return 0;
+        }
+        if (now - s_live.name[k].ms < NAME_AGAIN_MS) return s_live.name[k].st == NM_ASKED;
+    }
+    char msg[256];
+    snprintf(s_live.name[k].id, sizeof(s_live.name[k].id), "%.63s", app);
+    s_live.name[k].title[0] = '\0';
+    s_live.name[k].st = NM_ASKED;
+    s_live.name[k].seq = ++s_live.name_seq;
+    s_live.name[k].ms = now;
+    snprintf(msg, sizeof(msg), "{\"type\":\"request\",\"id\":\"st%u_name%u\",\"uri\":\"ssap://com.webos.applicationManager/"
+             "getAppInfo\",\"payload\":{\"id\":\"%s\"}}", s_live.conn, s_live.name_seq, app);
+    ws_send_text(&s_ws, msg);
+    return 1;
+}
+
+static void live_name(const char *msg, int ok, unsigned seq) {
+    static char own[4096];
+    int k = 0;
+    while (k < MAX_NAMES && !(s_live.name[k].st == NM_ASKED && s_live.name[k].seq == seq)) k++;
+    if (k == MAX_NAMES) return;
+    char v[256] = "", id[64];
+    const char *info = ok ? json_at(msg, "appInfo", '{') : NULL;
+    plg_json_str(msg, "returnValue", id, sizeof(id));
+    if (info && strcmp(id, "false") != 0 && json_own(info, own, sizeof(own)) && json_at(own, "title", '"'))
+        plg_json_str(own, "title", v, sizeof(v));
+    plg_json_str(msg, "appId", id, sizeof(id));
+    if (id[0] && strcmp(id, s_live.name[k].id) != 0) v[0] = '\0';
+    hub_media_text(v, s_live.name[k].title, sizeof(s_live.name[k].title)); /* as the Hub takes text */
+    s_live.name[k].st = s_live.name[k].title[0] ? NM_KNOWN : NM_NONE;
+    if (!s_live.name[k].title[0]) printf("[-] " ID ": %s has no name for the app %s\n", s_live.host, s_live.name[k].id);
+    if (strcmp(s_live.name[k].id, s_live.app) != 0) return; /* another app is in front by now */
+    s_live.app_wait_ms = 0;
+    s_live.dirty |= s_live.power == PW_ON;
+}
+
+/* The app in front. No app for a moment is the time between two; anything else that is no app id: not known */
+static void live_app(const char *msg, int ok) {
+    char rv[8], id[80] = "";
+    plg_json_str(msg, "returnValue", rv, sizeof(rv));
+    const char *p = ok && strcmp(rv, "false") != 0 ? json_at(msg, "appId", '"') : NULL;
+    if (p && p[1] == '"') {
+        s_live.app_wait_ms = 0;
+        if (s_live.app[0] && !s_live.empty_ms) s_live.empty_ms = plg_mono_ms();
+        return;
+    }
+    if (p) plg_json_str(msg, "appId", id, sizeof(id));
+    if (strlen(id) >= sizeof(s_live.app) || id[strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")])
+        id[0] = '\0';
+    uint64_t until = s_live.app_wait_ms ? s_live.app_wait_ms : plg_mono_ms() + VOL_WAIT_MS;
+    s_live.app_wait_ms = s_live.empty_ms = 0;
+    if (id[0] && !std_input(id) && title_ask(id)) s_live.app_wait_ms = until;
+    if (strcmp(id, s_live.app) == 0) return;
+    snprintf(s_live.app, sizeof(s_live.app), "%.63s", id);
+    s_live.hold_in_ms = 0;
+    s_live.dirty |= s_live.power == PW_ON;
+}
+
+/* getExternalInputList: which app is which HDMI input */
+static void live_ports(const char *msg, int ok) {
+    char own[1024], id[16], app[64];
+    const char *p = ok ? json_at(msg, "devices", '[') : NULL;
+    if (!p) return; /* then the usual ids */
+    int was = port_of(s_live.app);
+    for (p++; p && *p && *p != ']';) {
+        if (*p != '{') {
+            p++;
+            continue;
+        }
+        if (!(p = json_own(p, own, sizeof(own)))) break;
+        plg_json_str(own, "id", id, sizeof(id));
+        plg_json_str(own, "appId", app, sizeof(app));
+        if (strncmp(id, "HDMI_", 5) != 0 || id[5] < '1' || id[5] > '4' || id[6] || !app[0]) continue;
+        if (strcmp(s_live.port_app[id[5] - '1'], app) == 0) continue;
+        snprintf(s_live.port_app[id[5] - '1'], sizeof(s_live.port_app[0]), "%s", app);
+    }
+    if (port_of(s_live.app) != was) s_live.dirty |= s_live.power == PW_ON;
+}
+
+/* The app that a command of the Hub's device leads to, empty when it cannot be told */
+static void app_of_command(const char *cmd, char *out, size_t sz) {
+    const char *n = cmd + 4;
+    out[0] = '\0';
+    if (plg_prefix(cmd, "HDMI")) {
+        while (*n == ' ' || *n == '_') n++;
+        if (*n >= '1' && *n <= '4' && !n[1]) snprintf(out, sz, "com.webos.app.hdmi%c", *n);
+    } else if (plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:")) {
+        snprintf(out, sz, "%s", app_id(strchr(cmd, ':') + 1));
+    }
+}
+
+/* The commands of this plugin that select an input */
+static int input_command(const char *cmd) {
+    return plg_prefix(cmd, "HDMI") || plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:") || plg_prefix(cmd, "ssap:");
+}
+
+/* What the TV shows as an input of the device: the name in its list, else NULL; without a list the Hub takes any */
+static const char *input_of(const hdev_t *d) {
+    const char *std = std_input(s_live.app), *title = std ? NULL : title_of(s_live.app);
+    if (!s_live.app[0]) return NULL;
+    if (!d->n_in) return std ? std : title;
+    char port[32] = "";
+    if (port_of(s_live.app)) snprintf(port, sizeof(port), "com.webos.app.hdmi%d", port_of(s_live.app));
+    for (int i = 0; i < d->n_in; i++) {
+        const char *name = d->in[i].name;
+        if (!d->in[i].by_name ? strcmp(d->in[i].app, port[0] ? port : s_live.app) == 0 :
+            std ? plg_streq(name, std) || (!port[0] && plg_streq(name, "TV")) : title && plg_streq(name, title)) return name;
+    }
+    return NULL;
+}
+
+/* The app for the Hub: at most 32 bytes, also with its quotes escaped. NULL for an input and when not known */
+static const char *app_shown(void) {
+    static char out[33];
+    const char *title = s_live.app[0] && !std_input(s_live.app) ? title_of(s_live.app) : NULL;
+    if (!title) return NULL;
+    for (size_t max = 32;; max--) {
+        hub_media_text(title, out, max + 1);
+        size_t n = strlen(out);
+        for (const char *p = out; *p; p++) n += *p == '"' || *p == '\\';
+        if (n <= 32) return out;
+    }
+}
+
 /* Registered: called once for each connection */
 static void live_subscribe(void) {
     s_live.conn++;
@@ -537,6 +789,12 @@ static void live_subscribe(void) {
     s_live.vol_wait_ms = s_live.up_ms + VOL_WAIT_MS;
     live_ask_power("subscribe"); /* when it fails, live_step() finds the connection closed */
     live_ask_volume("subscribe");
+    app_clear();
+    memset(s_live.name, 0, sizeof(s_live.name)); /* the TV's language may have changed */
+    memset(s_live.port_app, 0, sizeof(s_live.port_app));
+    s_live.app_wait_ms = s_live.vol_wait_ms;
+    live_ask_app("subscribe");
+    live_send("request", "inputs", "tv/getExternalInputList"); /* once: as a subscription it talks all the time */
 }
 
 static void live_later(void) {
@@ -552,6 +810,7 @@ static void live_lost(void) {
     s_live.sub = 0;
     s_live.ping_ms = s_live.vol_wait_ms = 0;
     s_live.vol = -1; /* it may change until the TV is back */
+    app_clear();
     if (plg_mono_ms() - s_live.up_ms >= STABLE_MS) s_live.tries = 0;
     if (s_live.power != PW_OFF) live_doubt();
     live_later();
@@ -600,6 +859,10 @@ static void live_step(void) {
     if (s_live.sub && s_ws.fd < 0) tv_close();
     uint64_t now = plg_mono_ms();
     if (s_live.doubt_ms && now - s_live.doubt_ms >= DOUBT_MS) live_set(PW_UNKNOWN);
+    if (s_live.empty_ms && now - s_live.empty_ms >= APP_EMPTY_MS) {
+        app_clear();
+        s_live.dirty |= s_live.power == PW_ON;
+    }
 
     if (s_ws.fd >= 0 && live_is(s_tv.host)) {
         try_stop();
@@ -620,7 +883,10 @@ static void live_step(void) {
         } else if (!s_live.no_power && now - s_live.asked_ms >= (s_live.doubt_ms || s_live.power == PW_UNKNOWN ?
                                                                  ASK_AGAIN_MS : AUDIT_MS)) {
             live_ask_power("request");
-            if (s_live.power == PW_ON) live_ask_volume("request");
+            if (s_live.power == PW_ON) {
+                live_ask_volume("request");
+                live_ask_app("request");
+            }
         }
         return;
     }
@@ -669,6 +935,13 @@ static void live_power_sent(const char *host, int wake) {
     s_live.next_ms = plg_mono_ms() + RETRY_UNIT_MS;
 }
 
+/* The same for a command that selects an input: the Hub would take the old one as its result */
+static void live_input_sent(const char *host) {
+    if (!live_is(host)) return;
+    s_live.hold_in_ms = plg_mono_ms() + HOLD_MS;
+    s_live.dirty = 1;
+}
+
 static void inv_device(const char *dev, const char *cfg) {
     static int said;
     char v[16], id[64], host[64];
@@ -686,14 +959,21 @@ static void inv_device(const char *dev, const char *cfg) {
         said = 1;
         return;
     }
-    for (int i = 0; i < s_new.n; i++) if (strcmp(s_new.id[i], id) == 0) return; /* refused with the whole report */
+    for (int i = 0; i < s_new.n; i++) if (strcmp(s_new.dev[i].id, id) == 0) return; /* refused with the whole report */
     snprintf(s_new.host, sizeof(s_new.host), "%s", host);
-    snprintf(s_new.id[s_new.n++], sizeof(s_new.id[0]), "%s", id);
+    hdev_t *d = &s_new.dev[s_new.n++];
+    snprintf(d->id, sizeof(d->id), "%s", id);
+    const char *name, *cmd;
+    for (; d->n_in < MAX_INPUTS && (name = inv_input(&s_inv, d->n_in, &cmd)); d->n_in++) {
+        snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
+        d->in[d->n_in].by_name = !input_command(cmd);
+        app_of_command(cmd, d->in[d->n_in].app, sizeof(d->in[0].app));
+    }
 }
 
 /* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
-    if (s_new.n == s_live.n_id && strcmp(s_new.host, s_live.host) == 0 && !memcmp(s_new.id, s_live.id, sizeof(s_new.id))) return;
+    if (s_new.n == s_live.n_id && strcmp(s_new.host, s_live.host) == 0 && !memcmp(s_new.dev, s_live.dev, sizeof(s_new.dev))) return;
     if (strcmp(s_new.host, s_live.host) != 0) {
         try_stop();
         unsigned conn = s_live.conn;
@@ -709,7 +989,7 @@ static void inv_done(void) {
     }
     s_live.empty = !s_new.n;
     s_live.n_id = s_new.n;
-    memcpy(s_live.id, s_new.id, sizeof(s_live.id));
+    memcpy(s_live.dev, s_new.dev, sizeof(s_live.dev));
     s_live.dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_live.n_id);
     if (s_live.n_id && !has_key(s_live.host)) printf("[-] " ID ": %s is not paired, its state is not known\n", s_live.host);
@@ -728,15 +1008,18 @@ static uint64_t report_at(void) {
     if (!s_live.n_id || s_live.doubt_ms) return UINT64_MAX;
     uint64_t at = s_live.dirty ? 0 : s_live.reported_ms + HEARTBEAT_MS;
     if (at < s_live.hold_ms) at = s_live.hold_ms;
+    if (at < s_live.hold_in_ms) at = s_live.hold_in_ms;
     if (at < s_live.vol_wait_ms) at = s_live.vol_wait_ms;
+    if (at < s_live.app_wait_ms) at = s_live.app_wait_ms;
     return s_live.reported_ms && at < s_live.reported_ms + REPORT_GAP_MS ? s_live.reported_ms + REPORT_GAP_MS : at;
 }
 
 static void report(int fd) {
+    int on = s_live.power == PW_ON;
     for (int i = 0; i < s_live.n_id; i++)
-        hub_state_add(&(hub_state_t){ .id = s_live.id[i], .available = s_live.power != PW_UNKNOWN,
-                                      .power = s_live.power == PW_ON ? "on" : "off",
-                                      .volume = s_live.power == PW_ON ? s_live.vol : -1, .muted = -1 });
+        hub_state_add(&(hub_state_t){ .id = s_live.dev[i].id, .available = s_live.power != PW_UNKNOWN,
+                                      .power = on ? "on" : "off", .volume = on ? s_live.vol : -1, .muted = -1,
+                                      .input = on ? input_of(&s_live.dev[i]) : NULL, .app = on ? app_shown() : NULL });
     errno = 0; /* hub_state_send() does not say whether the Hub took it */
     hub_state_send(fd, ID);
     s_live.dirty = errno != 0; /* again after REPORT_GAP_MS */
@@ -749,6 +1032,7 @@ static int live_wait(int most) {
     uint64_t now = plg_mono_ms(), at = report_at();
     if (s_live.pid > 0 && most > 100) most = 100;
     if (s_live.host[0] && !s_live.sub && s_live.next_ms > now && s_live.next_ms < at) at = s_live.next_ms;
+    if (s_live.empty_ms && s_live.empty_ms + APP_EMPTY_MS < at) at = s_live.empty_ms + APP_EMPTY_MS;
     if (at <= now) return 0;
     return at - now < (uint64_t)most ? (int)(at - now) : most;
 }
@@ -783,6 +1067,12 @@ static const map_t s_apps[] = {
 static const char *lookup(const map_t *m, const char *name) {
     for (; m->name; m++) if (plg_streq(m->name, name)) return m->value;
     return NULL;
+}
+
+/* The webOS app id for the name in an app: command, or that name itself */
+static const char *app_id(const char *name) {
+    const char *id = lookup(s_apps, name);
+    return id ? id : name;
 }
 
 /* A button name as webOS spells it (capitals, digits, '_'): sent as written */
@@ -874,12 +1164,13 @@ static void handle(const char *buf) {
         const char *n = cmd + 4;
         while (*n == ' ' || *n == '_') n++;
         input_want(m.host, *n >= '1' && *n <= '9' ? *n - '0' : 1);
+        live_input_sent(m.host);
     } else if (plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:")) {
         const char *app = strchr(cmd, ':') + 1;
-        const char *id = lookup(s_apps, app);
-        plg_json_escape(id ? id : app, esc, sizeof(esc));
+        plg_json_escape(app_id(app), esc, sizeof(esc));
         snprintf(payload, sizeof(payload), "{\"id\":\"%s\"}", esc);
         if (request(m.host, "system.launcher/launch", payload) != 0) printf("[-] " ID ": app '%s' not launched\n", app);
+        live_input_sent(m.host);
     } else if (plg_prefix(cmd, "text:")) {
         plg_json_escape(cmd + 5, esc, sizeof(esc));
         snprintf(payload, sizeof(payload), "{\"text\":\"%s\",\"replace\":0}", esc);
