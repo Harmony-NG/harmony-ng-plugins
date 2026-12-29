@@ -1,1 +1,198 @@
-
+{
+  "id": "oppo-bluray",
+  "name": "OPPO / Magnetar Blu-ray",
+  "manufacturer": "OPPO Digital",
+  "deviceType": "Blu-ray Player",
+  "plugin": "oppo-bluray",
+  "transport": "plugin",
+  "config": {
+    "host": "",
+    "port": 23
+  },
+  "commands": [
+    {
+      "name": "PowerOn",
+      "keyCode": "PLUGIN:oppo-bluray:PowerOn"
+    },
+    {
+      "name": "PowerOff",
+      "keyCode": "PLUGIN:oppo-bluray:PowerOff"
+    },
+    {
+      "name": "PowerToggle",
+      "keyCode": "PLUGIN:oppo-bluray:PowerToggle"
+    },
+    {
+      "name": "Play",
+      "keyCode": "PLUGIN:oppo-bluray:Play"
+    },
+    {
+      "name": "Pause",
+      "keyCode": "PLUGIN:oppo-bluray:Pause"
+    },
+    {
+      "name": "Stop",
+      "keyCode": "PLUGIN:oppo-bluray:Stop"
+    },
+    {
+      "name": "Next",
+      "keyCode": "PLUGIN:oppo-bluray:Next"
+    },
+    {
+      "name": "Previous",
+      "keyCode": "PLUGIN:oppo-bluray:Previous"
+    },
+    {
+      "name": "FastForward",
+      "keyCode": "PLUGIN:oppo-bluray:FastForward"
+    },
+    {
+      "name": "Rewind",
+      "keyCode": "PLUGIN:oppo-bluray:Rewind"
+    },
+    {
+      "name": "Eject",
+      "keyCode": "PLUGIN:oppo-bluray:Eject"
+    },
+    {
+      "name": "Home",
+      "keyCode": "PLUGIN:oppo-bluray:Home"
+    },
+    {
+      "name": "TopMenu",
+      "keyCode": "PLUGIN:oppo-bluray:TopMenu"
+    },
+    {
+      "name": "PopUpMenu",
+      "keyCode": "PLUGIN:oppo-bluray:PopUpMenu"
+    },
+    {
+      "name": "DirectionUp",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionUp"
+    },
+    {
+      "name": "DirectionDown",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionDown"
+    },
+    {
+      "name": "DirectionLeft",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionLeft"
+    },
+    {
+      "name": "DirectionRight",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionRight"
+    },
+    {
+      "name": "Select",
+      "keyCode": "PLUGIN:oppo-bluray:Select"
+    },
+    {
+      "name": "Return",
+      "keyCode": "PLUGIN:oppo-bluray:Return"
+    },
+    {
+      "name": "Info",
+      "keyCode": "PLUGIN:oppo-bluray:Info"
+    },
+    {
+      "name": "Subtitle",
+      "keyCode": "PLUGIN:oppo-bluray:Subtitle"
+    },
+    {
+      "name": "Audio",
+      "keyCode": "PLUGIN:oppo-bluray:Audio"
+    },
+    {
+      "name": "Source",
+      "keyCode": "PLUGIN:oppo-bluray:Source"
+    },
+    {
+      "name": "Resolution",
+      "keyCode": "PLUGIN:oppo-bluray:Resolution"
+    },
+    {
+      "name": "HDR",
+      "keyCode": "PLUGIN:oppo-bluray:HDR"
+    },
+    {
+      "name": "PureAudio",
+      "keyCode": "PLUGIN:oppo-bluray:PureAudio"
+    },
+    {
+      "name": "Dimmer",
+      "keyCode": "PLUGIN:oppo-bluray:Dimmer"
+    },
+    {
+      "name": "Setup",
+      "keyCode": "PLUGIN:oppo-bluray:Setup"
+    },
+    {
+      "name": "Red",
+      "keyCode": "PLUGIN:oppo-bluray:Red"
+    },
+    {
+      "name": "Green",
+      "keyCode": "PLUGIN:oppo-bluray:Green"
+    },
+    {
+      "name": "Blue",
+      "keyCode": "PLUGIN:oppo-bluray:Blue"
+    },
+    {
+      "name": "Yellow",
+      "keyCode": "PLUGIN:oppo-bluray:Yellow"
+    },
+    {
+      "name": "VolumeUp",
+      "keyCode": "PLUGIN:oppo-bluray:VolumeUp"
+    },
+    {
+      "name": "VolumeDown",
+      "keyCode": "PLUGIN:oppo-bluray:VolumeDown"
+    },
+    {
+      "name": "Mute",
+      "keyCode": "PLUGIN:oppo-bluray:Mute"
+    },
+    {
+      "name": "Number0",
+      "keyCode": "PLUGIN:oppo-bluray:Number0"
+    },
+    {
+      "name": "Number1",
+      "keyCode": "PLUGIN:oppo-bluray:Number1"
+    },
+    {
+      "name": "Number2",
+      "keyCode": "PLUGIN:oppo-bluray:Number2"
+    },
+    {
+      "name": "Number3",
+      "keyCode": "PLUGIN:oppo-bluray:Number3"
+    },
+    {
+      "name": "Number4",
+      "keyCode": "PLUGIN:oppo-bluray:Number4"
+    },
+    {
+      "name": "Number5",
+      "keyCode": "PLUGIN:oppo-bluray:Number5"
+    },
+    {
+      "name": "Number6",
+      "keyCode": "PLUGIN:oppo-bluray:Number6"
+    },
+    {
+      "name": "Number7",
+      "keyCode": "PLUGIN:oppo-bluray:Number7"
+    },
+    {
+      "name": "Number8",
+      "keyCode": "PLUGIN:oppo-bluray:Number8"
+    },
+    {
+      "name": "Number9",
+      "keyCode": "PLUGIN:oppo-bluray:Number9"
+    }
+  ]
+}
