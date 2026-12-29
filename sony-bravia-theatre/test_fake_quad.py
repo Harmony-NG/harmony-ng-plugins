@@ -22,7 +22,7 @@ SETTINGS = {REAR: 0, BASS: 5, VOICE: 'upoff', FIELD: 'off', NIGHT: 'off', CEC: '
 
 
 class FakeQuad:
-    def __init__(self, power='on', inp='hdmi1', volume=28, boot=1.0):
+    def __init__(self, power='on', inp='hdmi1', volume=28, boot=1.0, online=True):
         self.s = dict(SETTINGS, **{P: power, V: volume, I: inp})
         self.fault = {}      # of a setting: {'get' or 'set': 'lost', 'ERR', 'NAK', 'ignored', 'done, ERR', 'done, lost' or a value}
         self.hook = {}       # of a setting: called once instead of the answer to its next read, with (connection, answer)
@@ -60,6 +60,14 @@ class FakeQuad:
         self.on_at = None
         self.accepted = 0
         self.srv = socket.socket()
+        if not online:
+            # Nobody may answer on this port, so it must stay reserved for the whole scenario. The scenarios run at
+            # the same time: a port that is closed is free, the system can give it to the fake Quad of another one,
+            # and the plugin then finds a Quad that works. Bound without listen(), the port refuses each connection
+            # and nobody else can get it. Without SO_REUSEADDR, which would let another socket bind it too.
+            self.srv.bind(('127.0.0.1', 0))
+            self.port = self.srv.getsockname()[1]
+            return
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(('127.0.0.1', 0))
         self.port = self.srv.getsockname()[1]
@@ -335,7 +343,7 @@ class Bench:
     def __init__(self, name, inputs=True, source='plugin', online=True, log_pipe=False, **quad):
         self.name, self.lines, self.bad = name, [], 0
         self.p, self.log, self.ended = None, '', False
-        self.q = FakeQuad(**quad)
+        self.q = FakeQuad(online=online, **quad)
         self.dir = tempfile.mkdtemp(prefix='quad-')  # a socket path has 108 bytes
         self.hub = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.hub.bind(self.dir + '/hub.sock')
@@ -348,8 +356,6 @@ class Bench:
             dev['inputs'] = [{'name': 'TV (eARC)', 'command': 'InputTV'}, {'name': 'Speler "HDMI"', 'command': 'InputHDMI'}]
         self.devices = self.dir + '/devices.json'
         json.dump({'devices': [{'id': 1, 'config': [1, {'a': None}], 'inputs': None, 'x': 'é\\"'}, dev]}, open(self.devices, 'w'))
-        if not online:
-            self.q.close()
         self.pipe, self.piped = None, b''
         if log_pipe:  # the plugin logs to a pipe: while that is full, it waits at its next line
             os.mkfifo(self.dir + '/plugin.log')
