@@ -1,0 +1,94 @@
+{
+  "id": "jmgo-n3-ultimate",
+  "name": "JMGO N3 Ultimate (BLE + LAN)",
+  "version": "0.1.3",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.1.0",
+  "author": "ChronosWing",
+  "description": "Native BLE wake and TCP control for the JMGO N3 Ultimate. For the projector's own Bluetooth adapter MAC, enable ADB on the projector and run: adb shell settings get secure bluetooth_address. Enter the result as displayed (not the Wi-Fi/Ethernet MAC or remote's MAC); the plugin reverses the bytes automatically.",
+  "entrypoint": "bin/jmgo",
+  "files": [
+    "manifest.json",
+    "bin/jmgo",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt"
+  ],
+  "device_definition": {
+    "device_type": "jmgo_n3_ultimate",
+    "display_name": "JMGO N3 Ultimate",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "Projector IPv4 address",
+        "type": "string",
+        "placeholder": "192.0.2.50"
+      },
+      {
+        "key": "mac",
+        "label": "Projector Bluetooth MAC (adb shell settings get secure bluetooth_address)",
+        "type": "string",
+        "placeholder": "AA:BB:CC:DD:EE:FF"
+      },
+      {
+        "key": "port",
+        "label": "TCP port",
+        "type": "number",
+        "default": 9005
+      },
+      {
+        "key": "auto_hdmi1",
+        "label": "PowerOn also selects HDMI 1",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "boot_timeout_ms",
+        "label": "Maximum startup readiness wait (milliseconds)",
+        "type": "number",
+        "default": 60000
+      }
+    ],
+    "default_commands": [
+      {
+        "name": "PowerOn",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:PowerOn"
+      },
+      {
+        "name": "PowerOff",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:PowerOff"
+      },
+      {
+        "name": "Wake",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Wake"
+      },
+      {
+        "name": "InputHdmi1",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:InputHdmi1"
+      },
+      {
+        "name": "PowerMenu",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:PowerMenu"
+      },
+      {
+        "name": "Up",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Up"
+      },
+      {
+        "name": "Down",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Down"
+      },
+      {
+        "name": "Right",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:Right"
+      },
+      {
+        "name": "OK",
+        "keyCode": "PLUGIN:jmgo-n3-ultimate:OK"
+      }
+    ]
+  },
+  "platforms": [
+    "v4-time64"
+  ],
+  "homepage": "https://github.com/ChronosWing/harmony-ng-jmgo-n3-ultimate"
+}

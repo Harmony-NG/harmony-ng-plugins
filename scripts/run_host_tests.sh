@@ -61,6 +61,13 @@ python3 "$ROOT/scripts/check_bd_plugins.py" "$ROOT"
 WORK="${WORK:-$ROOT/build/host_tests}"
 LIB="$WORK/bearssl_host/libbearssl.a"
 mkdir -p "$WORK"
+
+if mine jmgo-n3-ultimate; then
+    echo "[*] jmgo-n3-ultimate virtual-clock simulation"
+    make -C "$ROOT/jmgo-n3-ultimate" test
+    timeout 180 make -C "$ROOT/jmgo-n3-ultimate" test-socket
+fi
+
 if mine openwebif; then
     echo "[*] OpenWebif against a simulated receiver"
     gcc -Wall -Werror -I"$ROOT/common" "$ROOT/openwebif/openwebif.c" -o "$WORK/openwebif"
