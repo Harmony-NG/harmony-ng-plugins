@@ -3,7 +3,7 @@
 closed after each answer) and a fake Hub (its device list on 127.0.0.1:18089 and its report socket).
 The answers have the shape of a DMP-A6 on firmware 1.6.40; the DMP-A10's input list has its tags.
 scripts/run_host_tests.sh has the timing the plugin is built with; every name lookup hangs.
-Usage: test_fake_eversolo.py <bin> <work>"""
+Usage: test_fake_eversolo.py <bin> <work> [keys|song]"""
 import http.server, json, os, socket, sys, threading, time
 from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
@@ -27,11 +27,17 @@ class Eversolo:
         self.state, self.play_status = 0, 0
         self.vol, self.mute, self.lock, self.cur = 100, False, False, 0
         self.title = 'Song'
+        self.song = {}        # more of playingMusic
+        self.pos, self.length = 0, 0  # ms
+        self.since = None     # the position has run on since then
+        self.play_type = 5    # 5: the device's own player, 6: the network
+        self.info = {}        # more of everSoloPlayInfo
         self.subtitle = 'LOCAL'
         self.ignore = {}      # path part -> how many times it is answered 200 without doing it
         self.fail = set()     # path parts answered 200 with status 405 in the JSON
         self.starting = set()  # path parts answered 200 with status 803 in the JSON (the player is not up yet)
         self.silent = set()   # path parts that are read and never answered
+        self.skip = 0         # so many getState are read and not answered
         self.cut = False      # getState answers cut short
         self.no_volume = False
         self.text = False     # commands answer without JSON
@@ -70,6 +76,10 @@ class Eversolo:
                 req += b
             path = req.split(b' ')[1].decode()
             self.calls.append(path)
+            if 'getState' in path and self.skip:
+                self.skip -= 1
+                time.sleep(3)
+                return
             if any(s in path for s in self.silent):
                 time.sleep(3)
                 return
@@ -125,6 +135,13 @@ class Eversolo:
             return json.dumps({'status': 405, 'msg': 'Method Not Allowed: [%s]' % name}, separators=(',', ':'))
         return 'ok' if self.text else '{"status":200}'
 
+    def position(self, at=None):
+        return self.pos + (int(((at or time.time()) - self.since) * 1000) if self.since else 0)
+
+    def track(self, title, length=0, pos=0, **song):
+        self.title, self.song, self.length, self.pos = title, song, length, pos
+        self.since = time.time() if length else None
+
     def get_state(self):
         vol = {'maxVolume': 200, 'currenttVolume': self.vol, 'minVolume': 0, 'isMute': self.mute, 'volumeTag': 'RCA',
                'intputTag': '%s-%s' % (self.inputs[self.cur][1], self.inputs[self.cur][1]), 'display': '0 dB',
@@ -132,10 +149,12 @@ class Eversolo:
         if self.no_volume:
             del vol['currenttVolume']
         return json.dumps({
-            'state': self.state, 'position': 0, 'duration': 0,
-            'playingMusic': {'title': self.title, 'albumArt': 'http://127.0.0.1/' + 'a' * 700} if self.state else {},
-            'playType': 5,
-            'everSoloPlayInfo': {'playStatus': self.play_status, 'playType': 5, 'playTypeSubtitle': self.subtitle},
+            'state': self.state, 'position': self.position(), 'duration': self.length,
+            'playingMusic': dict({'title': self.title, 'albumArt': 'http://127.0.0.1/' + 'a' * 700}, **self.song)
+            if self.title is not None else {},
+            'playType': self.play_type,
+            'everSoloPlayInfo': dict({'playStatus': self.play_status, 'playType': self.play_type,
+                                      'playTypeSubtitle': self.subtitle}, **self.info),
             'volumeData': vol,
             'deviceInfo': {'version': 'v1.6.40', 'deviceName': 'Test ' + self.model, 'model': self.model, 'net_mac': MAC},
         }, separators=(',', ':'), ensure_ascii=False)
@@ -152,11 +171,15 @@ a10 = Eversolo('DMP-A10', A10)
 DEV = {'id': '7', 'name': 'Office', 'plugin': 'eversolo', 'stateSource': 'plugin',
        'config': {'host': '127.0.0.1', 'port': ev.port, 'mac': ''}}
 EXTRA = []
+MEDIA = [True]  # the Hub has the capability device_state_media
 
 
 class HubApi(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps({'devices': [{'id': '1', 'name': 'TV', 'commands': [{'name': 'x'}]}, DEV] + EXTRA}).encode()
+        if self.path == '/api/status':
+            body = json.dumps({'ok': True, 'capabilities': ['device_state'] + ['device_state_media'] * MEDIA[0]}).encode()
+        else:
+            body = json.dumps({'devices': [{'id': '1', 'name': 'TV', 'commands': [{'name': 'x'}]}, DEV] + EXTRA}).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Connection', 'close')
@@ -248,6 +271,129 @@ def pair(**kw):
     p.clear_status()
     p.send('pair', 'start_pair', **kw)
     return p.status() or {'ok': None, 'message': ''}
+
+
+SONG = ('title', 'artist', 'album', 'elapsed', 'duration')
+
+
+def song(dev='7'):
+    return tuple(last(dev).get(k, '-') for k in SONG)
+
+
+def is_song(*want, timeout=6):
+    return wait_for(lambda: song() == want, timeout)
+
+
+def next_report():
+    k = len(reports)
+    wait_for(lambda: len(reports) > k, 6)
+
+
+def old_read_report():
+    """A heartbeat right after a read that got no answer: its position was read 1.5 s before"""
+    time.sleep(max(0, reports[-1]['at'] + 3.3 - time.time()))
+    ev.skip = 1
+    next_report()
+    return song()
+
+
+def done():
+    print('%d failure(s)' % len(failures))
+    sys.exit(1 if failures else 0)
+
+
+PART = sys.argv[3] if len(sys.argv) > 3 else os.environ.get('PART', '')  # keys or song; both without it
+if PART in ('', 'song'):
+    print('[*] song')
+    check('the Hub has the fields for it: logged', wait_for(lambda: p.logged('the Hub takes title, artist, album and time'), 4))
+    ev.state = 0
+    is_state(playing='idle')
+    check('a stopped device has no song, though it still names the last one', song() == (None,) * 5)
+    ev.track('Abacab', 421000, 60000, artist='Genesis', album='Abacab (1981)')
+    ev.state = 3
+    k = len(reports)
+    check('title, artist, album', wait_for(lambda: song()[:3] == ('Abacab', 'Genesis', 'Abacab (1981)'), 6))
+    check('the length in seconds', song()[4] == 421)
+    next_report()
+    old_read_report()
+    mine = [(r['at'], s) for r in reports[k:] for s in r['states'] if s['device'] == '7' and s.get('elapsed') is not None]
+    lag = [ev.position(at) / 1000 - s['elapsed'] for at, s in mine]
+    check('the position is the one at the time of the report, also when the last read is older (%s)' % ' '.join('%.2f' % x for x in lag),
+          len(lag) >= 3 and all(-0.1 < x < 1.3 for x in lag))
+    check('a position that only runs on waits for the heartbeat', mine[-1][0] - mine[-2][0] > 3.5)
+    ev.pos += 200000
+    t = time.time()
+    check('a jump is reported soon', wait_for(lambda: (song()[3] or 0) >= 200, 6) and time.time() - t < 3.3)
+    ev.pos, ev.since, ev.state = 300000, None, 4
+    check('a paused track keeps its song and its position', is_song('Abacab', 'Genesis', 'Abacab (1981)', 300, 421) and last()['playing'] == 'paused')
+    check('... when the last read is older too', old_read_report()[3] == 300)
+    ev.track('Abacab', 421000, 418500, artist='Genesis', album='Abacab (1981)')
+    ev.state = 3
+    wait_for(lambda: (song()[3] or 0) >= 418, 6)
+    time.sleep(1.5)
+    k = len(reports)
+    ev.state = 0
+    time.sleep(1)
+    ev.track('Man On The Corner', 0, 0, artist='Genesis')
+    ev.state = 3
+    check('a new track without its length yet: no position, no length, no old album', is_song('Man On The Corner', 'Genesis', None, None, None))
+    ev.track('Man On The Corner', 267000, 700, artist='Genesis')
+    check('... then with them', wait_for(lambda: song()[4] == 267 and song()[3] <= 6, 6))
+    between = [s for r in reports[k:] for s in r['states'] if s['device'] == '7']
+    check('the short idle between two tracks does not take the song away', all(s['title'] for s in between))
+    ev.pos += 300000
+    check('no position past the end', wait_for(lambda: song()[3] == 267, 6))
+    ev.title = 'Dodo / Lurker'
+    t = time.time()
+    check('a new song of the same length is reported soon', wait_for(lambda: song()[0] == 'Dodo / Lurker', 6) and time.time() - t < 3.3)
+    ev.track('SomaFM Groove Salad')
+    ev.pos = 597
+    check('radio: a title, no position', is_song('SomaFM Groove Salad', None, None, None, None))
+    k = len(reports)
+    ev.track('SomaFM Drone Zone', 59904, 294, stationId='000f6a5e')
+    check('... also when the device gives a station the length of what it has buffered', is_state(title='SomaFM Drone Zone') and
+          song() == ('SomaFM Drone Zone', None, None, None, None) and all(s['duration'] is None for r in reports[k:] for s in r['states']))
+    ev.track('Abacab', 0, 53000, artist='Genesis', album='Abacab (1981)')
+    ev.play_type, ev.subtitle = 6, 'NetworkAudioAdapter'
+    ev.info = {'everSoloPlayAudioInfo': {'songName': 'Roon', 'artistName': '', 'albumName': ''}}
+    check('Roon over the network: playing, and not the old song of the internal player',
+          is_state(playing='playing', app='NetworkAudioAdapter') and is_song(*(None,) * 5))
+    ev.play_type, ev.subtitle, ev.info = 5, 'LOCAL', {}
+    check('the internal player again: its song', is_song('Abacab', 'Genesis', 'Abacab (1981)', None, None))
+    ev.cur = 3
+    check('an external input has no song', is_state(app='Optical In') and is_song(*(None,) * 5))
+    ev.cur = 0
+    is_state(app='Local', playing='playing')
+    ev.track('a } ","artist":"no" ] {', 0)
+    ev.info = {'artist': 'elsewhere'}
+    check('only the fields of the song itself count', is_song('a } ","artist":"no" ] {', None, None, None, None))
+    ev.info = {}
+    ev.title = None
+    check('a player without a song', is_song(*(None,) * 5) and last()['playing'] == 'playing')
+    ev.track('ä' * 90, 0)
+    check('a long title is cut at 127 bytes, before a whole character', is_song('ä' * 63, None, None, None, None) and not garbled)
+    ev.track('Song')
+    ev.state = 0
+    check('the song goes when the idle lasts', is_state(playing='idle') and song() == (None,) * 5)
+    check('SIGTERM ends it cleanly', p.stop() == 0)
+
+    print('[*] a Hub without the fields for a song')
+    MEDIA[0] = False
+    ev.track('Abacab', 421000, 0, artist='Genesis')
+    ev.state = 3
+    reports.clear()
+    p = Plugin(BIN, os.path.join(WORK, 'older'), 'eversolo', {'HARMONY_HUB_SOCKET': hub_sock_path})
+    check('logged', wait_for(lambda: p.logged('the Hub has no media fields'), 4))
+    s = wait_for(lambda: next((s for r in reports for s in r['states'] if s['device'] == '7' and s['playing']), None), 6)
+    check('the state as before, without them', s and s['playing'] == 'playing' and s['volume'] is not None and not set(SONG) & set(s))
+    check('SIGTERM ends it cleanly', p.stop() == 0)
+    if PART:
+        done()
+    MEDIA[0] = True
+    ev.track('Song')
+    ev.state = 0
+    reports.clear()
+    p = Plugin(BIN, WORK, 'eversolo', {'HARMONY_HUB_SOCKET': hub_sock_path})
 
 
 print('[*] check')
@@ -581,5 +727,4 @@ DEV['stateSource'] = 'assumed'
 check('a device that no longer reports is left out', wait_for(lambda: '7' not in {s['device'] for s in reports[-1]['states']}, 8))
 check('SIGTERM ends it cleanly', p.stop() == 0)
 
-print('%d failure(s)' % len(failures))
-sys.exit(1 if failures else 0)
+done()
