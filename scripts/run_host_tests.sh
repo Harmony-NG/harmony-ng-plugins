@@ -5,8 +5,8 @@
 #  - android-tv key names, app links and generated client certificate (test_android_tv.c)
 #  - android-tv against a fake TV over TLS (test_fake_tv.py: holds, releases owed to the TV,
 #    stale repeats, errors, a TV that does not ping, lost sessions, the device state reports)
-# Needs gcc, python3, openssl, and BearSSL sources in BEARSSL_DIR. Host BearSSL is built once
-# into $WORK/bearssl_host.
+# Needs gcc, python3, openssl, and for plugins with TLS the BearSSL sources in BEARSSL_DIR. Host BearSSL
+# is built once into $WORK/bearssl_host. ./build_and_test.sh <plugin> fetches what is missing.
 #
 # Without settings every test runs, one after the other. CI runs them on several machines at the
 # same time: HOST_GROUP=<1..HOST_GROUPS> HOST_GROUPS=<n> runs one group (scripts/host_groups.sh deals
@@ -57,18 +57,21 @@ bash "$ROOT/scripts/test_publish_index.sh"
 python3 "$ROOT/scripts/test_publish_releases.py"
 echo "[*] BD Remote plugins (ps3-bd-remote input, ps3 output): one code space"
 python3 "$ROOT/scripts/check_bd_plugins.py" "$ROOT"
-: "${BEARSSL_DIR:?set BEARSSL_DIR to the BearSSL source tree}"
 WORK="${WORK:-$ROOT/build/host_tests}"
-LIB="$WORK/bearssl_host/libbearssl.a"
 mkdir -p "$WORK"
+# For the plugins with TLS. harmony-matter does not use it.
+LIB=""
+if [ "$HOST_GROUP" != rust ] && sh "$ROOT/scripts/needs_bearssl.sh" $PLUGINS; then
+    : "${BEARSSL_DIR:?set BEARSSL_DIR to the BearSSL source tree}"
+    LIB="$WORK/bearssl_host/libbearssl.a"
+fi
 if mine openwebif; then
     echo "[*] OpenWebif against a simulated receiver"
     gcc -Wall -Werror -I"$ROOT/common" "$ROOT/openwebif/openwebif.c" -o "$WORK/openwebif"
     timeout 30 python3 "$ROOT/openwebif/test.py" "$WORK/openwebif"
 fi
 
-# harmony-matter does not use it
-if [ "$HOST_GROUP" != rust ] && [ -n "$PLUGINS" ] && [ ! -f "$LIB" ]; then
+if [ -n "$LIB" ] && [ ! "$LIB" -nt "$BEARSSL_DIR/src" ]; then
     echo "[*] Building BearSSL for the host..."
     mkdir -p "$WORK/bearssl_host/o"
     (cd "$BEARSSL_DIR" && find src -name '*.c' -print0 | OUT="$WORK/bearssl_host/o" xargs -0 -n 1 -P "$(nproc)" \
@@ -173,7 +176,7 @@ build_tv() {
     shift 3
     mine "$d/$t${PART:+:$PART}" || return 0
     echo "[*] $d against a fake device"
-    gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "$@" "$ROOT/$d/$src" "$LIB" -o "$WORK/$d"
+    gcc -Wall -Werror -I"$ROOT/common" ${LIB:+-I"$BEARSSL_DIR/inc"} "$@" "$ROOT/$d/$src" ${LIB:+"$LIB"} -o "$WORK/$d"
     rm -rf "$WORK/${d}_e2e"
     timeout 180 python3 "$ROOT/$d/$t" "$WORK/$d" "$WORK/${d}_e2e" || {
         echo "--- plugin log ---"; cat "$WORK/${d}_e2e/plugin.log"; exit 1; }

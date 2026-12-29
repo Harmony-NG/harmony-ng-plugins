@@ -22,7 +22,7 @@ wants() {
 }
 IS_LINUX=0
 case "$PLATFORM" in
-    v4-time64) TC_DIRS="mips32--uclibc--stable-2026.08-1*" ;;
+    v4-time64) TC_DIRS=$(sh "$SCRIPT_DIR/scripts/pin.sh" v4-time64); TC_DIRS="${TC_DIRS% *}*" ;;
     linux-arm64|linux-armhf|linux-x86_64) TC_DIRS=""; IS_LINUX=1 ;;
     *) echo "[!] Unknown PLATFORM $PLATFORM (v4-time64, linux-arm64, linux-armhf or linux-x86_64)" >&2; exit 1 ;;
 esac
@@ -122,7 +122,9 @@ else
     OUT="$PLUGINS_ROOT"
 fi
 BEARSSL_DIR="${BEARSSL_DIR:-$REPO_ROOT/build/tmp/bearssl}"
-if [ ! -d "$BEARSSL_DIR/src" ]; then
+NEEDS_BEARSSL=1
+sh "$SCRIPT_DIR/scripts/needs_bearssl.sh" $PLUGINS || NEEDS_BEARSSL=0
+if [ "$NEEDS_BEARSSL" = 1 ] && [ ! -d "$BEARSSL_DIR/src" ]; then
     echo "[!] BearSSL sources not found in $BEARSSL_DIR (set BEARSSL_DIR)" >&2
     exit 1
 fi
@@ -131,10 +133,14 @@ echo "=== Building Harmony-NG Plugins for $PLATFORM ==="
 echo "Toolchain: $(command -v $CC)"
 echo "Plugins directory: $PLUGINS_ROOT"
 
-# 1. BearSSL static library, one per platform (rebuilt when the stamp of its build flags differs)
+# 1. BearSSL static library, one per platform (rebuilt when the stamp of its build flags differs, or
+# when the sources were fetched after it). Left out when no plugin uses it.
 BEARSSL_FLAGS="-Os -fPIC -ffunction-sections -fdata-sections"
 BEARSSL_LIB_DIR="$PLUGINS_ROOT/build/$PLATFORM/bearssl"
-if [ ! -f "$BEARSSL_LIB_DIR/libbearssl.a" ] || [ "$(cat "$BEARSSL_LIB_DIR/libbearssl.flags" 2>/dev/null)" != "$BEARSSL_FLAGS" ]; then
+mkdir -p "$PLUGINS_ROOT/build/$PLATFORM"
+if [ "$NEEDS_BEARSSL" = 0 ]; then
+    echo "[-] BearSSL left out: no manifest of these plugins has it in requires_libs"
+elif [ ! "$BEARSSL_LIB_DIR/libbearssl.a" -nt "$BEARSSL_DIR/src" ] || [ "$(cat "$BEARSSL_LIB_DIR/libbearssl.flags" 2>/dev/null)" != "$BEARSSL_FLAGS" ]; then
     echo "[*] Compiling BearSSL library for $PLATFORM..."
     mkdir -p "$BEARSSL_LIB_DIR"
     (
@@ -149,7 +155,9 @@ if [ ! -f "$BEARSSL_LIB_DIR/libbearssl.a" ] || [ "$(cat "$BEARSSL_LIB_DIR/libbea
     )
 fi
 
-if [ "$IS_LINUX" = 1 ]; then
+if [ "$NEEDS_BEARSSL" = 0 ]; then
+    BEARSSL_LINK=""
+elif [ "$IS_LINUX" = 1 ]; then
     # Generic Linux devices have plenty of storage: link BearSSL statically so plugins
     # do not depend on a matching libbearssl.so.0 on the host.
     BEARSSL_LINK="-I$BEARSSL_DIR/inc $BEARSSL_LIB_DIR/libbearssl.a"
