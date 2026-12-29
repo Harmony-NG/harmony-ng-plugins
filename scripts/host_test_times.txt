@@ -37,7 +37,8 @@ xbox 23
 samsung-tv/test_fake_samsung.py:keys 22
 samsung-soundbar/test_ip_control.py:events 20
 android-adb/test_fake_adb.py 20
-template/test_my_plugin.py 18
+template/test_my_plugin.py 30
+template:fake-hub 25
 samsung-tv/test_apps.py 16
 apple-tv/test_fake_apple_tv.py 12
 mantelmount-udp 11

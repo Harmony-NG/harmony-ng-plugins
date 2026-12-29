@@ -113,6 +113,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 │   ├── check_bd_plugins.py      # the BD Remote input and PS3 output plugins share one code space
 │   ├── bearssl_exports.txt      # Names the Hub's libbearssl.so.0 exports (copy of the firmware's)
 │   ├── fake_ws.py               # Fake WebSocket/TLS device and plugin helpers for the tests
+│   ├── fake_hub.py              # Plays the Hub for a plugin's test, and checks the rules every plugin keeps
 │   ├── publish_releases.py      # Releases new plugin versions (release.yml)
 │   ├── publish_index.sh         # Pushes the new repository.json to main (release.yml)
 │   ├── changed_plugins.py       # Which plugins a change needs built and tested (ci.yml)

@@ -280,6 +280,10 @@ if mine ps5-ava; then
     timeout 60 python3 "$ROOT/ps5-ava/test_fake_ps5_ava.py" "$E2E_PS5_AVA/ps5_ava" "$E2E_PS5_AVA" || {
         echo "--- plugin log ---"; cat "$E2E_PS5_AVA/plugin.log"; exit 1; }
 fi
+if mine template:fake-hub; then
+    echo "[*] the fake Hub finds the rules that a plugin breaks"
+    timeout 60 python3 "$ROOT/scripts/test_fake_hub.py"
+fi
 build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000
 build_tv onkyo-eiscp onkyo_eiscp.c test_fake_onkyo.py
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \

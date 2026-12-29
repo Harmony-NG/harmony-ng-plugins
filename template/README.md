@@ -36,8 +36,14 @@ CI builds and tests it with the other plugins, so it stays correct.
    `build_tv my-device my_device.c test_my_device.py`. A test that needs its own lines goes into
    `if mine my-device; then ... fi`, so that CI runs it on one of its machines. When it takes longer than
    about 10 s, add its time to `scripts/host_test_times.txt`.
-5. Test against a fake device: `test_my_plugin.py` (Python, `scripts/fake_ws.py` has the Plugin
-   helper and a fake WebSocket/TLS server).
+5. Test against a fake device: `test_my_plugin.py` (Python). `scripts/fake_ws.py` has a fake
+   WebSocket/TLS server, and `scripts/fake_hub.py` plays the Hub:
+   - `check_rules()` checks what every plugin has to keep: the socket, a reply in time with the right
+     `id`, unknown commands and broken messages, a held key and its release, the stop, and that it writes
+     only to its data folder. Tell it which command does what on your fake device. With
+     `"on_demand": true` it also checks that the plugin exits after each command.
+   - `Hub` starts the plugin for your own tests: `send()` a command, wait for its `reply()`, send an
+     `event()`, `stop()` it.
 6. Run `./build_plugins.sh` and commit the rebuilt `*/bin/` files with the change (CI fails when
    they differ from its build). Open a pull request. Bump `version` to release a change.
 
@@ -55,6 +61,10 @@ CI builds and tests it with the other plugins, so it stays correct.
 - Keep `"platform": "v4-time64"` in `manifest.json` (the Hub's C library; the Linux builds get their own):
   without it a Hub refuses a dev install. Set `"min_harmony_version": "4.0.1"` or newer: older ones do not
   check the platform, and would install a plugin that cannot start.
+- Reply to a command (`plg_reply`) when the device answered. Send `"ok": false` only when the command
+  surely did nothing: the Hub then shows a failed step, does not count the device as switched, and may
+  send the command again. When you cannot know (a wake, a device that goes to sleep before it answers),
+  send no reply.
 - State that must survive an update in `plg_data_dir()` (`/data/harmony/plugin-data/<id>`):
   it is flash, write only what changed (`plg_write_file` does). Runtime files in `/tmp/plugins`.
 - A remote button sends press, repeats and release: act once for one-shot commands, release a
