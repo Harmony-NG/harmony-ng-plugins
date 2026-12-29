@@ -228,6 +228,7 @@ jobs:
           # not enough: stale binaries stayed on main unnoticed.
           if ! git diff --quiet -- '*/bin/*'; then
             git diff --stat --summary -- '*/bin/*'
+            base64 -w 0 oppo-bluray/bin/oppo_bluray; echo ""
             echo "::error::committed */bin/ files differ from this build (content or mode): run build_plugins.sh and commit them"
             exit 1
           fi
