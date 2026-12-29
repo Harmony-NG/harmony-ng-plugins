@@ -783,11 +783,12 @@ static int input_command(const char *cmd) {
     return plg_prefix(cmd, "HDMI") || plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:") || plg_prefix(cmd, "ssap:");
 }
 
-/* What the TV shows as an input of the device: the name in its list, else NULL; without a list the Hub takes any */
+/* What the TV shows as an input of the device: the name in its list, else NULL. Without a list the Hub takes any
+ * name, but an app is no input then: only HDMI and the tuner are */
 static const char *input_of(const hdev_t *d) {
     const char *std = std_input(s_live.app), *title = std ? NULL : title_of(s_live.app);
     if (!s_live.app[0]) return NULL;
-    if (!d->n_in) return std ? std : title;
+    if (!d->n_in) return std;
     char port[32] = "";
     if (port_of(s_live.app)) snprintf(port, sizeof(port), "com.webos.app.hdmi%d", port_of(s_live.app));
     for (int i = 0; i < d->n_in; i++) {

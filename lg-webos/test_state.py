@@ -780,7 +780,7 @@ def test_input():
         # ---- apps, as the G4 went on
         t = pause()
         tv.show(APPS)
-        check('G4 Apps: app only', shows(None, 'Apps') and shows('Apps', 'Apps', dev='2'))
+        check('G4 Apps: app only', shows(None, 'Apps') and shows(None, 'Apps', dev='2'))
         check('never without its name', set(seen(t)) == {(None, 'Apps')})
         t = pause()
         tv.show('')
@@ -798,7 +798,7 @@ def test_input():
             check(name + ' again', wait_for(lambda: seen()[-1][1] == name, 3))
         check('names are asked once (%d)' % n, len(tv.asked) == n == 3)
         tv.show(YOUTUBE)
-        check('YouTube, not in the list: app', shows(None, 'YouTube') and shows('YouTube', 'YouTube', dev='2'))
+        check('YouTube, not in the list: app', shows(None, 'YouTube') and shows(None, 'YouTube', dev='2'))
         tv.show('')
         t = time.monotonic()
         check('no app any more: known for 3 s, then not', shows(None, None, 5) and 2.8 < time.monotonic() - t < 4.3 and shows(None, None, dev='2'))
@@ -887,6 +887,27 @@ def test_input():
                         (YOUTUBE, ('youtube', 'YouTube')), (HOME, (None, 'Home')), ('netflix', ('Home', 'Netflix'))):
             tv.show(i)
             check('%s: %s, the command counts before the name' % (i, want), shows(*want))
+
+        # ---- inputs and apps, for a device with a list, without one, and with an empty one. An app is an input only when
+        # ---- the list says so, and then it is told as both. What each should tell, in every step:
+        lists(device('1', inputs=[('Apple TV', 'HDMI 1'), ('Soundbar', 'HDMI 2'), ('Shield', 'HDMI 3'), ('Media', 'HDMI 4'), ('Tuner', 'app:livetv'),
+                                  ('Films', 'app:netflix')]), device('2'), device('3', inputs=[]))
+        tv.names['disney'], tv.names['com.example.newapp'], tv.names['no.name'] = 'Disney+', 'New App', ''
+        for i, listed, bare in ((HDMI[1], ('Apple TV', None), ('HDMI 1', None)), (HDMI[2], ('Soundbar', None), ('HDMI 2', None)),
+                                (HDMI[3], ('Shield', None), ('HDMI 3', None)), (HDMI[4], ('Media', None), ('HDMI 4', None)),
+                                (LIVE, ('Tuner', None), ('Live TV', None)), ('netflix', ('Films', 'Netflix'), (None, 'Netflix')),
+                                (YOUTUBE, (None, 'YouTube'), (None, 'YouTube')), ('disney', (None, 'Disney+'), (None, 'Disney+')),
+                                (HDMI[1], ('Apple TV', None), ('HDMI 1', None)), ('com.example.newapp', (None, 'New App'), (None, 'New App')),
+                                (LIVE, ('Tuner', None), ('Live TV', None)), ('no.name', (None, None), (None, None)),
+                                ('netflix', ('Films', 'Netflix'), (None, 'Netflix')), (HDMI[4], ('Media', None), ('HDMI 4', None)),
+                                ('no.such.app', (None, None), (None, None)), (LIVE, ('Tuner', None), ('Live TV', None))):
+            before, t = {d: seen(0, d)[-1] for d in '123'}, time.monotonic()
+            tv.show(i)
+            for d, what, want in (('1', 'a list', listed), ('2', 'no list', bare), ('3', 'an empty list', bare)):
+                ok = shows(*want, dev=d)
+                check('%s, %s: %s' % (i, what, want if ok else 'not %s but %s' % (want, seen(0, d)[-1])),
+                      ok and set(seen(t, d)) <= {before[d], want} and set(powers(t, d)) == {'on'})
+        check('the volume is as it was', vol_now(0.14, 1))
         lists(device('1', inputs=mine), device('2'))
 
         # ---- a command for an input
@@ -959,8 +980,9 @@ def test_input():
         # ---- all reports together
         gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
         check('never two reports within a second (%.2f s)' % min(gaps), min(gaps) >= 1.0)
-        allowed = {n for n, _ in mine} | {'hdmi 2', 'HDMI 1', 'HDMI 4', 'TV', 'youtube', 'Home', None}
+        allowed = {n for n, _ in mine} | {'hdmi 2', 'HDMI 1', 'HDMI 4', 'TV', 'youtube', 'Home', 'Shield', None}
         check('a device with a list: never an input that is not in it', {i for i, _ in seen()} <= allowed and 'Apps' not in {i for i, _ in seen()})
+        check('without a list: HDMI and Live TV only', {i for i, _ in seen(0, '2')} <= {'HDMI 1', 'HDMI 2', 'HDMI 3', 'HDMI 4', 'Live TV', None})
         check('an app is never the reason for an input', all(i in (None, 'Films', 'youtube', 'Home') for i, a in seen() if a))
     finally:
         rc = p.stop()

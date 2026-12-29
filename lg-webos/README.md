@@ -54,9 +54,10 @@ remote.
 - **Input**: HDMI 1-4 and Live TV, by the name in the device's own **Inputs** list, found by the command behind
   it (`HDMI 2`, `app:livetv`), or by the names `HDMI 1`-`HDMI 4`, `TV`, `Live TV` for an entry without one. An
   app that is in the list (`app:netflix`) counts as an input too. What is not in the list is not reported as an
-  input: the Hub does not take it. Without a list it is `HDMI 1`-`HDMI 4`, `Live TV` or the app.
-- **App**: every other app, with the name that the TV gives it (`Netflix`, `Home`, at most 32 bytes). It is only
-  shown and has no effect on activities. An app without a name is not reported.
+  input: the Hub does not take it. Without a list it is `HDMI 1`-`HDMI 4` or `Live TV`, never an app.
+- **App**: the app in front, also one that is in the list, with the name that the TV gives it (`Netflix`,
+  `Home`, at most 32 bytes). It is only shown and has no effect on activities. An app without a name is not
+  reported.
 - While the TV changes from one app to another it can name none for a moment: the last one stays for 3 s.
 - After `Disconnect` the plugin connects again.
 - One TV: with several LG TVs, the first one in the device list. A command for another TV takes the
