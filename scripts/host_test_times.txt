@@ -4,7 +4,7 @@
 # seconds need none.
 android-tv:state 140
 eversolo/test_fake_eversolo.py:keys 135
-eversolo/test_fake_eversolo.py:song 55
+eversolo/test_fake_eversolo.py:song 110
 samsung-tv/test_fake_samsung.py:state 130
 wiim/test_fake_wiim.py 113
 samsung-soundbar/test_ip_control.py 99

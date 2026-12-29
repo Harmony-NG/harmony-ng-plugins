@@ -287,7 +287,7 @@ build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
 EVERSOLO=(-DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700
     -DINPUT_POLL_MS=5000 -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=1000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DIDLE_MS=1500
-    -DWAKE_MS=6000 -DFAIL_FAST_MS=1000 -DANSWER_MS=800 -DEV_WOL_PORT=19009 '-DEV_BCAST="127.0.0.2"'
+    -DWAKE_MS=6000 -DFAIL_FAST_MS=1000 -DANSWER_MS=800 -DSEEK_MS=500 -DEV_WOL_PORT=19009 '-DEV_BCAST="127.0.0.2"'
     -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
 PART=keys build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 PART=song build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"

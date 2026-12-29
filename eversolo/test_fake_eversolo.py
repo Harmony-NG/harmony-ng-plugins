@@ -37,6 +37,7 @@ class Eversolo:
         self.fail = set()     # path parts answered 200 with status 405 in the JSON
         self.starting = set()  # path parts answered 200 with status 803 in the JSON (the player is not up yet)
         self.silent = set()   # path parts that are read and never answered
+        self.slow = 0         # so many seconds the list of the inputs takes
         self.skip = 0         # so many getState are read and not answered
         self.cut = False      # getState answers cut short
         self.no_volume = False
@@ -102,6 +103,7 @@ class Eversolo:
         if name == 'getState':
             return self.get_state()
         if name == 'getInputAndOutputList':
+            time.sleep(self.slow)
             icon = '/SystemSettings/getItemSettingIcon?iconName=%s.png'
             return json.dumps({
                 'status': 200, 'isSupportHideInput': True, 'hideInputTag': '',
@@ -172,10 +174,15 @@ DEV = {'id': '7', 'name': 'Office', 'plugin': 'eversolo', 'stateSource': 'plugin
        'config': {'host': '127.0.0.1', 'port': ev.port, 'mac': ''}}
 EXTRA = []
 MEDIA = [True]  # the Hub has the capability device_state_media
+STARTING = [0]  # so many times the Hub answers the question for it with an error
 
 
 class HubApi(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == '/api/status' and STARTING[0]:
+            STARTING[0] -= 1
+            self.send_error(503)
+            return
         if self.path == '/api/status':
             body = json.dumps({'ok': True, 'capabilities': ['device_state'] + ['device_state_media'] * MEDIA[0]}).encode()
         else:
@@ -289,6 +296,24 @@ def next_report():
     wait_for(lambda: len(reports) > k, 6)
 
 
+def soon(change, ok):
+    """Whether a change is reported before a heartbeat could bring it: it is made right after a report"""
+    if time.time() - reports[-1]['at'] > 0.5:
+        next_report()
+    change()
+    return wait_for(ok, 3.2)
+
+
+def only_heartbeats(n=2):
+    """Whether the next reports are a heartbeat apart: nothing in between was worth one"""
+    next_report()
+    k = len(reports) - 1
+    for _ in range(n):
+        next_report()
+    at = [r['at'] for r in reports[k:]]
+    return len(at) == n + 1 and all(b - a > 3.5 for a, b in zip(at, at[1:]))
+
+
 def old_read_report():
     """A heartbeat right after a read that got no answer: its position was read 1.5 s before"""
     time.sleep(max(0, reports[-1]['at'] + 3.3 - time.time()))
@@ -321,18 +346,20 @@ if PART in ('', 'song'):
     check('the position is the one at the time of the report, also when the last read is older (%s)' % ' '.join('%.2f' % x for x in lag),
           len(lag) >= 3 and all(-0.1 < x < 1.3 for x in lag))
     check('a position that only runs on waits for the heartbeat', mine[-1][0] - mine[-2][0] > 3.5)
-    ev.pos += 200000
-    t = time.time()
-    check('a jump is reported soon', wait_for(lambda: (song()[3] or 0) >= 200, 6) and time.time() - t < 3.3)
+    ev.slow = 0.65
+    check('... also when the list of the inputs is slow', only_heartbeats(3))
+    ev.slow = 0
+    check('a jump is reported soon', soon(lambda: setattr(ev, 'pos', ev.pos + 200000), lambda: (song()[3] or 0) >= 200))
     ev.pos, ev.since, ev.state = 300000, None, 4
     check('a paused track keeps its song and its position', is_song('Abacab', 'Genesis', 'Abacab (1981)', 300, 421) and last()['playing'] == 'paused')
     check('... when the last read is older too', old_read_report()[3] == 300)
+    check('... and its position stands still', only_heartbeats())
     ev.track('Abacab', 421000, 418500, artist='Genesis', album='Abacab (1981)')
     ev.state = 3
     wait_for(lambda: (song()[3] or 0) >= 418, 6)
     time.sleep(1.5)
     k = len(reports)
-    ev.state = 0
+    ev.state, ev.title = 0, None
     time.sleep(1)
     ev.track('Man On The Corner', 0, 0, artist='Genesis')
     ev.state = 3
@@ -343,9 +370,15 @@ if PART in ('', 'song'):
     check('the short idle between two tracks does not take the song away', all(s['title'] for s in between))
     ev.pos += 300000
     check('no position past the end', wait_for(lambda: song()[3] == 267, 6))
-    ev.title = 'Dodo / Lurker'
-    t = time.time()
-    check('a new song of the same length is reported soon', wait_for(lambda: song()[0] == 'Dodo / Lurker', 6) and time.time() - t < 3.3)
+    check('a new song of the same length is reported soon',
+          soon(lambda: setattr(ev, 'title', 'Dodo / Lurker'), lambda: song()[0] == 'Dodo / Lurker'))
+    check('... a new artist alone too', soon(lambda: ev.song.update(artist='Phil Collins'), lambda: song()[1] == 'Phil Collins'))
+    check('... a new album alone', soon(lambda: ev.song.update(album='Abacab'), lambda: song()[2] == 'Abacab'))
+    check('... and a new length alone', soon(lambda: setattr(ev, 'length', 268000), lambda: song()[4] == 268))
+    ev.track('Dodo / Lurker', 267000, 1000, artist=None, album='Abacab', stationId=None)
+    check('a null is no text and no station', wait_for(lambda: song()[1:3] == (None, 'Abacab') and song()[4] == 267, 6))
+    ev.track('Dodo / Lurker', 266000, 1000, stationId=0)
+    check('... and a stationId of 0 is none', wait_for(lambda: song()[4] == 266, 6))
     ev.track('SomaFM Groove Salad')
     ev.pos = 597
     check('radio: a title, no position', is_song('SomaFM Groove Salad', None, None, None, None))
@@ -386,6 +419,20 @@ if PART in ('', 'song'):
     check('logged', wait_for(lambda: p.logged('the Hub has no media fields'), 4))
     s = wait_for(lambda: next((s for r in reports for s in r['states'] if s['device'] == '7' and s['playing']), None), 6)
     check('the state as before, without them', s and s['playing'] == 'playing' and s['volume'] is not None and not set(SONG) & set(s))
+    next_report()
+    k = len(reports)
+    ev.title = 'Dodo / Lurker'
+    time.sleep(3)
+    check('a new song gives it no extra report', len(reports) == k)
+    check('SIGTERM ends it cleanly', p.stop() == 0)
+
+    print('[*] a Hub that is still starting')
+    MEDIA[0], STARTING[0] = True, 1
+    reports.clear()
+    p = Plugin(BIN, os.path.join(WORK, 'starting'), 'eversolo', {'HARMONY_HUB_SOCKET': hub_sock_path})
+    check('the state goes out without a song', is_state(playing='playing') and not set(SONG) & set(last()))
+    check('it is asked again', wait_for(lambda: p.logged('the Hub takes title, artist, album and time'), 14))
+    check('... and then hears of the song at once', wait_for(lambda: song()[0] == 'Dodo / Lurker', 1.5))
     check('SIGTERM ends it cleanly', p.stop() == 0)
     if PART:
         done()
