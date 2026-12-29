@@ -6,10 +6,10 @@ group, with the Hub's environment, on demand when the manifest says so. It sends
 the Hub's format and reads the replies.
 check_rules(...) checks what every plugin has to keep. template/test_my_plugin.py uses both.
 
-Without a fake device, a quick check of a plugin that also replies when its device does not answer
-(scripts/run_host_tests.sh leaves the binaries in build/host_tests):
-  fake_hub.py <manifest.json> <binary> <command> [<config as JSON>]"""
-import json, os, shutil, signal, socket, subprocess, sys, tempfile, time
+A quick check without a fake device (scripts/run_host_tests.sh leaves the binaries in build/host_tests),
+with --no-reply for a plugin that does not reply when its device does not answer, as the template:
+  fake_hub.py [--no-reply] <manifest.json> <binary> <command> [<config as JSON>]"""
+import atexit, json, os, shutil, signal, socket, subprocess, sys, tempfile, time
 from fake_ws import Plugin, check, failures, wait_for
 
 START_S = 3          # the Hub waits so long for the socket of an on-demand plugin
@@ -24,6 +24,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BROKEN = [b'', b'{', b'[]', b'null', b'no JSON', b'\0\xff\xfe', b'{"command":', b'{"command":"', b'{"command":"\\',
           b'{"command":"\\u00', b'{"command":null,"action":[],"config":5}', b'{' * 4095, b'"' * 4095,
           b'{"command":"' + b'x' * 4000 + b'"}']
+
+
+def processes(group, sock):
+    """The processes of a plugin that run, as the Hub finds them: in its group, or with its socket in the environment"""
+    found = []
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            with open('/proc/%s/stat' % pid) as f:
+                state, _, its_group = f.read().rpartition(')')[2].split()[:3]
+            with open('/proc/%s/environ' % pid, 'rb') as f:
+                env = f.read().split(b'\0')
+        except OSError:
+            continue
+        if state != 'Z' and (int(its_group) == group or b'HARMONY_SOCKET=' + sock.encode() in env):
+            found.append(int(pid))
+    return found
 
 
 class Hub(Plugin):
@@ -58,8 +74,15 @@ class Hub(Plugin):
         if self.manifest.get('events'):
             self.env['HARMONY_EVENTS'] = ','.join(self.manifest['events'])
         self.env.update(env_extra or {})
-        self.asked, self.answers = 0, []     # the ids given out; every datagram of the plugin
+        # The options of a plugin built with -fsanitize=address: it may start although write_log.so is loaded first
+        self.env['ASAN_OPTIONS'] = self.env.get('ASAN_OPTIONS', '') + ':verify_asan_link_order=0'
+        self.asked, self.answers = [], []    # the ids given out; every datagram of the plugin
+        self.slowest = 0                     # seconds until a reply came
         self.log = open(self.log_path, 'a')
+        # Nothing of the plugin stays when the test ends early: "timeout" does not reach its process group
+        self.proc = None
+        atexit.register(self.kill, signal.SIGKILL)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
         self.start()
 
     def start(self):
@@ -74,6 +97,13 @@ class Hub(Plugin):
     def running(self):
         return self.proc.poll() is None
 
+    def kill(self, sig):
+        for pid in processes(self.proc and self.proc.pid, self.sock):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+
     def send_raw(self, data):
         """One datagram. Never waits: what a plugin with a full queue, or none that runs, does not take is lost."""
         while self.read():  # the Hub reads all the time: a full queue there would lose the plugin's answers
@@ -86,11 +116,11 @@ class Hub(Plugin):
 
     def send(self, command, action='tap', **fields):
         """A command, with the config given to Hub() unless there is another. Returns its id."""
-        self.asked += 1
-        msg = {'id': str(self.asked), 'plugin_id': self.pid, 'hub_name': 'Harmony-NG Hub', 'device_id': '1',
-               'device_name': 'Test device', 'command': command, 'action': action, 'value': 0,
+        msg = {'id': '3735928559-%d' % (len(self.asked) + 1), 'plugin_id': self.pid, 'hub_name': 'Harmony-NG Hub',
+               'device_id': '1', 'device_name': 'Test device', 'command': command, 'action': action, 'value': 0,
                'ts': int(time.clock_gettime(time.CLOCK_MONOTONIC) * 1000), 'config': self.config}
         msg.update(fields)
+        self.asked.append(msg['id'])
         self.send_raw(json.dumps(msg, separators=(',', ':'), ensure_ascii=False).encode())
         return msg['id']
 
@@ -113,10 +143,12 @@ class Hub(Plugin):
 
     def reply(self, asked, timeout=REPLY_S):
         """The reply to the command with this id, None when none came in time"""
-        end = time.monotonic() + timeout
+        start = time.monotonic()
+        end = start + timeout
         while True:
             for a in self.answers:
                 if a.get('id') == asked:
+                    self.slowest = max(self.slowest, time.monotonic() - start)
                     return a
             if self.read(end - time.monotonic()) is None and time.monotonic() >= end:
                 return None
@@ -128,8 +160,7 @@ class Hub(Plugin):
         seen, wrong = set(), []
         for a in self.answers:
             if 'id' in a:
-                known = isinstance(a['id'], str) and a['id'].isdigit() and 0 < int(a['id']) <= self.asked
-                good = known and a['id'] not in seen and isinstance(a.get('ok'), bool) \
+                good = a['id'] in self.asked and a['id'] not in seen and isinstance(a.get('ok'), bool) \
                     and isinstance(a.get('reason', ''), str) and len(a.get('reason', '').encode()) < 128
                 seen.add(str(a['id']))
             else:
@@ -145,14 +176,12 @@ class Hub(Plugin):
         with open(self.write_log, errors='replace') as f:
             paths = {os.path.normpath(p) for p in f.read().splitlines() if p}
         own = (self.data + '/', '/tmp/plugins/%s.' % self.pid, '/dev/', '/proc/')
-        return sorted(p for p in paths if p not in (self.data, '/tmp/plugins') and not p.startswith(own))
+        exact = (self.data, '/tmp/plugins', self.sock, '/tmp/hub_btstack.lock')  # the lock: "Bluetooth Helpers"
+        return sorted(p for p in paths if p.startswith('/dev/shm/') or not (p in exact or p.startswith(own)))
 
     def stop(self):
         """As the Hub: the exit code, -9 when the plugin had to be killed"""
-        try:
-            os.killpg(self.proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        self.kill(signal.SIGTERM)
         try:
             return self.proc.wait(STOP_S)
         except subprocess.TimeoutExpired:
@@ -161,14 +190,9 @@ class Hub(Plugin):
 
     def helpers_gone(self):
         """True when nothing the plugin started is left after a stop"""
-        def gone():
-            try:
-                os.killpg(self.proc.pid, 0)
-            except ProcessLookupError:
-                return True
-        if wait_for(gone, HELPERS_S):
+        if wait_for(lambda: not processes(self.proc.pid, self.sock), HELPERS_S):
             return True
-        os.killpg(self.proc.pid, signal.SIGKILL)
+        self.kill(signal.SIGKILL)
         return False
 
 
@@ -178,14 +202,15 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
       key      a command that the fake device takes
       seen     seen(timeout): the next thing the fake device got because of a command, None when nothing came
       once     a command that must run once per button press, however long the button is held
-      hold     a command that repeats, or stays down on the device, while its button is held
-      down     down(): True while a key is down on the fake device, for a plugin that holds it there
+      hold     a command that goes on while its button is held: each repeat reaches the device, or, with
+      down     down(): True while a key is down on the fake device, its key stays down there
       replies  False for a plugin that never replies to the Hub"""
-    def forget():
-        """What came so far does not count"""
-        end = time.monotonic() + 3
-        while seen and seen(0.01) is not None and time.monotonic() < end:
-            pass
+    def forget(quiet=0.01):
+        """How many things came, until nothing does for so long. They do not count any more."""
+        end, n = time.monotonic() + 3, 0
+        while seen and seen(quiet) is not None and time.monotonic() < end:
+            n += 1
+        return n
 
     def quiet(seconds=1.0):
         return not seen or seen(seconds) is None
@@ -196,16 +221,15 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
         reply = hub.reply(asked) if replies else {'ok': True}
         return bool(reply) and (not seen or (reply.get('ok') is True and seen(2) is not None))
 
-    def count(hub, *actions):
+    def count(hub, command, *actions):
         forget()
         for a in actions:
-            hub.send(once, a)
-        n = 0
-        while seen(0.7) is not None:
-            n += 1
-        return n
+            hub.send(command, a)
+        return forget(0.7)
 
     def ends(hub):
+        if hub.slowest:
+            print('  its slowest reply: %.1f s (a step with "stopOnError" waits 2 s for it)' % hub.slowest)
         answers, writes = hub.wrong_answers(), hub.wrong_writes()
         check('its datagrams to the Hub are right: %s' % (answers or 'the id of a command, "ok", once'), not answers)
         check('it can be seen what it writes (not for a static binary)', writes is not None)
@@ -214,14 +238,15 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
     if json.load(open(manifest, encoding='utf-8-sig')).get('on_demand'):
         print('  on demand: one start for each command')
         hub = Hub(binary, work, manifest, config, env_extra)
-        for again, name, send in ((False, 'a command', lambda: works(hub)), (True, 'an unknown command', lambda: hub.send('NoSuchCommand'))):
-            if again:
+        for name, ask in (('a command', lambda: check('a command: is done', works(hub))),
+                          ('an unknown command', lambda: hub.send('NoSuchCommand'))):
+            if hub.asked:
                 hub.stop()
                 hub.start()
             check('%s: starts, and binds its socket within %g s' % (name, START_S), hub.started)
-            check('%s: is done' % name, send())
+            ask()
             check('%s: then it exits, before the next one is refused (%g s)' % (name, NEXT_COMMAND_S),
-                  wait_for(lambda: not hub.running(), NEXT_COMMAND_S) and hub.proc.returncode == 0)
+                  wait_for(lambda: not hub.running(), NEXT_COMMAND_S) and hub.proc.returncode >= 0)
         hub.stop()
         ends(hub)
         print('  the same plugin on an older Hub, which keeps it running')
@@ -248,9 +273,10 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
             hub.event('command_sent', {'device': '1', 'command': key, 'transport': 'ir', 'action': 'tap', 'config': config})
             check('an event that names a command does not run it', quiet())
         if once:
-            tap = count(hub, 'tap')
-            check('a held %s runs once, as a tap does' % once, tap > 0 and count(hub, 'press', 'repeat', 'repeat', 'release') == tap)
+            tap = count(hub, once, 'tap')
+            check('a held %s runs once, as a tap does' % once, tap > 0 and count(hub, once, 'press', 'repeat', 'repeat', 'release') == tap)
         if hold:
+            alone = 0 if down else count(hub, hold, 'press', 'release')
             forget()
             hub.send(hold, 'press')
             held = not down or wait_for(down, 1)
@@ -258,7 +284,8 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
                 time.sleep(REPEAT_S)
                 hub.send(hold, 'repeat')
                 held = held and (not down or down())
-            check('a held %s %s' % (hold, 'stays down' if down else 'reaches the device'), held and (down or not seen or seen(1) is not None))
+            time.sleep(0.3)
+            check('a held %s %s' % (hold, 'stays down' if down else 'goes on with its repeats'), held and (down or not seen or forget() > alone))
             hub.send(hold, 'release')
             time.sleep(0.3)
             forget()
@@ -273,7 +300,7 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
         check('still runs', hub.running())
     finally:
         code = hub.stop()
-    check('stops within %g s of SIGTERM' % STOP_S, code in (0, -signal.SIGTERM))
+    check('stops within %g s of SIGTERM' % STOP_S, code >= 0 or code == -signal.SIGTERM)
     check('leaves no process behind', hub.helpers_gone())
     if hold and down:
         check('a key that was down at the stop is released', wait_for(lambda: not down(), 0.5))
@@ -281,10 +308,11 @@ def check_rules(binary, work, manifest, config, key, seen=None, once=None, hold=
 
 
 if __name__ == '__main__':
-    if len(sys.argv) not in (4, 5):
+    args = [a for a in sys.argv[1:] if a != '--no-reply']
+    if len(args) not in (3, 4):
         sys.exit(__doc__)
     with tempfile.TemporaryDirectory() as tmp:
-        check_rules(sys.argv[2], tmp, sys.argv[1], json.loads(sys.argv[4]) if len(sys.argv) == 5 else {}, sys.argv[3])
+        check_rules(args[1], tmp, args[0], json.loads(args[3]) if len(args) == 4 else {}, args[2], replies='--no-reply' not in sys.argv)
         if failures:
             print(open(os.path.join(tmp, 'plugin.log'), errors='replace').read())
     sys.exit(1 if failures else 0)

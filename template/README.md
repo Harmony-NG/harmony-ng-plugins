@@ -33,7 +33,9 @@ CI builds and tests it with the other plugins, so it stays correct.
    `lg-webos` (two WebSockets), `wol` (listen pairing with a host).
 4. Add it to `build_plugins.sh`: `build_c my-device my_device.c my_device` (TLS: add
    `"$BEARSSL_LINK"`), and to the packaging list. Add its test to `scripts/run_host_tests.sh`:
-   `build_tv my-device my_device.c test_my_device.py`. A test that needs its own lines goes into
+   `build_tv my-device my_device.c test_my_device.py -DBURST_MS=3000` (the copied test waits until the
+   plugin gives up on a device that does not answer: 3 s, not 15). Then `git add` the folder: the test of
+   the scripts knows only plugins that are in git. A test that needs its own lines goes into
    `if mine my-device; then ... fi`, so that CI runs it on one of its machines. When it takes longer than
    about 10 s, add its time to `scripts/host_test_times.txt`.
 5. Test against a fake device: `test_my_plugin.py` (Python). `scripts/fake_ws.py` has a fake
