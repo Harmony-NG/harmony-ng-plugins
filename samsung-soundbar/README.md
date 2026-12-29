@@ -169,11 +169,11 @@ change with its usual reads.
 | On a real HW-Q90R (2019, firmware 1012.6), with the plugin on a Hub | finding it, power, volume with held buttons, mute, the inputs TV, HDMI 1, HDMI 2, Bluetooth and Wi-Fi, the four sound modes by infrared, equalizer presets, bass, treble, woofer, live state, also after its own remote and with the TV switching it on and off |
 | On a HW-Q900T (2020, firmware 1022.0), by its owner, with a test build | finding it, power, volume, mute, the inputs TV, HDMI 1, HDMI 2 and Bluetooth, equalizer presets, bass, treble, woofer. The network did not change the sound mode; by infrared it is not tested yet. Wi-Fi did not switch, also not by hand |
 | On a HW-Q950A (2021, firmware 1011.1), by its owner, with version 1.0.1 | power, volume, mute, the inputs HDMI 1, HDMI 2 and Bluetooth, the four sound modes by infrared, woofer, rear level |
-| On a HW-Q995F (2025, firmware 1103.1), by its owner, with version 1.0.2, over IP control | finding it, volume, the inputs TV, HDMI 1 and HDMI 2, live state (power, input, volume, mute). `PowerOff` was accepted, but the soundbar stayed on while the TV it is connected to over eARC was on |
+| On a HW-Q995F (2025, firmware 1103.1), by its owner, with version 1.0.2, over IP control | finding it, power on and off (with the TV on), volume, the inputs TV, HDMI 1 and HDMI 2, live state (power, input, volume, mute). Once a `PowerOff` was accepted but the soundbar stayed on; tried again twice later, it went off and on each time |
 | Its API, by hand on the HW-Q90R | rear level, sleep timer, voice feedback, TV speakers |
 | The same API, by hand, by its owner | HW-Q950A: bass, treble, an equalizer preset. The network did not change the sound mode. Wi-Fi did not switch; when something else had selected it, the soundbar did not tell its input |
 | Against a simulated soundbar only | everything else, and the rest of IP control |
-| Needs a tester | IP control on other 2024 and later models, and power, sound modes and woofer over IP control; the older API on port 55001; the plugin itself on other models than these three; the sound mode by infrared on a HW-Q900T; which models without the two APIs answer over UPnP |
+| Needs a tester | IP control on other 2024 and later models, and sound modes and woofer over IP control; the older API on port 55001; the plugin itself on other models than these three; the sound mode by infrared on a HW-Q900T; which models without the two APIs answer over UPnP |
 
 ### Confirmed models
 
