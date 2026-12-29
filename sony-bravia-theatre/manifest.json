@@ -1,7 +1,7 @@
 {
   "id": "sony-bravia-theatre",
   "name": "Sony BRAVIA Theatre",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "Harmony-NG Community",

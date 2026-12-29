@@ -155,6 +155,7 @@ typedef struct {
     int refused;              /* input, PowerOff, PowerOn: the last request was answered NAK or ERR */
     int refusals;             /* PowerOn: so many of its requests were */
     int acked;                /* PowerOn: the Quad has it, or may have it: never sent again */
+    int got_ack;              /* PowerOn: the Quad did answer ACK: a PowerOff that waits does not cancel it */
     int start_failed;         /* input: the PowerOn it waited for failed, so it is not sent */
     uint64_t sent_ms;
     uint64_t next_ms, until_ms;
@@ -771,11 +772,14 @@ static void op_answer(tquad_t *d, op_t *op, int result, const char *v) {
         return;
     }
     if (result == A_LOST && op->step != ST_SET) {
-        if (++op->lost >= LOST_MAX) op_reply(op, 0, R_LOST);
-        return; /* the read is made again */
+        if (++op->lost < LOST_MAX) return; /* the read is made again */
+        if (op->kind == OP_ON) on_failed(d, R_LOST);
+        else op_reply(op, 0, R_LOST);
+        return;
     }
     if (result == A_REFUSED && op->step != ST_SET) {
-        op_reply(op, 0, "device refused the status request");
+        if (op->kind == OP_ON) on_failed(d, "device refused the status request");
+        else op_reply(op, 0, "device refused the status request");
         return;
     }
     switch (op->step) {
@@ -818,7 +822,7 @@ static void op_answer(tquad_t *d, op_t *op, int result, const char *v) {
         } else if (result == A_REFUSED) {
             op_reply(op, 0, "device refused the command");
         } else {
-            op->acked = result != A_LOST;
+            op->acked = op->got_ack = result != A_LOST;
             op_go(op, ST_CHECK, op->kind == OP_VOLUME ? 0 : POWER_POLL_MS);
         }
         return;
@@ -851,11 +855,13 @@ static void op_answer(tquad_t *d, op_t *op, int result, const char *v) {
                 else if (op->until_ms - now > POWER_OFF_LAST_MS) op_go(op, ST_SET, 0);
                 else op_go(op, ST_CHECK, POWER_POLL_MS);
             }
+            else if (op->kind == OP_ON && op->tries && !op->got_ack && d->off_read && off_waits(d) &&
+                     now - op->sent_ms >= POWER_ON_RESEND_MS)
+                on_failed(d, "cancelled by PowerOff"); /* also when one may be under way: the PowerOff is sent next */
             else if (op->kind == OP_ON && !op->acked && !op->refusals && op->tries < POWER_ON_SENDS &&
                      (!op->tries || now - op->sent_ms >= POWER_ON_RESEND_MS)) {
                 /* not sent yet, or never answered, and a fresh read says off */
-                if (op->tries && off_waits(d)) on_failed(d, "cancelled by PowerOff");
-                else op_go(op, ST_SET, 0);
+                op_go(op, ST_SET, 0);
             } else op_go(op, ST_CHECK, POWER_POLL_MS);
         }
         return;
@@ -1087,7 +1093,7 @@ static void op_expired(tquad_t *d, uint64_t now) {
     while (d->nops) {
         op_t *op = &d->ops[0];
         if (offline) op_begin(d);
-        if (op->kind == OP_ON && op->until_ms && now >= op->until_ms)
+        if (op->kind == OP_ON && !op->done && op->until_ms && now >= op->until_ms) /* done: it may have worked */
             on_failed(d, d->power == 0 ? "device did not turn on" : R_LOST);
         else if (op->kind == OP_OFF && op->until_ms && now >= op->until_ms)
             op_reply(op, 0, d->power == 1 && !op->unread ? R_STILL_ON : R_LOST);

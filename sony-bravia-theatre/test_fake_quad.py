@@ -8,7 +8,7 @@ power "off" for 1.0 s after PowerOn, its own silent change to "tv" at 0.45 s and
 power on when HDMI was selected before, and a request lost when it is sent before the last answer.
 
 Usage: test_fake_quad.py <bin> <work> [name ...]   (the scenarios run at the same time)"""
-import concurrent.futures, json, os, shutil, socket, sys, tempfile, threading, time, traceback
+import concurrent.futures, json, os, shutil, signal, socket, sys, tempfile, threading, time, traceback
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import Plugin, wait_for  # noqa: E402
 
@@ -332,7 +332,7 @@ class FakeQuad:
 class Bench:
     """One fake Quad, one fake Hub and one plugin"""
 
-    def __init__(self, name, inputs=True, source='plugin', online=True, **quad):
+    def __init__(self, name, inputs=True, source='plugin', online=True, log_pipe=False, **quad):
         self.name, self.lines, self.bad = name, [], 0
         self.p, self.log, self.ended = None, '', False
         self.q = FakeQuad(**quad)
@@ -350,6 +350,10 @@ class Bench:
         json.dump({'devices': [{'id': 1, 'config': [1, {'a': None}], 'inputs': None, 'x': 'é\\"'}, dev]}, open(self.devices, 'w'))
         if not online:
             self.q.close()
+        self.pipe, self.piped = None, b''
+        if log_pipe:  # the plugin logs to a pipe: while that is full, it waits at its next line
+            os.mkfifo(self.dir + '/plugin.log')
+            self.pipe = os.open(self.dir + '/plugin.log', os.O_RDWR | os.O_NONBLOCK)
         self.p = Plugin(BIN, self.dir, ID, {'HARMONY_HUB_SOCKET': self.dir + '/hub.sock', 'HARMONY_DEVICES_FILE': self.devices})
         if online:
             wait_for(lambda: len(self.q.log) >= 2)
@@ -417,6 +421,21 @@ class Bench:
         with open(self.p.log_path, errors='replace') as f:
             return f.read().count(text)
 
+    def fill_pipe(self):
+        for size in (4096, 1):
+            try:
+                while True:
+                    os.write(self.pipe, b'#' * size)
+            except BlockingIOError:
+                pass
+
+    def empty_pipe(self):
+        try:
+            while True:
+                self.piped += os.read(self.pipe, 65536).replace(b'#', b'')
+        except BlockingIOError:
+            pass
+
     def last(self):
         return self.reports[-1][1] if self.reports else {}
 
@@ -435,10 +454,18 @@ class Bench:
         if self.ended:
             return
         self.ended = True
+        if self.pipe is not None:
+            self.empty_pipe()  # it cannot stop while it waits
         if self.p:
             if self.p.proc.poll() is None:
                 self.p.stop()
             self.p.log.close()
+            if self.pipe is not None:
+                self.empty_pipe()
+                os.close(self.pipe)
+                os.unlink(self.p.log_path)
+                with open(self.p.log_path, 'wb') as f:
+                    f.write(self.piped)
             with open(self.p.log_path, errors='replace') as f:
                 self.log = f.read()
         self.q.srv.close()
@@ -934,6 +961,172 @@ def failed_then_on(name):
     b.q.log.clear()
     b.ok('a new input works', b.send('InputTV'))
     b.end()
+
+
+def hold_read(b, after, act):
+    """the first read of the power, so long after the first PowerOn, is answered by act(connection, answer)"""
+    handle, held = b.q.handle, []
+
+    def hook(c, m):
+        sent = b.q.sets(P)
+        if held or m['type'] != 'get' or m['feature'] != P or not sent or time.monotonic() < sent[0][0] + after:
+            return handle(c, m)
+        held.append(time.monotonic() - sent[0][0])
+        b.q.log.append((time.monotonic(), 'get', P, None, b.q.s[P]))
+        act(c, lambda v: {'feature': P, 'id': m['id'], 'type': 'result', 'value': v})
+    b.q.handle = hook
+    return held
+
+
+def at_limit(name, answer):
+    """the time of a PowerOn ends while a read is not answered, and the Quad is on by then"""
+    b = Bench(name, power='off')
+    b.q.never_on = True
+
+    def act(c, result):
+        end = b.q.sets(P)[0][0] + 15.03
+        b.q.set(P, 'on', tell=False)
+        b.q.later(end - time.monotonic(), lambda: b.q.tx(c, result(answer)))
+    held = hold_read(b, 14.88, act)
+    on, i = pair(b)
+    b.reply(on, 17)
+    b.check('the end was where it should be', held and held[0] < 15, held)
+    return b, on, i
+
+
+def on_at_limit(name):
+    """the read says on: PowerOn worked, and so does the input behind it"""
+    b, on, i = at_limit(name, 'on')
+    started(b, on, i)
+
+
+def err_at_limit(name):
+    """the read is refused: PowerOn failed, and the input behind it is not sent, although the Quad is on"""
+    b, on, i = at_limit(name, 'ERR')
+    b.fails('PowerOn', on, 'refused the status request')
+    b.fails('the input', i, 'PowerOn failed')
+    time.sleep(1.5)
+    b.check('no input request sent', not b.q.sets(I), b.q.sets(I))
+    b.end(power_on=1)
+
+
+def lost_at_limit(name):
+    """the third read without an answer, and the time of the PowerOn ends just as the plugin finds that out: PowerOn
+    failed, and the input behind it is not sent, although the Quad is on. The plugin looks at the time, logs the
+    missing answer and then handles it: a full log makes it wait in between until the 15 s are over"""
+    b = Bench(name, power='off', log_pipe=True)
+    b.q.never_on = True
+    lost = [hold_read(b, after, lambda c, result: None) for after in (7, 11, 13.5)]  # reads in between are answered
+    on, i = pair(b)
+    wait_for(lambda: lost[2], 16)
+    b.fill_pipe()
+    time.sleep(max(0, b.q.sets(P)[0][0] + 15.1 - time.monotonic()))
+    b.check('it waits at its log', not b.replies and lost[2] and lost[2][0] < 13.7, (b.replies, lost))
+    b.q.set(P, 'on', tell=False)
+    b.empty_pipe()
+    b.fails('PowerOn', on, 'device did not answer')
+    b.fails('the input', i, 'PowerOn failed')
+    time.sleep(1.5)
+    b.check('no input request sent', not b.q.sets(I), b.q.sets(I))
+    b.empty_pipe()
+    b.check('three reads were not answered', b.piped.count(b'no answer about main.power') == 3, b.piped)
+    b.end(power_on=1)
+
+
+def off_on_behind(b, on):
+    """PowerOff and PowerOn behind one that was refused and one that was lost: not held up for 15 s"""
+    t = b.q.sets(P)[1][0]
+    off, on2 = b.send('PowerOff'), b.send('PowerOn')
+    t_on = b.fails('PowerOn', on, 'cancelled by PowerOff', 16)
+    b.check('1.5 s after the last request', 1.48 <= t_on - t <= 2.5, t_on - t)
+    b.ok('PowerOff', off)
+    b.ok('the second PowerOn', on2)
+    b.check('on, on, off, on', [x[3] for x in b.q.sets(P)] == ['on', 'on', 'off', 'on'], b.q.sets(P))
+    b.end(power_on=3)
+
+
+def refused_lost_off(name):
+    """a PowerOn is refused, the next one is not answered, and a PowerOff waits"""
+    b = Bench(name, power='off')
+    b.q.nak = 1
+    on = b.send('PowerOn')
+    wait_for(lambda: b.logged('PowerOn refused'))
+    b.q.lose_on = 1
+    wait_for(lambda: len(b.q.sets(P)) == 2)
+    off_on_behind(b, on)
+
+
+def lost_refused_off(name):
+    """the other way round"""
+    b = Bench(name, power='off')
+    b.q.lose_on = b.q.nak = 1
+    on = b.send('PowerOn')
+    wait_for(lambda: b.logged('PowerOn refused'))
+    off_on_behind(b, on)
+
+
+def refused_ack_off(name):
+    """refused, then acknowledged, and a PowerOff waits: that PowerOn is followed until it is on"""
+    b = Bench(name, power='off', boot=3.0)
+    b.q.nak = 1
+    on = b.send('PowerOn')
+    wait_for(lambda: len(b.q.sets(P)) == 2)
+    off = b.send('PowerOff')
+    b.ok('PowerOn', on)
+    b.ok('PowerOff', off)
+    b.check('on, on, off', [x[3] for x in b.q.sets(P)] == ['on', 'on', 'off'], b.q.sets(P))
+    b.end(power_on=2)
+
+
+def refused_read_late(name):
+    """refused, and off is read again only in the last 2 s: not sent any more"""
+    b = Bench(name, power='off')
+    b.q.nak = 1
+    on = b.send('PowerOn')
+    wait_for(lambda: b.q.sets(P))
+    b.q.err_reads = 10 ** 6
+    time.sleep(max(0, b.q.sets(P)[0][0] + 13.4 - time.monotonic()))
+    b.q.err_reads = 0
+    b.fails('PowerOn', on, 'device refused the command')
+    b.end(power_on=1)
+
+
+def refused_on_notified(name):
+    """refused, and "on" is notified right behind the read that allows the next one: not sent"""
+    b = Bench(name, power='off')
+    b.q.nak = 1
+
+    def act(c, result):
+        b.q.set(P, 'on', tell=False)
+        b.q.trail.append((time.monotonic(), 'on notified'))
+        b.q.tx(c, result('off'), {'feature': P, 'type': 'notify', 'value': 'on'})
+    held = hold_read(b, 1.5, act)
+    b.ok('PowerOn', b.send('PowerOn'))
+    b.check('the read was answered so', held, held)
+    b.end(power_on=1)
+
+
+def refused_off_behind_read(name):
+    """refused, and a PowerOff comes in together with the read that allows the next one: not sent"""
+    b = Bench(name, power='off')
+    b.q.nak = 1
+    off = []
+
+    def act(c, result):
+        b.p.proc.send_signal(signal.SIGSTOP)
+        try:
+            time.sleep(0.05)
+            off.append(b.send('PowerOff'))
+            b.q.trail.append((time.monotonic(), 'read off'))
+            b.q.tx(c, result('off'))
+            time.sleep(0.05)
+        finally:
+            b.p.proc.send_signal(signal.SIGCONT)
+    hold_read(b, 1.5, act)
+    b.fails('PowerOn', b.send('PowerOn'), 'cancelled by PowerOff')
+    b.check('the PowerOff was sent then', len(off) == 1, off)
+    b.ok('PowerOff', off[0])
+    b.end(power_on=1)
 
 
 def sony_remote(name):
@@ -3486,7 +3679,8 @@ POWER_ON = [on_already, on_unnoticed, on_unnoticed_err, on_starting, on_starting
             refused_unread_then_off, on_starting_slow, after_off_1s, after_off_3s, after_off_nak, after_off_8s, after_off_drop,
             after_off_dead, after_off_lost_ack, after_off_lost, after_off_lost_third,
             after_off_lost_third_drop, after_off_lost_first, after_off_off, after_off_off_starting,
-            after_off_lost_off, after_off_toggles, failed_then_on]
+            after_off_lost_off, after_off_toggles, failed_then_on, on_at_limit, err_at_limit, lost_at_limit,
+            refused_lost_off, lost_refused_off, refused_ack_off, refused_read_late, refused_on_notified, refused_off_behind_read]
 SETTING = [mute_toggle, mute_unknown, mute_faults, mute_notified, mute_meanwhile, mute_presses, mute_power, mute_connection,
            cycle_all, cycle_remote, note_late, note_start, conflict_bound, off_at_read, lost_step, eaten_next, level_steps, level_unknown, level_notifications, level_missed, level_together,
            level_notified_meanwhile, level_faults, level_held, level_connection, subwoofer, switches, switch_notifications, manifest, settings_read, settings_standby, settings_silent, setting_results, setting_gives_way, setting_queue, setting_connection]
