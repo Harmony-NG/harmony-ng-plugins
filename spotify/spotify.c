@@ -6,7 +6,7 @@
  * list only after it was used, and may leave it when it is off.
  *
  * Every question goes through the Hub's hub_fetch, one process each: it checks the server's certificate. The
- * sign-in goes to it in files, not on its command line. Spotify allows an account a number of questions a day
+ * sign-in goes to it in files, not on its command line. Spotify allows an account a number of questions
  * that it does not tell, for all of the user's apps together: so nothing is asked unless an activity with such a
  * device runs, an app is open or a key was pressed, and never more than DAY_MAX a day, commands aside.
  *
@@ -63,8 +63,15 @@
 #endif
 #define RETRY_MAX_MS 60000
 #ifndef BREAK_MS
-#define BREAK_MS 30000            /* Spotify asks for a break; hub_fetch does not tell for how long */
-#define QUOTA_MS 900000           /* the day's quota is used up */
+#define BREAK_MS 30000            /* Spotify asks for a break; hub_fetch does not tell for how long. Doubled with each one in a row, */
+#define QUOTA_MS 900000           /* and when the quota is used up, */
+#endif
+#define BREAK_MAX_MS 7200000      /* up to this */
+#ifndef TOGGLE_OLD_MS
+#define TOGGLE_OLD_MS 5000        /* what a key turns around may be known for this long, or else it looks first */
+#endif
+#ifndef KEEP_MS
+#define KEEP_MS 300000            /* a sign-in that could not be saved: try again */
 #endif
 #ifndef STATE_HEARTBEAT_MS
 #define STATE_HEARTBEAT_MS 25000  /* a report at least this often: the Hub wants one every 30 s */
@@ -106,7 +113,7 @@ typedef struct {
 enum { J_PLAY, J_TOGGLE, J_PAUSE, J_OFF, J_NEXT, J_PREVIOUS, J_SHUFFLE, J_REPEAT, J_SEEK };
 static const char *const JOBS[] = {"Play", "PlayPause", "Pause", "PowerOff", "Next", "Previous", "Shuffle", "Repeat", "Seek"};
 typedef struct {
-    int what, arg, again;
+    int what, arg, again;     /* arg -1: turn it around */
     char want[128];           /* the speaker's name, or its id after a choice in an app */
     uint64_t at, due;         /* due: not before this */
 } job_t;
@@ -138,7 +145,7 @@ static job_t s_q[QUEUE_LEN], s_sent;
 static int s_qlen;
 static long s_seek;           /* seconds not sent yet; one seek is on its way at a time */
 static char s_seek_want[128];
-static uint64_t s_seek_at;
+static uint64_t s_seek_at, s_seek_since; /* since: the press that they began with, 0: it was told that nothing plays */
 
 static char s_client[40];     /* the Client ID in use */
 static char s_refresh[1200], s_access[1200]; /* the sign-in, empty: none; and what it gives for an hour */
@@ -149,9 +156,11 @@ static long s_signed_at;
 static char s_verifier[48];   /* the secret behind the link that was given */
 static char s_code[1024];     /* what the browser brought back, until it was exchanged */
 static uint32_t s_code_used;  /* the last one that was tried */
+static int s_refused;         /* Spotify did not take it, and nobody was told */
+static uint64_t s_keep_at;    /* the sign-in is not saved: try again then, 0: it is */
 static char s_trouble[200];   /* why Spotify does not do what it should, empty: it does */
 static uint64_t s_retry_at, s_rest_until;
-static int s_retry_ms = RETRY_MS, s_rest_quota;
+static int s_retry_ms = RETRY_MS, s_rest_quota, s_rest_n; /* s_rest_n: breaks in a row */
 static uint64_t s_day_at;
 static long s_day_n;
 static uint64_t s_key_until, s_app_until;
@@ -172,7 +181,7 @@ static struct { char want[128]; int fwd, active, scanned; uint64_t last; } s_sca
 
 /* plg_status() has no room for the link */
 static void pair_end(int ok, const char *msg) {
-    static char esc[1400], text[1600];
+    static char esc[1600], text[1800];
     if (!s_pair_until) return;
     s_pair_until = 0;
     mkdir("/tmp/plugins", 0755);
@@ -220,7 +229,7 @@ static const char *why_not(void) {
     if (!s_client[0]) return "Set the Client ID in the device's settings";
     if (!s_refresh[0]) return s_signed_at ? "Sign in to Spotify again: Connect, in the device's settings" : "Sign in to Spotify first: Connect, in the device's settings";
     if (resting()) {
-        snprintf(s, sizeof(s), s_rest_quota ? "Spotify's daily limit is used up. Next try at %s" : "Spotify asks for a break. Next try at %s", clock_at(s_rest_until));
+        snprintf(s, sizeof(s), s_rest_quota ? "Spotify's limit is used up. Next try at %s" : "Spotify asks for a break. Next try at %s", clock_at(s_rest_until));
         return s;
     }
     return NULL;
@@ -245,7 +254,10 @@ static void line_of(const char *text, int i, char *out, size_t sz) {
 static void sign_in_keep(void) {
     char text[1400];
     snprintf(text, sizeof(text), "%s\n%s\n%ld\n%lu\n", s_client, s_refresh, s_signed_at, (unsigned long)s_code_used);
-    if (plg_write_file(data_file("sign-in"), text, 0600) != 0) printf("[-] " ID ": cannot keep the sign-in: %s\n", strerror(errno));
+    int bad = plg_write_file(data_file("sign-in"), text, 0600) != 0;
+    if (bad && !s_keep_at) printf("[-] " ID ": cannot keep the sign-in: %s\n", strerror(errno));
+    if (!bad && s_keep_at) printf("[+] " ID ": the sign-in is kept now\n");
+    s_keep_at = bad ? plg_mono_ms() + KEEP_MS : 0;
 }
 
 /* The sign-in and the link of the Client ID in use */
@@ -324,6 +336,8 @@ static void fetch_close(int i) {
     }
     free(f->buf);
     *f = (fetch_t){.fd = -1};
+    unlink(tmp_file('h', i)); /* the sign-in is in them */
+    unlink(tmp_file('d', i));
 }
 
 /* 0 when it is on its way. data NULL: none. signed_in: with the access token */
@@ -411,6 +425,7 @@ static void fetch_read(int i) {
     done.buf[done.n] = '\0';
     while (waitpid(done.pid, NULL, 0) < 0 && errno == EINTR) {}
     int code = plg_read_file(tmp_file('s', i), st, sizeof(st)) > 0 && (p = strstr(st, "status=")) ? atoi(p + 7) : 0;
+    if (code / 100 == 2 && (p = strstr(st, "error=")) && p[6] && p[6] != '\n') code = 0; /* the answer was cut */
     fetch_done(i, done.what, done.at, code, done.buf, done.n);
     free(done.buf);
 }
@@ -575,7 +590,8 @@ static void use_client(const char *client, const char *typed) {
         for (int i = 0; i < FETCHES; i++) fetch_close(i);
         s_qlen = 0;
         s_seek = 0;
-        s_rest_until = 0;
+        s_rest_until = s_keep_at = 0;
+        s_rest_n = s_refused = 0;
         s_code[0] = s_trouble[0] = '\0';
         asks_drop("The settings changed");
         forget_now();
@@ -584,6 +600,12 @@ static void use_client(const char *client, const char *typed) {
     char code[sizeof(s_code)];
     code_of(typed, code, sizeof(code));
     if (code[0] && s_verifier[0] && sum_of(SUM_START, code) != s_code_used) snprintf(s_code, sizeof(s_code), "%s", code);
+}
+
+static const char *refused_text(void) {
+    static char m[1100];
+    snprintf(m, sizeof(m), "Spotify did not take that address: it works once, and for 10 minutes. %s", link_text());
+    return m;
 }
 
 /* The answer to a code or to the refresh token: tokens, or why not */
@@ -610,6 +632,7 @@ static void on_token(int what, int code, const char *body) {
         if (what == P_CODE) {
             s_signed_at = (long)time(NULL);
             s_verifier[0] = '\0';
+            s_refused = 0;
             unlink(data_file("link"));
             printf("[+] " ID ": signed in to Spotify\n");
         }
@@ -622,10 +645,9 @@ static void on_token(int what, int code, const char *body) {
         return;
     }
     if (what == P_CODE) {
-        char m[1100];
-        snprintf(m, sizeof(m), "Spotify did not take that address: it works once, and for 10 minutes. %s", link_text());
         printf("[-] " ID ": Spotify did not take the code (%d %s)\n", code, err);
-        pair_end(0, m);
+        s_refused = !s_pair_until; /* a save tries the code at once: the next Connect tells */
+        pair_end(0, refused_text());
     } else if (strcmp(err, "invalid_grant") == 0) {
         printf("[-] " ID ": the sign-in has ended\n");
         s_refresh[0] = s_access[0] = '\0';
@@ -686,7 +708,7 @@ static void poll_next(void) {
         if (fetch_start(F_POLL, P_TOKEN, "POST", ACCOUNTS "/api/token", data, 0) != 0) trouble("The Hub cannot start hub_fetch");
         return;
     }
-    if (day_over() && !s_qlen) return;
+    if (day_over() && !s_qlen && !s_seek) return;
     const char *want = s_qlen && s_q[0].what <= J_TOGGLE ? s_q[0].want : in_use();
     int missing = want[0] && s_sp_got && !speaker(want);
     if (!missing) s_missing_at = 0;
@@ -837,7 +859,7 @@ static void wake_answer(int what, int code, const char *body) {
 
 /* Answers the Connect button, once what it needs is there */
 static void pair_next(void) {
-    static char m[1200];
+    static char m[1400];
     char names[600] = "";
     size_t n = 0;
     if (!s_pair_until || s_pair_check) return;
@@ -847,6 +869,9 @@ static void pair_next(void) {
         pair_end(0, "Set the Client ID in the device's settings: 32 letters and digits, from your app on developer.spotify.com");
     } else if (s_code[0]) {
         return; /* it is on its way */
+    } else if (s_refused) {
+        s_refused = 0;
+        pair_end(0, refused_text());
     } else if (!s_refresh[0]) {
         pair_end(1, link_text());
     } else if (resting()) {
@@ -861,13 +886,14 @@ static void pair_next(void) {
             if (!s_pair_until) return;
         }
         for (int i = 0; i < s_nsp && n + HUB_MEDIA_TEXT + 4 < sizeof(names); i++) n += (size_t)snprintf(names + n, sizeof(names) - n, "%s%s", n ? ", " : "", s_sp[i].name);
-        char until[60] = "";
+        char until[240] = "";
         if (s_signed_at > 1000000000) {
             time_t end = s_signed_at + SIGN_IN_S;
             struct tm tm;
             localtime_r(&end, &tm);
             strftime(until, sizeof(until), " Spotify ends the sign-in on %B %e, %Y.", &tm);
         }
+        if (s_keep_at) snprintf(until + strlen(until), sizeof(until) - strlen(until), " But the Hub cannot save the sign-in, and loses it at its next restart: is its storage full? See the plugin's log.");
         for (int i = 0; i < s_ndev; i++) {
             const dev_t_ *d = &s_dev[i];
             if (speaker(d->want)) continue;
@@ -880,7 +906,7 @@ static void pair_next(void) {
             return;
         }
         snprintf(m, sizeof(m), "Signed in, and %s found.%s", s_ndev == 1 ? "the speaker was" : "all speakers were", until);
-        pair_end(1, m);
+        pair_end(!s_keep_at, m);
     }
 }
 
@@ -911,6 +937,16 @@ static void job_drop(const char *why) {
     memmove(s_q, s_q + 1, sizeof(job_t) * (size_t)--s_qlen);
 }
 
+/* A key that seems to have nothing to do, or that turns something around, may come from an old look: somebody can have
+ * used another remote or a phone since. 1: a new look comes first */
+static int look_first(uint64_t at, int nothing, int turns) {
+    uint64_t now = plg_mono_ms(), age = now - s_now_got;
+    int old = s_now_got < at && (nothing || (turns && age > TOGGLE_OLD_MS));
+    if (s_now_got && age <= POLL_IDLE_MS + ANSWER_MS && !old) return 0;
+    if (s_fetch[F_POLL].fd < 0) s_now_due = now;
+    return 1;
+}
+
 /* The next command that can go out, or else a seek */
 static void flush_out(void) {
     uint64_t now = plg_mono_ms();
@@ -921,15 +957,13 @@ static void flush_out(void) {
     while (s_qlen) {
         job_t *j = &s_q[0];
         if (now < j->due) return;
-        if (!s_now_got || now - s_now_got > POLL_IDLE_MS + ANSWER_MS) { /* what the key does depends on what plays */
-            if (s_fetch[F_POLL].fd < 0) s_now_due = now;
-            return;
-        }
         int mine = ours(j->want), what = j->what, played = mine && now - s_play_at < PLAY_SEEN_MS && s_play_at && strcmp(s_play_on, s_now.on.id) == 0;
         const speaker_t *sp = speaker(j->want);
         if (what == J_TOGGLE) what = mine && s_now.state == PLAYING ? J_PAUSE : J_PLAY;
+        int nothing = what == J_PLAY ? mine && s_now.state == PLAYING : !mine || ((what == J_PAUSE || what == J_OFF) && s_now.state != PLAYING && !played);
+        if (look_first(j->at, nothing, j->what == J_TOGGLE || j->arg < 0)) return;
         if (what == J_PLAY && mine) {
-            if (s_now.state == PLAYING) {
+            if (nothing) {
                 job_drop(NULL);
                 continue;
             }
@@ -952,7 +986,7 @@ static void flush_out(void) {
             job_drop(what == J_OFF || what == J_PAUSE ? NULL : "nothing plays on this speaker");
             continue;
         } else if (what == J_PAUSE || what == J_OFF) {
-            if (s_now.state != PLAYING && !played) {
+            if (nothing) {
                 job_drop(NULL);
                 continue;
             }
@@ -966,9 +1000,10 @@ static void flush_out(void) {
         } else {
             static const char *const modes[] = {"off", "context", "track"};
             const char *method = "PUT";
+            int arg = j->arg >= 0 ? j->arg : what == J_SHUFFLE ? !s_now.shuffle : (s_now.repeat + 1) % 3;
             if (what == J_PREVIOUS && elapsed_now() > RESTART_S) snprintf(path, sizeof(path), "/v1/me/player/seek?position_ms=0&device_id=%s", sp->id);
-            else if (what == J_SHUFFLE) snprintf(path, sizeof(path), "/v1/me/player/shuffle?state=%s&device_id=%s", j->arg ? "true" : "false", sp->id);
-            else if (what == J_REPEAT) snprintf(path, sizeof(path), "/v1/me/player/repeat?state=%s&device_id=%s", modes[j->arg], sp->id);
+            else if (what == J_SHUFFLE) snprintf(path, sizeof(path), "/v1/me/player/shuffle?state=%s&device_id=%s", arg ? "true" : "false", sp->id);
+            else if (what == J_REPEAT) snprintf(path, sizeof(path), "/v1/me/player/repeat?state=%s&device_id=%s", modes[arg], sp->id);
             else snprintf(path, sizeof(path), "/v1/me/player/%s?device_id=%s", what == J_NEXT ? "next" : "previous", sp->id), method = "POST";
             s_sent = *j;
             if (command(method, path, NULL) != 0) return;
@@ -977,8 +1012,8 @@ static void flush_out(void) {
                 s_now.at = now;
                 s_seek = 0; /* seconds not sent yet were meant for the song before this */
             }
-            if (what == J_SHUFFLE) s_now.shuffle = j->arg;
-            if (what == J_REPEAT) s_now.repeat = j->arg;
+            if (what == J_SHUFFLE) s_now.shuffle = arg;
+            if (what == J_REPEAT) s_now.repeat = arg;
         }
         printf("[+] " ID ": %s\n", JOBS[s_sent.what]);
         job_drop(NULL);
@@ -986,8 +1021,14 @@ static void flush_out(void) {
     }
     if (!s_seek) return;
     long at = elapsed_now(), to = at + s_seek;
+    int nothing = !ours(s_seek_want) || at < 0;
+    if (look_first(s_seek_since, nothing, 0)) return;
     s_seek = 0;
-    if (!ours(s_seek_want) || at < 0) return;
+    if (nothing) {
+        if (s_seek_since) printf("[-] " ID ": Seek dropped: nothing plays on this speaker\n"); /* once for a held key */
+        s_seek_since = 0;
+        return;
+    }
     if (to < 0) to = 0;
     if (s_now.duration > 1 && to > s_now.duration - 1) to = s_now.duration - 1;
     snprintf(path, sizeof(path), "/v1/me/player/seek?position_ms=%ld&device_id=%s", to * 1000, s_now.on.id);
@@ -1011,12 +1052,13 @@ static const char *push(const char *want, int what, int arg) {
     return NULL;
 }
 
-static const char *seek_step(const char *want, long seconds) {
-    if (!ours(want) || s_now.elapsed < 0) return "nothing plays on this speaker";
+static const char *seek_step(const char *want, long seconds, int repeat) {
+    uint64_t now = plg_mono_ms();
+    if (!repeat || now - s_seek_at > PLG_STALE_REPEAT_MS) s_seek_since = now;
     if (strcmp(s_seek_want, want) != 0) s_seek = 0;
     snprintf(s_seek_want, sizeof(s_seek_want), "%s", want);
     s_seek += seconds;
-    s_seek_at = plg_mono_ms();
+    s_seek_at = now;
     return NULL;
 }
 
@@ -1095,7 +1137,7 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
 
     long seek = plg_json_num(buf, "seek_step", 10, 1, 3600);
     int fwd = plg_streq(m->command, "SeekForward");
-    if (fwd || plg_streq(m->command, "SeekBack")) return m->is_release ? NULL : seek_step(want, fwd ? seek : -seek);
+    if (fwd || plg_streq(m->command, "SeekBack")) return m->is_release ? NULL : seek_step(want, fwd ? seek : -seek, m->is_repeat);
     fwd = plg_streq(m->command, "FastForward");
     if (fwd || plg_streq(m->command, "Rewind")) { /* tapped: next or previous. Held: seek */
         if (m->is_tap) return push(want, fwd ? J_NEXT : J_PREVIOUS, 0);
@@ -1110,7 +1152,7 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
         s_scan.last = plg_mono_ms();
         if (!m->is_repeat) return NULL;
         s_scan.scanned = 1;
-        return seek_step(want, fwd ? seek : -seek);
+        return seek_step(want, fwd ? seek : -seek, 1);
     }
     if (!plg_once(m)) return NULL; /* everything else acts once per button */
     if (off) { /* the end of an activity: only what plays is paused. The next one starts with the device's own speaker */
@@ -1120,11 +1162,8 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
         }
         return push(want, J_OFF, 0);
     }
-    int shuffle = plg_streq(m->command, "ShuffleToggle");
-    if (shuffle || plg_streq(m->command, "RepeatToggle")) {
-        if (!ours(want)) return "nothing plays on this speaker";
-        return shuffle ? push(want, J_SHUFFLE, !s_now.shuffle) : push(want, J_REPEAT, (s_now.repeat + 1) % 3);
-    }
+    if (plg_streq(m->command, "ShuffleToggle")) return push(want, J_SHUFFLE, -1);
+    if (plg_streq(m->command, "RepeatToggle")) return push(want, J_REPEAT, -1);
     static const struct { const char *name; int what; } names[] = {{"PlayPause", J_TOGGLE}, {"Play", J_PLAY}, {"Pause", J_PAUSE}, {"Next", J_NEXT}, {"Previous", J_PREVIOUS}};
     for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) if (plg_streq(m->command, names[k].name)) return push(want, names[k].what, 0);
     return "unknown command";
@@ -1162,6 +1201,8 @@ static void handle(const char *buf) {
 
 /* ---- Answers ---- */
 
+#define REFUSES "Spotify refuses. Is the account Premium, and in your app's User Management on developer.spotify.com?"
+
 /* What every answer can say. 1: it was dealt with here */
 static int common_answer(int code, const char *body) {
     char m[200], why[100];
@@ -1169,8 +1210,13 @@ static int common_answer(int code, const char *body) {
         if (s_barred++) trouble("Spotify does not take its own sign-in"); /* not even a new one */
         s_access[0] = '\0';
     } else if (code == 429) {
-        s_rest_quota = strstr(body, "QUOTA_EXCEEDED") != NULL;
-        s_rest_until = plg_mono_ms() + (s_rest_quota ? QUOTA_MS : BREAK_MS);
+        if (!resting()) s_rest_n++; /* and not for each of several questions that were on their way */
+        int quota = strstr(body, "QUOTA_EXCEEDED") != NULL;
+        uint64_t ms = (uint64_t)(quota ? QUOTA_MS : BREAK_MS) << (s_rest_n > 9 ? 8 : s_rest_n - 1), until = plg_mono_ms() + (ms > BREAK_MAX_MS ? BREAK_MAX_MS : ms);
+        if (until > s_rest_until) {
+            s_rest_until = until;
+            s_rest_quota = quota;
+        }
         printf("[-] " ID ": %s\n", why_not());
         s_dirty = 1;
     } else if (code == 0 || code >= 500) {
@@ -1202,7 +1248,7 @@ static void fetch_done(int i, int what, uint64_t at, int code, const char *body,
     int bad = common_answer(code, body);
     if (code >= 200 && code < 300) {
         fine();
-        s_barred = 0;
+        s_barred = s_rest_n = 0;
     }
     if (what == P_COMMAND) {
         int gone = code == 404 && s_sent.what <= J_TOGGLE; /* a Play to a speaker that has left the list */
@@ -1229,15 +1275,17 @@ static void fetch_done(int i, int what, uint64_t at, int code, const char *body,
         if (code == 200) on_speakers(body);
         else if (code != 401) s_sp_due = plg_mono_ms() + MISSING_MS;
         else s_sp_due = 0;
-        if (code == 403) {
-            pair_end(0, "Spotify refuses. Is the account Premium, and in your app's User Management on developer.spotify.com?");
-        }
+        if (code == 403) pair_end(0, REFUSES);
         return;
     }
     if (code == 200 || code == 204) {
         on_now(code == 200 ? body : "{}", at);
         now_at_end();
-    } else if (code == 401) {
+    } else if (bad) { /* again as soon as that is allowed: with a new token, after the break, or see trouble() */
+        if (code == 403) {
+            trouble(REFUSES);
+            pair_end(0, REFUSES);
+        }
         s_now_due = 0;
     }
 }
@@ -1284,6 +1332,7 @@ static int work(int fd) {
         s_found_client[0] = s_found_typed[0] = '\0';
         inv_start(&s_inv);
     }
+    if (s_keep_at && now >= s_keep_at) sign_in_keep();
     if (s_pair_until && now >= s_pair_until) pair_end(0, s_trouble[0] ? s_trouble : "No answer from Spotify");
     for (int i = 0; i < FETCHES; i++) {
         if (s_fetch[i].fd < 0 || now - s_fetch[i].at <= ANSWER_MS) continue;
@@ -1335,6 +1384,7 @@ static int work(int fd) {
         if (reports && s_media < 0) sooner(&timeout, s_media_next, now);
     }
     if (s_ndev) sooner(&timeout, s_act_at + (s_pick[0] ? ACT_LOOK_MS : plg_event_on("activity_state") ? ACT_IDLE_MS : ACT_POLL_MS), now);
+    if (s_keep_at) sooner(&timeout, s_keep_at, now);
     if (s_scan.active) sooner(&timeout, s_scan.last + PLG_HOLD_DEADLINE_MS + 1, now);
     if (s_pair_until) sooner(&timeout, s_pair_until, now);
     if (is_wanted || s_qlen || s_seek || s_code[0]) sooner(&timeout, now + 200, now); /* what is due, see poll_next() and flush_out() */
@@ -1349,7 +1399,8 @@ int main(int argc, char **argv) {
     s_sock = fd;
     for (int i = 0; i < FETCHES; i++) s_fetch[i].fd = -1;
     s_now.elapsed = s_now.duration = -1;
-    snprintf(s_tmp, sizeof(s_tmp), "/tmp/" ID "-XXXXXX"); /* only this user can look into it */
+    mkdir("/tmp/plugins", 0755);
+    snprintf(s_tmp, sizeof(s_tmp), "/tmp/plugins/" ID ".XXXXXX"); /* only this user can look into it */
     if (!mkdtemp(s_tmp)) {
         perror("mkdtemp");
         return 1;
@@ -1379,8 +1430,6 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < FETCHES; i++) {
         fetch_close(i);
-        unlink(tmp_file('h', i));
-        unlink(tmp_file('d', i));
         unlink(tmp_file('s', i));
     }
     rmdir(s_tmp);

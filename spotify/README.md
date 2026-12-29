@@ -14,7 +14,8 @@ key goes to Spotify and from there to the speaker, which takes about a second.
    **Web API** if it asks what you use. Copy the app's **Client ID**. The Client Secret is not needed.
 2. Device Studio > Add Device > **Spotify Speaker**. Paste the Client ID and save.
 3. Press **Connect**. The answer has a link: open it in a browser and agree. The browser then ends on a page that does
-   not load. That is right: copy the address of that page.
+   not load. That is right: copy the address of that page. To sign in with another account than the one that owns the app,
+   add that account to the app's **User Management** on Spotify's developer site first: Spotify refuses it otherwise.
 4. Paste it into **Address after signing in**, save, and press **Connect** again, within 10 minutes. The answer lists the
    speakers that Spotify knows now.
 5. Set the speaker and save.
@@ -56,14 +57,18 @@ down. Put those keys on the device that sets the level in your room.
 
 - **A speaker that is missing.** Spotify lists a speaker only after it was used, and may forget it while it is off. `Play`
   waits up to 8 seconds for one that is starting. When it stays missing, pick it once in the Spotify app, or let the Hub
-  sign it in:
+  sign it in, see [A speaker that Spotify forgets](#a-speaker-that-spotify-forgets).
 - **Unnamed Speaker 1a2b**: Spotify lists some speakers without their name, only with an id. This is its beginning.
-- **How much it asks.** Spotify allows an account a number of questions a day, for all of your apps together, and
-  does not say how many. So the plugin asks nothing unless an activity with a Spotify Speaker runs, the app on a remote is
+- **How much it asks.** Spotify allows an account a number of questions, for all of your apps together, and
+  does not say how many or in what time. So the plugin asks nothing unless an activity with a Spotify Speaker runs, the app on a remote is
   open, or a key was pressed. Then it asks every 15 seconds while music plays and when a song ends, every 5 seconds while
   the app shows it, once a minute otherwise, and shortly after a key. After 4000 questions in a day it asks no more by
   itself; keys go on.
-- **When Spotify asks for a break** it gets one: 30 seconds, or 15 minutes when the day's limit is used up. Keys are refused
+- **Keys and other remotes.** What a key does depends on what plays, and somebody can have used a phone since the last look. So
+  a key that seems to have nothing to do looks first, and so does one that turns something around (`PlayPause`,
+  `ShuffleToggle`, `RepeatToggle`) when the last look is older than 5 seconds. That takes one more question.
+- **When Spotify asks for a break** it gets one: 30 seconds, or 15 minutes when its limit is used up, and twice as long with
+  each one in a row, up to 2 hours. Keys are refused
   meanwhile with a reason; only the pause at the end of an activity waits for up to 30 seconds.
 - **The sign-in** is kept in the plugin's data folder on the Hub, for the system user only. It is never on a command line and
   never in the log. The Hub's own `hub_fetch` talks to Spotify and checks its certificate.
@@ -123,5 +128,6 @@ apps in), and the questions and answers are described at the top of [app.h](app.
 
 ## Test
 
-`scripts/run_host_tests.sh` runs `test_fake_spotify.py` against a fake Spotify and a fake Hub, in nine parts: signing in and
-renewing it, the keys, several speakers, signing a speaker in, the app, its lists, how much is asked, trouble, and the limit of a day.
+`scripts/run_host_tests.sh` runs `test_fake_spotify.py` against a fake Spotify and a fake Hub, in ten parts: signing in and
+renewing it, the keys, several speakers, signing a speaker in, the app, its lists, how much is asked, trouble, the limit of a day,
+and a Hub that is still starting.

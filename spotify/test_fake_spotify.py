@@ -2,7 +2,7 @@
 """spotify against a fake Spotify and a fake Hub (its API on 127.0.0.1:18090 and its report socket). The plugin is
 built with the flags of scripts/run_host_tests.sh: short waits, and ./hub_fetch as the Hub's program for https.
 That one is a script here: it takes the options of the real one, and brings the question to the fake Spotify.
-Usage: test_fake_spotify.py <bin> <work> [sign|keys|speakers|wake|app|lists|budget|trouble|day]"""
+Usage: test_fake_spotify.py <bin> <work> [sign|keys|speakers|wake|app|lists|budget|trouble|day|late]"""
 import base64, hashlib, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
@@ -18,7 +18,8 @@ CLIENT, OTHER = '0123456789abcdef0123456789abcdef', 'fedcba9876543210fedcba98765
 JPG = open(HERE + '/test_cover.jpg', 'rb').read()
 A10, A6, PHONE = 'a10a10a10a10a10a10a10a10a10a10a10a10a10a', '6666666666666666666666666666666666666666', 'phone_-1'
 NONAME = '4780575ff5ab0b6082cbb32aa2612a7560227709'  # Spotify gives some speakers this for a name
-NAMES = {A10: 'DMP-A10', A6: 'DMP-A6', PHONE: 'Pat\'s "Phone"', NONAME: NONAME}
+ODD = 'a/../b?c=d'  # no id that may go into an address
+NAMES = {A10: 'DMP-A10', A6: 'DMP-A6', PHONE: 'Pat\'s "Phone"', NONAME: NONAME, ODD: 'Odd'}
 
 with open('hub_fetch', 'w') as f:
     f.write('''#!%s -IS
@@ -53,10 +54,11 @@ try:
 except (OSError, ValueError, IndexError):
     open(o['--status-file'], 'w').write('status=0\\nfingerprint=\\nsent=0\\nerror=connect\\n')
     sys.exit(1)
-open(o['--status-file'], 'w').write('status=%%d\\nfingerprint=ab\\nsent=1\\nerror=\\n' %% code)
+cut = b'\\r\\nX-Cut:' in head
+open(o['--status-file'], 'w').write('status=%%d\\nfingerprint=ab\\nsent=1\\nerror=%%s\\n' %% (code, 'the connection broke' if cut else ''))
 sys.stdout.buffer.write(data)
 sys.stdout.flush()
-sys.exit(0 if 200 <= code < 300 else 1)
+sys.exit(0 if 200 <= code < 300 and not cut else 1)
 ''' % (sys.executable, API_PORT))
 os.chmod('hub_fetch', 0o755)
 
@@ -81,6 +83,10 @@ ALBUMS = [{'added_at': 'x', 'album': {'id': sid(300 + i), 'name': 'Album %d' % i
 ARTISTS = [{'id': sid(5000 + i), 'name': 'Artist %03d' % i, 'followers': {'total': 9}} for i in range(130)]
 
 
+class Cut(bytes):
+    """The connection breaks after these"""
+
+
 class Spotify:
     def __init__(self):
         self.lock = threading.Lock()
@@ -93,7 +99,7 @@ class Spotify:
         self.info = {'status': 101, 'statusString': 'OK', 'version': '2.10.0', 'remoteName': 'DMP-A10', 'tokenType': 'accesstoken', 'clientID': 'b5b5', 'scope': 'streaming'}
         self.adds, self.add_answer, self.joins = [], {'status': 101, 'statusString': 'OK'}, True  # joins: a sign-in brings it into the list
         self.fail, self.lag, self.slow = {}, {}, 0   # fail: path -> (code, body, how often)
-        self.late = 0                    # what plays changes this long after a command
+        self.expires, self.denied = 3600, 0
         spot = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -104,6 +110,8 @@ class Spotify:
                 b = r if isinstance(r, bytes) else b'' if r is None else json.dumps(r, indent=2).encode()
                 try:
                     self.send_response(code)
+                    if isinstance(b, Cut):
+                        self.send_header('X-Cut', '1')
                     self.end_headers()
                     self.wfile.write(b)
                 except OSError:
@@ -151,7 +159,9 @@ class Spotify:
             return 400, {'error': 'invalid_client'}
         a = 'ACCESS-%d' % self.serial
         self.access.add(a)
-        r = {'access_token': a, 'token_type': 'Bearer', 'expires_in': 3600, 'scope': self.scope}
+        if self.expires < 3600:
+            threading.Timer(self.expires, lambda: self.access.discard(a)).start()
+        r = {'access_token': a, 'token_type': 'Bearer', 'expires_in': self.expires, 'scope': self.scope}
         if form['grant_type'] == 'authorization_code' or self.rotate:
             r['refresh_token'] = self.refresh
         return 200, r
@@ -177,6 +187,7 @@ class Spotify:
         if u.netloc != 'api.spotify.com':
             return 500, None
         if heads.get('Authorization', '')[7:] not in self.access:
+            self.denied += 1
             return 401, {'error': {'status': 401, 'message': 'The access token expired'}}
         with self.lock:
             return self.api(method, u.path[3:], q, body)
@@ -195,6 +206,10 @@ class Spotify:
 
     def device(self, i):
         return {'id': i, 'is_active': i == self.on, 'is_private_session': False, 'is_restricted': False, 'name': NAMES[i], 'type': 'Speaker', 'volume_percent': 40}
+
+    def player(self):
+        return {'device': self.device(self.on), 'shuffle_state': self.shuffle, 'smart_shuffle': False, 'repeat_state': self.repeat, 'timestamp': 1, 'context': {'uri': 'spotify:playlist:x', 'name': 'decoy'},
+                'progress_ms': int(self.pos() * 1000), 'item': self.item, 'currently_playing_type': 'track', 'is_playing': self.playing}
 
     def page(self, rows, q, most=50):
         n, at = int(q.get('limit', 20)), int(q.get('offset', 0))
@@ -234,10 +249,7 @@ class Spotify:
         if method != 'GET':
             return 405, None
         if path == '/me/player':
-            if not self.on:
-                return 204, None
-            return 200, {'device': self.device(self.on), 'shuffle_state': self.shuffle, 'smart_shuffle': False, 'repeat_state': self.repeat, 'timestamp': 1, 'context': {'uri': 'spotify:playlist:x', 'name': 'decoy'},
-                         'progress_ms': int(self.pos() * 1000), 'item': self.item, 'currently_playing_type': 'track', 'is_playing': self.playing}
+            return (200, self.player()) if self.on else (204, None)
         if path == '/me/player/devices':
             return 200, {'devices': [self.device(i) for i in self.devices] + [{'id': None, 'name': 'Restricted', 'is_restricted': True}]}
         if path == '/me/player/queue':
@@ -282,11 +294,18 @@ class Hub:
     def __init__(self):
         self.devices, self.caps = [], ['device_state', 'device_state_media']
         self.activity, self.activities, self.looks = '-1', [], 0
+        self.starting, self.told = 0, None    # until starting it answers 503; told: when it told its capabilities
         hub = self
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 hub.looks += self.path == '/api/activity'
+                if self.path == '/api/status':
+                    if time.time() < hub.starting:
+                        self.send_response(503)
+                        self.end_headers()
+                        return
+                    hub.told = hub.told or time.time()
                 b = json.dumps({'devices': hub.devices} if 'inventory' in self.path else {'activities': hub.activities} if self.path == '/api/activities'
                                else {'activity': hub.activity, 'state': 2} if self.path == '/api/activity' else {'capabilities': hub.caps}, indent=1).encode()
                 self.send_response(200)
@@ -327,7 +346,8 @@ def device(did, want, client=CLIENT, **more):
 
 
 sp, hub = Spotify(), Hub()
-hub.activities = [{'id': '1', 'name': 'BR', 'deviceIds': ['3', '7']}, {'id': '2', 'name': 'Office', 'deviceIds': ['3'], 'startSequence': [{'deviceId': '8', 'command': 'Play'}]}, {'id': '3', 'name': 'TV', 'deviceIds': ['3']}]
+hub.activities = [{'id': '1', 'name': 'BR', 'deviceIds': ['3', '7']}, {'id': '2', 'name': 'Office', 'deviceIds': ['3'], 'startSequence': [{'deviceId': '8', 'command': 'Play'}]}, {'id': '3', 'name': 'TV', 'deviceIds': ['3']},
+                  {'id': '4', 'name': 'BR 2', 'deviceIds': ['7']}]
 n_id = 0
 p = None
 
@@ -428,6 +448,29 @@ def mode(f):
     return os.stat(f).st_mode & 0o777
 
 
+def folders():
+    return [d for x in os.listdir('/tmp/plugins') if x.startswith('spotify.') and os.path.isdir(d := '/tmp/plugins/' + x)]
+
+
+def secrets():
+    """Its files with a part of the sign-in in them"""
+    r = []
+    for f in [d + '/' + x for d in folders() for x in os.listdir(d)]:
+        try:
+            r += [f] if re.search('ACCESS|REFRESH|c0de', open(f).read()) else []
+        except OSError:  # gone meanwhile
+            pass
+    return r
+
+
+def saved():
+    event('config_changed', files=['devices'])
+
+
+def looked():
+    return sp.asked('/v1/me/player')
+
+
 PART = sys.argv[3] if len(sys.argv) > 3 else os.environ.get('PART', '')  # none: all
 if PART in ('', 'sign'):
     print('Signing in')
@@ -460,6 +503,13 @@ if PART in ('', 'sign'):
     connect()
     time.sleep(2)
     check('and that address is not tried twice', len(sp.calls) == n)
+    hub.devices = [device('7', '', sign_in='http://127.0.0.1:8898/?code=cutwhilecopyingcutwhilecopying')]
+    saved()
+    check('a save alone tries an address', wait_for(lambda: len(sp.calls) == n + 1, 4))
+    time.sleep(.6)
+    m = connect()
+    check('and Connect then tells that it was wrong', not m['ok'] and 'did not take that address' in m['message'] and link(m) == q and len(sp.calls) == n + 1)
+    check('once', 'did not take' not in connect()['message'])
     hub.devices = [device('7', '', sign_in='http://127.0.0.1:8898/?code=' + sp.code_ok)]
     m = connect()
     check('the right one: signed in, and the speakers by name', not m['ok'] and 'Signed in. Now set the speaker' in m['message'] and 'DMP-A10, DMP-A6, Pat\'s "Phone".' in m['message'])
@@ -483,8 +533,14 @@ if PART in ('', 'sign'):
     print('Secrets')
     check('no token is on a command line', sp.args and not any('ACCESS' in a or 'REFRESH' in a or 'c0de' in a for a in sp.args))
     check('nor in the log', not p.logged('ACCESS') and not p.logged('REFRESH') and not p.logged('c0de'))
-    d = [x for x in os.listdir('/tmp') if x.startswith('spotify-')]
-    check('its files are for the user alone', len(d) == 1 and mode('/tmp/' + d[0]) == 0o700 and all(mode('/tmp/%s/%s' % (d[0], x)) == 0o600 for x in os.listdir('/tmp/' + d[0]) if x[0] != 's'))
+    sp.lag['/v1/me/player/devices'] = 1
+    p.clear_status()
+    p.send('', 'start_pair')
+    f = wait_for(secrets, 4)
+    check('its files are for the user alone, and where the Hub wants them', f and all(mode(x) == 0o600 for x in f) and len(folders()) == 1 and mode(folders()[0]) == 0o700)
+    p.status(8)
+    sp.lag.clear()
+    check('and hold no token after the answer', not secrets())
 
     print('Renewing it')
     sp.rotate = True
@@ -492,10 +548,33 @@ if PART in ('', 'sign'):
     m = connect()
     check('an access token that ended early: a new one', m['ok'])
     check('a new refresh token is kept at once', sp.refresh in open('p/data/sign-in').read())
+    os.mkdir('p/data/sign-in.tmp')  # so that it cannot be written
+    sp.access.clear()
+    m = connect()
+    check('one that cannot be kept: Connect says so', not m['ok'] and 'cannot save the sign-in' in m['message'] and 'the speaker was found' in m['message'] and sp.refresh not in open('p/data/sign-in').read())
+    os.rmdir('p/data/sign-in.tmp')
+    check('it is tried again', wait_for(lambda: sp.refresh in open('p/data/sign-in').read(), 4))
+    check('and then all is well', connect()['ok'])
     p.stop()
-    check('its files in /tmp are gone', not [x for x in os.listdir('/tmp') if x.startswith('spotify-')])
+    check('its files in /tmp are gone', not folders())
     start('activity_state,config_changed')
     check('and works after a restart', connect()['ok'])
+
+    print('An account that is not in the app\'s User Management')
+    sp.fail['/v1/me/player'] = (403, {'error': {'status': 403, 'message': 'User not registered in the Developer Dashboard'}}, 999)
+    p.stop()
+    start('activity_state,config_changed')
+    t = time.time()
+    m = connect()
+    check('Connect tells the reason at once', not m['ok'] and 'User Management' in m['message'] and time.time() - t < 3)
+    check('and so does the app', 'User Management' in str(app('now', seq=-1)))
+    t = time.time()
+    send('Play')
+    time.sleep(2.5)
+    check('a key does not ask again and again', 1 <= len(sp.asked(since=t)) <= 4)
+    sp.fail.clear()
+    check('it is asked again later', wait_for(lambda: isinstance(app('now', seq=-1), dict), 9))
+
     sp.refresh = None
     sp.access.clear()
     connect()
@@ -560,6 +639,41 @@ if PART in ('', 'keys'):
     check('ShuffleToggle', after(lambda: send('ShuffleToggle')) == [('shuffle', {'state': 'true'}, None)])
     check('and off again', after(lambda: send('ShuffleToggle')) == [('shuffle', {'state': 'false'}, None)])
     check('RepeatToggle: all, one, off', [after(lambda: send('RepeatToggle'))[0][1]['state'] for _ in range(3)] == ['context', 'track', 'off'])
+    check('a repeat that is too old is dropped', 'waited too long' in send('SeekForward', 'repeat', ts=int(time.monotonic() * 1000) - 1500)['reason'] and after(lambda: None) == [])
+    check('a hold whose release is lost ends by itself', after(lambda: send('FastForward', 'press'), 1.6) == [('next', {}, None)])
+
+    print('Somebody used a phone meanwhile')
+    def phone(first, then, key, wait=0, **more):
+        sp.set(**first)
+        time.sleep(1.5)  # what a command left to do
+        seen()
+        time.sleep(wait)
+        sp.set(**then)
+        return [g[0] for g in after(lambda: send(key, **more))]
+    here, there, off, on = {'on': A10}, {'on': A6, 'playing': True}, {'playing': False}, {'playing': True}
+    check('music started: Pause', phone({**here, **off}, on, 'Pause') == ['pause'])
+    check('music started: PowerOff', phone({**here, **off}, on, 'PowerOff') == ['pause'])
+    check('music paused: Play', phone({**here, **on}, off, 'Play') == ['play'])
+    check('music started: PlayPause pauses', phone({**here, **off}, on, 'PlayPause', 1.2) == ['pause'])
+    for key, does in (('Next', 'next'), ('Pause', 'pause'), ('ShuffleToggle', 'shuffle'), ('RepeatToggle', 'repeat'), ('SeekForward', 'seek')):
+        check('music moved here: ' + key, phone(there, here, key) == [does])
+    sp.set(**here, shuffle=True, playing=False)
+    seen()
+    time.sleep(1.2)
+    sp.set(shuffle=False)
+    check('shuffle turned off: ShuffleToggle turns it on', after(lambda: send('ShuffleToggle')) == [('shuffle', {'state': 'true'}, None)])
+    time.sleep(1.5)
+    seen()
+    n = len(looked())
+    check('a key with nothing to do costs one question', after(lambda: send('Pause')) == [] and len(looked()) - n <= 1)
+    sp.set(**there)
+    time.sleep(1.5)
+    seen()
+    n = len(looked())
+    check('a held key too', after(lambda: [send('FastForward', 'press')] + [(time.sleep(.12), send('FastForward', 'repeat')) for _ in range(15)] + [send('FastForward', 'release')], .3) == [] and len(looked()) - n <= 3)
+    check('and it says once that nothing plays', sum('Seek dropped' in x for x in open('p/plugin.log')) == 1)
+    sp.set(**here)
+
     check('a command of a plugin for speakers with a volume', all(not send(c)['ok'] for c in ('VolumeUp', 'Mute', 'PowerOn', 'Stop')))
     check('no speaker in the device', send('Play', want='')['reason'] == 'the device needs a speaker')
 
@@ -575,7 +689,7 @@ if PART in ('', 'speakers'):
     print('Two speakers')
     check('Next for the speaker that has no music is dropped', after(lambda: send('Next', want='DMP-A6')) == [])
     check('so is Pause', after(lambda: send('Pause', want='DMP-A6')) == [])
-    check('Shuffle says why', 'nothing plays' in send('ShuffleToggle', want='DMP-A6')['reason'])
+    check('so is Shuffle', after(lambda: send('ShuffleToggle', want='DMP-A6')) == [] and p.logged('Shuffle dropped: nothing plays'))
     check('Play brings the music there', after(lambda: send('Play', want='DMP-A6')) == [('', {}, {'device_ids': [A6], 'play': True})] and sp.on == A6)
     check('PowerOff of the one without music leaves it alone', after(lambda: send('PowerOff', want='DMP-A10')) == [] and sp.playing)
     check('PowerOff of the one that plays pauses it', after(lambda: send('PowerOff', want='DMP-A6')) == [('pause', {}, None)])
@@ -583,15 +697,30 @@ if PART in ('', 'speakers'):
 
     print('What Spotify tells too late')
     sp.set(on=A10, playing=True, at=10)
-    hub.shows('7', playing='playing')
-    seen()
+    hub.shows('7', playing='playing', timeout=8)
     sp.fail['/v1/me/player/pause'] = (204, None, 1)     # taken, but what plays does not show it yet
+    n = len(hub.reports)
+    wait_for(lambda: len(hub.reports) > n, 5)
     time.sleep(2.1)  # so that the next report does not wait
     n = len(hub.reports)
     send('Pause')
-    time.sleep(.7)
+    time.sleep(.5)
+    check('a look right after a command is not believed', app('now', seq=-1)['state'] == 1)
     check('a state from before the command is not believed', hub.shows('7', playing='paused', timeout=2) and all(next(s for s in r[1]['states'] if s['device'] == '7')['playing'] == 'paused' for r in hub.reports[n:]))
     check('but later it is', hub.shows('7', playing='playing', timeout=6))
+
+    sp.set(on=A10, playing=False)
+    hub.shows('7', playing='paused', timeout=6)
+    sp.fail['/v1/me/player/play'] = (204, None, 1)
+    send('Play')
+    time.sleep(1.6)
+    check('Pause after a Play that Spotify does not show yet', after(lambda: send('Pause')) == [('pause', {}, None)])
+    time.sleep(1.5)
+    seen()
+    t = time.time()
+    send('Next')
+    time.sleep(2)
+    check('a second look when Spotify has settled', any(.9 < c[0] - t < 1.9 for c in looked()) and len([c for c in looked() if c[0] > t]) == 2)
 
     print('A speaker that is not there')
     sp.set(on=A6, playing=True)
@@ -607,6 +736,10 @@ if PART in ('', 'speakers'):
     sp.devices.append(A10)
     check('and never comes later', after(lambda: hub.shows('7', available=True, timeout=8), 1.5) == [])
     sp.fail['/v1/me/player'] = (401, None, 1)
+    sp.devices = [A6, PHONE]
+    sp.set(on=A6, playing=True)
+    hub.shows('7', available=False, timeout=8)
+    check('Pause ends a Play that still waits', after(lambda: (send('Play'), time.sleep(.3), send('Pause'), sp.devices.append(A10)), 2.2) == [])
     check('an answer 401: asked again with a new token', hub.shows('7', available=True) and after(lambda: send('Play'), 2)[-1:] == [('', {}, {'device_ids': [A10], 'play': True})])
     sp.access.clear()
     check('a command with an old token: once more, and only once', [g[0] for g in after(lambda: send('Pause'), 2)] in (['pause'], ['pause', 'pause']) and not sp.playing)
@@ -710,7 +843,7 @@ if PART in ('', 'app'):
     hub.activity = '1'
     hub.devices = [device('7', 'dmp-a10'), device('8', 'DMP-A6')]
     sp.set(on=A10, item=FEAR[2], playing=False, at=83)
-    sp.devices = [A10, A6, PHONE, NONAME]
+    sp.devices = [A10, A6, PHONE, NONAME, ODD]
     start('activity_state,config_changed')
     time.sleep(.3)
     print('What plays')
@@ -737,13 +870,18 @@ if PART in ('', 'app'):
     check('it comes in parts, and is small', first['w'] == first['h'] and first['w'] <= 92 and 500 < len(data) < 8192)
     pics = [c for c in sp.calls if '/image/' in c[2]]
     check('one question for it, for the size that fits', len(pics) == 1 and '/300-' in pics[0][2])
+    was = sp.item
+    sp.set(item={**was, 'album': {'name': 'x', 'images': [{'width': 300, 'url': u} for u in ('https://i.scdn.co/a b', 'https://i.scdn.co/"', 'http://i.scdn.co/a', 'https://i.scdn.co/\n')]}})
+    check('an address of another form is none', wait_for(lambda: (x := app('now', seq=-1))['album'] == 'x' and x, 4)['img'] == '')
+    sp.set(item=was)
+    wait_for(lambda: app('now', seq=-1)['img'] == key, 4)
     check('a picture that nothing has', app('cover', key='1234', at=0) == 'no such picture now')
 
     print('Speakers')
     d = app('players', seq=-1)
     check('the one of the activity first; one without a name can be told from others', [x['n'] for x in d['players']] == ['DMP-A10', 'DMP-A6', 'Pat\'s "Phone"', 'Unnamed Speaker 4780'] and d['pick'] == ten and d['players'][0]['s'] == 2 and d['players'][1]['t'] == '' and d['n'] == 4)
     check('unchanged: nothing', set(app('players', seq=d['seq'])) == {'seq'})
-    six = d['players'][1]['i']
+    six, phone = d['players'][1]['i'], d['players'][2]['i']
     check('a choice moves nothing', after(lambda: app('pick', id=six)) == [])
     e = app('now', seq=-1)
     check('it shows where the music is', e['player'] == 'DMP-A6' and e['state'] == 0 and e['on'] == 'DMP-A10' and 'title' not in e and e['at'] == -1)
@@ -757,7 +895,18 @@ if PART in ('', 'app'):
     check('a chosen one that is gone stays chosen: no other speaker gets its keys', e and e['want'] == 'DMP-A6' and after(lambda: send('Play'), 3.2) == [])
     sp.devices.append(A6)
     check('PowerOff ends the choice, and pauses only what plays', after(lambda: send('PowerOff')) == [] and app('now', seq=-1)['player'] == 'DMP-A10')
-    app('pick', id=six)
+    app('pick', id=phone)
+    check('it is chosen', app('now', seq=-1)['player'] == 'Pat\'s "Phone"')
+    activity('4')
+    time.sleep(.3)
+    check('another activity with the same device: its own speaker again', app('now', seq=-1)['player'] == 'DMP-A10')
+    app('pick', id=phone)
+    activity('-1')
+    time.sleep(.3)
+    check('and none when the activity ends', 'player' not in app('now', seq=-1))
+    activity('1')
+    time.sleep(.3)
+    app('pick', id=phone)
     activity('2')
     time.sleep(.3)
     check('another activity has its own speaker', app('now', seq=-1)['player'] == 'DMP-A6' and app('now', seq=-1)['keys'] == 1)
@@ -963,17 +1112,47 @@ if PART in ('', 'trouble'):
     activity('1')
     hub.shows('7', playing='playing')
     sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'Too many requests', 'reason': 'QUOTA_EXCEEDED'}}, 1)
-    check('the daily limit: the app says until when', wait_for(lambda: isinstance(m := app('now', seq=-1), str) and re.fullmatch(r"Spotify's daily limit is used up\. Next try at \d+:\d\d [AP]M", m), 4))
+    check('the daily limit: the app says until when', wait_for(lambda: isinstance(m := app('now', seq=-1), str) and re.fullmatch(r"Spotify's limit is used up\. Next try at \d+:\d\d [AP]M", m), 4))
     t = time.time()
-    check('a key too', 'daily limit' in send('Pause')['reason'])
+    check('a key too', 'limit is used up' in send('Pause')['reason'])
     time.sleep(2)
     check('nothing is asked meanwhile', not [c for c in sp.calls if c[0] > t])
     check('then it goes on', wait_for(lambda: isinstance(app('now', seq=-1), dict), 4))
     sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1)
     check('a short break is not called that', wait_for(lambda: 'asks for a break' in str(app('now', seq=-1)), 4))
-    check('PowerOff waits until it is over', after(lambda: send('PowerOff'), 3) == [('pause', {}, None)])
+    check('PowerOff waits until it is over', after(lambda: send('PowerOff'), 4.5) == [('pause', {}, None)])
+    hub.shows('7', playing='paused')
+
+    def gaps(n):
+        t = time.time()
+        wait_for(lambda: len([c for c in looked() if c[0] > t]) > n, 14)
+        r = [c[0] for c in looked() if c[0] > t]
+        return [round(b - a, 1) for a, b in zip(r, r[1:])][:n]
+    sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 2)
+    g = gaps(2)
+    check('a second one in a row is twice as long', len(g) == 2 and 2.8 < g[0] < 4 and 5.8 < g[1] < 7)
+    sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1)
+    g = gaps(1)
+    check('after an answer it is short again', g and 2.8 < g[0] < 4)
 
     print('Trouble')
+    sp.fail['/v1/me/player'] = (503, b'<html>', 4)
+    g = gaps(4)
+    check('no answer: soon again, then slower and slower', len(g) == 4 and .4 < g[0] < 1 and all(b > 1.5 * a for a, b in zip(g, g[1:])))
+    p.log.truncate(0)
+    sp.set(playing=True, at=10)
+    hub.shows('7', playing='playing', timeout=8)
+    time.sleep(2.1)
+    n = len(hub.reports)
+    whole = json.dumps(sp.player())
+    sp.fail['/v1/me/player'] = (200, Cut(whole[:whole.index('"is_playing"')].encode()), 1)
+    check('an answer that breaks off is none', wait_for(lambda: not sp.fail['/v1/me/player'][2], 5) and not time.sleep(2.5) and all(r[1]['states'][0]['playing'] == 'playing' for r in hub.reports[n:]))
+    sp.fail['/v1/me/player/devices'] = (200, b'{"devices":[}]}', 1)
+    connect()
+    ok = isinstance(app('now', seq=-1), dict)
+    check('a broken list does not hang it', ok)
+    if not ok:
+        p.proc.kill()  # it would not end by itself
     sp.fail['/v1/me/player'] = (503, b'<html>', 3)
     app('now', seq=-1)
     time.sleep(1)
@@ -1019,6 +1198,21 @@ if PART in ('', 'day'):
     sp.set(on=A10, item=FEAR[0], playing=True, at=10)
     start('activity_state,config_changed')
     print('A day has an end')
+    def busy(until):
+        t = time.time()
+        while time.time() - t < 60 and not until(d := app('now', seq=-1)):
+            if isinstance(d, dict):
+                app('open', h='queue', player=d.get('pid', ''), at=0, n=1)
+            time.sleep(.1)
+    busy(lambda d: len(sp.asked()) > 105)
+    time.sleep(1.6)
+    seen()
+    sp.set(at=217.4)
+    t = time.time()
+    time.sleep(6.5)
+    a = [c[0] - t for c in looked() if c[0] > t]
+    check('after half of it: every 4 s here, also while it plays', a and a[0] > 3)
+    check('but the end of a song is seen', len(a) > 1 and a[1] - a[0] < 2.9)
     t = time.time()
     while time.time() - t < 60 and 'enough for today' not in str(app('now', seq=-1)):
         d = app('now', seq=-1)
@@ -1031,6 +1225,35 @@ if PART in ('', 'day'):
     check('ends the questions', not sp.asked(since=t))
     sp.set(playing=True)
     check('but not the keys', after(lambda: send('PowerOff'), 1.5) == [('pause', {}, None)] or [g[0] for g in last] == ['pause'])
+
+if PART in ('', 'late'):
+    if p:
+        p.stop()
+    signed_in()
+    hub.activity = '1'
+    hub.devices = [device('7', 'dmp-a10')]
+    sp.devices = [A10, A6, PHONE]
+    sp.set(on=A10, item=FEAR[0], playing=True, at=10)
+    hub.told = None
+    hub.starting = time.time() + 4
+    start('activity_state,config_changed')
+    print('A Hub that is still starting')
+    check('the state comes before the Hub tells what it takes', hub.shows('7', playing='playing') and 'title' not in hub.state('7'))
+    wait_for(lambda: hub.told, 14)
+    check('then the song goes out at once', hub.shows('7', title='I Zimbra') and next(t for t, r in hub.reports if any(s.get('title') for s in r['states'])) - hub.told < .6)
+    print('An access token is renewed before it ends')
+    p.stop()
+    sp.expires, sp.denied, n = 4, 0, len(sp.calls)
+    start('activity_state,config_changed')
+    time.sleep(9)
+    check('Spotify never had to refuse one', len([c for c in sp.calls[n:] if c[2] == '/api/token']) >= 4 and not sp.denied)
+    print('The last device goes')
+    hub.devices = []
+    saved()
+    check('one report without any', wait_for(lambda: not hub.reports[-1][1]['states'], 5))
+    n = len(hub.reports)
+    time.sleep(4)
+    check('and no more', len(hub.reports) == n)
 
 check('it ends when it is told to', p.stop() == 0)
 print('%d failures' % len(failures))

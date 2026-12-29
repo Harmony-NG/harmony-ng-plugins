@@ -87,7 +87,7 @@ static int yes(const char *obj, const char *key) {
 static const char *item(const char *arr, const char *prev) {
     if (!arr || *arr != '[') return NULL;
     const char *p = space(prev ? skip(prev) : arr + 1);
-    return *p && *p != ']' ? p : NULL;
+    return *p && *p != ']' && *p != '}' ? p : NULL; /* skip() does not get past a '}' */
 }
 
 /* An item that is a string */
