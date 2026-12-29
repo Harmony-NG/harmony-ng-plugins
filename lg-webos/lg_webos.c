@@ -69,7 +69,13 @@
 #ifndef TRY_MS /* a TV that starts took 4 to 8 s until the TLS handshake worked */
 #define TRY_MS 12000
 #endif
+#ifndef REGISTER_MS /* a TV that has a key for the Hub answers the registration in this time */
 #define REGISTER_MS 15000
+#endif
+#ifndef LATE_MS /* a ping not answered for so long: "on" is not repeated as if it were fresh */
+#define LATE_MS 2000
+#endif
+#define RESUME_MS 300 /* the TV answers again: what it said meanwhile comes first */
 #define VOL_WAIT_MS 500 /* the first report of a connection waits so long for the volume, and for the app */
 #define APP_EMPTY_MS 3000 /* no app at all: between two (2.1 s seen); then not known */
 #define NAME_AGAIN_MS 60000 /* an app without a name is asked for again, when it is seen again */
@@ -92,6 +98,8 @@ static struct {
     int signed_failed;   /* this TV refused the signed manifest: send the unsigned one */
     int prefer_ws;       /* wss did not work on this TV: try ws first */
     char pointer_url[256];
+    int prompt;          /* it shows its accept prompt: that waits for the user */
+    uint64_t open_ms;
 } s_tv;
 static struct { char host[64]; uint64_t until_ms; } s_pair;
 static struct {
@@ -139,6 +147,7 @@ static struct {
     int blocked;                /* the TV wants to pair again: not without the user */
     uint64_t up_ms, asked_ms, ping_ms; /* subscribed; state read last; ping not answered yet, 0 none */
     int tries;
+    uint64_t resume_ms;         /* no report before, after a late answer */
     uint64_t next_ms;           /* the next attempt to connect */
     pid_t pid;                  /* a child finds out whether the TV takes connections */
     uint64_t try_end_ms;
@@ -150,6 +159,7 @@ static inv_t s_inv = { .fd = -1 };
 static struct { char host[64]; hdev_t dev[MAX_DEVS]; int n; } s_new; /* the device list being read */
 
 static void live_lost(void);
+static void live_later(void);
 static void live_subscribe(void);
 static void live_message(const char *msg, int ok);
 static void live_volume(const char *msg, int ok);
@@ -171,7 +181,7 @@ static void tv_close(void) {
     s_live.opened = 0;
     ws_close(&s_pws);
     ws_close(&s_ws);
-    s_tv.registered = 0;
+    s_tv.registered = s_tv.prompt = 0;
     s_tv.pointer_url[0] = '\0';
     s_tv.host[0] = '\0';
 }
@@ -260,6 +270,7 @@ static void on_msg(const char *msg) {
     } else if (strcmp(type, "response") == 0 && strcmp(id, "register_0") == 0) {
         char pt[16];
         plg_json_str(msg, "pairingType", pt, sizeof(pt));
+        if (strcmp(pt, "PROMPT") == 0) s_tv.prompt = 1;
         if (strcmp(pt, "PROMPT") == 0) printf("[*] " ID ": %s asks to accept the Hub: choose Accept on the TV\n", s_tv.host);
         if (strcmp(pt, "PROMPT") == 0 && s_live.opened && !s_pair.host[0]) {
             /* nobody asked for this connection: no prompt again and again */
@@ -327,7 +338,26 @@ static int tv_open(const char *host) {
         s_tv.host[0] = '\0';
         return -1;
     }
+    s_tv.open_ms = plg_mono_ms();
     return 0;
+}
+
+static int has_key(const char *host) {
+    char key[80] = "", path[200];
+    key_path(host, path, sizeof(path));
+    plg_read_file(path, key, sizeof(key));
+    return key[0] != '\0';
+}
+
+/* A TV that has a key and leaves the registration without an answer, whoever opened the connection: closed, or
+ * nothing would open a new one. Not while it asks the user. */
+static void register_step(void) {
+    if (s_ws.fd < 0 || s_tv.registered || s_tv.prompt || s_pair.host[0] || plg_mono_ms() - s_tv.open_ms < REGISTER_MS ||
+        !has_key(s_tv.host)) return;
+    printf("[-] " ID ": %s does not answer the registration, closing the connection\n", s_tv.host);
+    int live = live_is(s_tv.host);
+    tv_close();
+    if (live) live_later();
 }
 
 /* Registered connection to host. 0 when the TV takes requests; -1 when it is off the network,
@@ -846,13 +876,6 @@ static void try_start(void) {
     _exit(2);
 }
 
-static int has_key(const char *host) {
-    char key[80] = "", path[200];
-    key_path(host, path, sizeof(path));
-    plg_read_file(path, key, sizeof(key));
-    return key[0] != '\0';
-}
-
 /* Keeps the connection, called from the main loop */
 static void live_step(void) {
     if (!s_live.host[0]) return;
@@ -866,14 +889,11 @@ static void live_step(void) {
 
     if (s_ws.fd >= 0 && live_is(s_tv.host)) {
         try_stop();
-        if (!s_live.sub) { /* the registration is on its way, or the TV shows its prompt for the user */
-            if (s_live.opened && now - s_live.up_ms >= REGISTER_MS && !s_pair.host[0]) {
-                tv_close();
-                live_later();
-            }
-            return;
+        if (!s_live.sub) return; /* the registration is on its way, or the TV shows its prompt for the user */
+        if (s_live.ping_ms && s_ws.last_rx_ms >= s_live.ping_ms) {
+            if (now - s_live.ping_ms >= LATE_MS) s_live.resume_ms = now + RESUME_MS;
+            s_live.ping_ms = 0;
         }
-        if (s_live.ping_ms && s_ws.last_rx_ms >= s_live.ping_ms) s_live.ping_ms = 0;
         if (s_live.ping_ms && now - s_live.ping_ms >= PONG_MS) {
             printf("[-] " ID ": %s does not answer any more, connecting again\n", s_live.host);
             tv_close();
@@ -1009,6 +1029,9 @@ static uint64_t report_at(void) {
     uint64_t at = s_live.dirty ? 0 : s_live.reported_ms + HEARTBEAT_MS;
     if (at < s_live.hold_ms) at = s_live.hold_ms;
     if (at < s_live.hold_in_ms) at = s_live.hold_in_ms;
+    /* silent: it may have changed. A TV that is off does fall silent */
+    if (s_live.power == PW_ON && s_live.ping_ms && plg_mono_ms() - s_live.ping_ms >= LATE_MS) return UINT64_MAX;
+    if (at < s_live.resume_ms) at = s_live.resume_ms;
     if (at < s_live.vol_wait_ms) at = s_live.vol_wait_ms;
     if (at < s_live.app_wait_ms) at = s_live.app_wait_ms;
     return s_live.reported_ms && at < s_live.reported_ms + REPORT_GAP_MS ? s_live.reported_ms + REPORT_GAP_MS : at;
@@ -1217,6 +1240,7 @@ int main(int argc, char **argv) {
         if (s_pair.host[0] && plg_mono_ms() > s_pair.until_ms) pair_end(0, "No answer on the TV: choose Accept when it asks, then pair again");
         if (pr > 0 && (pfd[0].revents & POLLIN) && plg_recv(fd, buf, sizeof(buf), 0) > 0) handle(buf);
         input_step();
+        register_step();
         if (s_inv.fd >= 0 && inv_step(&s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) inv_done();
         live_step();
         if (reports && plg_mono_ms() >= report_at()) report(fd);

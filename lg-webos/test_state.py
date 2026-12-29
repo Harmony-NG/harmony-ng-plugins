@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """lg-webos: the power, volume, input and app reported to the Hub, against a fake webOS TV on 127.0.0.1:3001 and a fake Hub.
 The messages of the TV are those of an LG G4 (OLED77G45LW, webOS 26), its waits are shorter. Built with
-short times, see scripts/run_host_tests.sh. PART=power, volume or input:
-one of them. Usage: test_state.py <binary> <work dir>"""
+short times, see scripts/run_host_tests.sh. PART=power, volume,
+input or together (all four, over a network that fails): one of them. Usage: test_state.py <binary> <work dir>"""
 import http.server, json, os, socket, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import FakeWsServer, Plugin, check, failures, wait_for  # noqa: E402
@@ -81,10 +81,11 @@ class TV:
         self.volume, self.vsubs, self.vreads = vol(12), [], []
         self.app, self.asubs, self.areads = app(HDMI[2]), [], []
         self.names, self.asked, self.ports, self.listed = dict(TITLES), [], ports(), []
+        self.buttons, self.toasts, self.switches = [], [], False  # switches: tv/switchInput works
         self.srv = None
 
-    def start(self):
-        self.srv = FakeWsServer(3001, WORK, tls=True, on_text=self.on_text)
+    def start(self, port=3001):
+        self.srv = FakeWsServer(port, WORK, tls=True, on_text=self.on_text)
 
     def stop(self):
         """Off the network"""
@@ -98,6 +99,7 @@ class TV:
 
     def on_text(self, c, text):
         if not text.startswith('{'):
+            self.buttons.append(text.split('name:')[1].split()[0])  # the pointer socket
             return
         m = json.loads(text)
         reply = lambda payload, kind='response', **more: c.send(dict({'type': kind, 'id': m['id'], 'payload': payload}, **more))
@@ -148,6 +150,12 @@ class TV:
                 reply({}, 'error', error='401 insufficient permissions')
             else:
                 reply(self.ports)
+        elif m['uri'].endswith('createToast'):
+            self.toasts.append(m['payload']['message'])
+            reply({'returnValue': True})
+        elif m['uri'].endswith('switchInput') and self.switches:
+            reply({'returnValue': True})
+            self.show('com.webos.app.' + m['payload']['inputId'].replace('_', '').lower())
         elif m['uri'].endswith('getPointerInputSocket'):
             reply({'returnValue': True, 'socketPath': 'wss://192.168.99.99:3001/resources/abc/netinput.pointer.sock'})
         else:
@@ -173,11 +181,80 @@ class TV:
         return [u for t, u in self.uris if t > since and u.endswith(end)]
 
 
+class Relay:
+    """The network between the plugin (127.0.0.1:3001) and the TV (port). go cleared: silent, what is sent is
+    kept, new connections hang. cut(): all closed. down(): off the network, up(): back. delay(n): seconds until
+    the nth connection since up() is passed on"""
+    def __init__(self, port):
+        self.port, self.go, self.pairs, self.opened, self.delay = port, threading.Event(), [], [], lambda n: 0
+        self.up()
+
+    def up(self):
+        self.go.set()
+        self.n = 0
+        self.srv = socket.create_server((HOST, 3001))
+        threading.Thread(target=self._accept, args=(self.srv,), daemon=True).start()
+
+    def _accept(self, srv):
+        while True:
+            try:
+                a, _ = srv.accept()
+            except OSError:
+                return
+            self.opened.append(time.monotonic())
+            threading.Thread(target=self._serve, args=(a, self.n), daemon=True).start()
+            self.n += 1
+
+    def _serve(self, a, n):
+        self.pairs.append((a, a))
+        time.sleep(self.delay(n))
+        self.go.wait()
+        try:
+            b = socket.create_connection((HOST, self.port))
+        except OSError:
+            a.close()
+            return
+        self.pairs.append((a, b))
+        threading.Thread(target=self._pass, args=(a, b), daemon=True).start()
+        self._pass(b, a)
+
+    def _pass(self, a, b):
+        try:
+            while True:
+                d = a.recv(65536)
+                self.go.wait()
+                if not d:
+                    break
+                b.sendall(d)
+        except OSError:
+            pass
+        for x in (a, b):
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def cut(self):
+        pairs, self.pairs = self.pairs, []
+        for x in {x for p in pairs for x in p}:
+            try:
+                x.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self.go.set()
+
+    def down(self):
+        self.srv.shutdown(socket.SHUT_RDWR)
+        self.srv.close()
+        self.cut()
+
+
 class Hub(http.server.BaseHTTPRequestHandler):
-    devices, asked = [], 0
+    devices, asked, times = [], 0, []
 
     def do_GET(self):
         Hub.asked += 1
+        Hub.times.append(time.monotonic())
         body = json.dumps({'devices': Hub.devices}).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
@@ -882,12 +959,270 @@ def test_input():
     check('stops on SIGTERM', rc == 0)
 
 
-for name, part in (('power', test_power), ('volume', test_volume), ('input', test_input)):
+def test_together():
+    tv.start(3901)
+    net = Relay(3901)
+    Hub.devices = [device('1', inputs=[('Apple TV', 'HDMI 1'), ('Soundbar', 'HDMI 2'), ('Films', 'app:netflix')])]
+    os.makedirs(os.path.join(WORK, 'data'), exist_ok=True)
+    with open(os.path.join(WORK, 'data', 'key-' + HOST), 'w') as f:
+        f.write(KEY)
+    p = start()
+    cfg = {'host': HOST, 'mac': '00:11:22:33:44:55'}
+    OFF, GONE = ('off', None, None, None), ('unknown', None, None, None)
+
+    def states(since=0.0):
+        """(power, volume, input, app) of the reports, each once in a row"""
+        got = [tuple(m['states'][0][k] for k in ('power', 'volume', 'input', 'app')) for t, m in list(reports) if t > since]
+        return [x for n, x in enumerate(got) if not n or got[n - 1] != x]
+
+    def is_now(x, timeout=3.0):
+        return wait_for(lambda: states()[-1:] == [x], timeout)
+
+    def on_tv(state=ACTIVE, i=HDMI[2], v=12, output='tv_speaker'):
+        """What the TV will answer; nothing is told"""
+        tv.state, tv.app, tv.volume = state, app(i), vol(v, output)
+
+    def pause():
+        time.sleep(1.2)
+        return time.monotonic()
+
+    def subs():
+        """Subscriptions: the same number of each kind"""
+        return len(tv.subs) if len(tv.subs) == len(tv.vsubs) == len(tv.asubs) == len(tv.listed) else -1
+
+    try:
+        A = ('on', 0.12, 'Soundbar', None)
+        check('all four in the first report', wait_for(lambda: reports, 8) and states() == [A] and subs() == 1)
+
+        # ---- silence that ends before the connection is given up
+        pause()
+        n, c, t = subs(), len(net.opened), time.monotonic()
+        net.go.clear()
+        tv.show(HDMI[1])
+        tv.say_volume(vol(20))
+        time.sleep(4.8)
+        late = [round(x - t, 1) for x, _ in reports if x > t + 1.6]
+        check('silent TV: the old state is not repeated as if it were fresh %s' % late, not late)
+        t = time.monotonic()
+        net.go.set()
+        B = ('on', 0.2, 'Apple TV', None)
+        check('it answers again: reported soon, the changes together', is_now(B, 1.5) and states(t) == [B])
+        time.sleep(1.5)
+        check('the same connection and subscriptions', subs() == n and len(net.opened) == c)
+        t = time.monotonic()
+        for _ in range(4):
+            net.go.clear()
+            time.sleep(0.3)
+            net.go.set()
+            time.sleep(0.3)
+        time.sleep(1)
+        check('short hiccups: nothing happens', states(t) in ([], [B]) and subs() == n and len(net.opened) == c)
+
+        # ---- a connection that is closed
+        t = pause()
+        on_tv(i='netflix', v=30)
+        net.cut()
+        C = ('on', 0.3, 'Films', 'Netflix')
+        check('closed: connected again at once', wait_for(lambda: len(net.opened) > c, 0.8))
+        check('all four new in the first report, nothing else', is_now(C) and states(t) == [C] and subs() == n + 1)
+        old = tv.subs[-1], tv.vsubs[-1], tv.asubs[-1], tv.asked[-1]
+        for i in range(5):
+            on_tv(i=HDMI[1 + i % 2], v=40 + i)
+            net.cut()
+            time.sleep(0.7)
+        D = ('on', 0.44, 'Apple TV', None)
+        check('five in a row: the last state', is_now(D, 6))
+        time.sleep(1.5)
+        ids = [x[2] for x in tv.subs + tv.vsubs + tv.asubs]
+        check('one connection, no id twice, never off', subs() > 0 and len(set(ids)) == len(ids) and 'off' not in powers()
+              and len([1 for c in tv.srv.open_conns() if c is tv.subs[-1][1]]) == 1)
+
+        # ---- old and double messages
+        t = pause()
+        c = tv.subs[-1][1]
+        for (_, _, i, *_), payload in zip(old, (STANDBY, vol(99), app(HDMI[2]), named('netflix', 'Wrong'))):
+            c.send({'type': 'response', 'id': i, 'payload': payload})
+        time.sleep(2.2)
+        check('old ids of all four: nothing', states(t) == [D])
+        t = pause()
+        for _ in range(30):
+            tv.say(ACTIVE)
+            tv.say_volume(vol(44))
+            tv.show(HDMI[1])
+        time.sleep(1.5)
+        check('90 messages that say the same: no report for them (%d)' % len(powers(t)), len(powers(t)) <= 1 and states(t) in ([], [D]))
+
+        # ---- silence for longer
+        n, t = subs(), pause()
+        net.go.clear()
+        check('silent for long: not known, all of it, never off', is_now(GONE, 14) and states(t) == [D, GONE] or states(t) == [GONE])
+        on_tv(i=HDMI[2], v=50)
+        t = pause()
+        net.go.set()
+        E = ('on', 0.5, 'Soundbar', None)
+        check('back: all four in the first report', is_now(E, 8) and states(t)[-1:] == [E] and set(states(t)) <= {GONE, E})
+        time.sleep(1)
+        check('one new set of subscriptions', subs() == n + 1)
+
+        # ---- lost on the way to off and to on
+        t = pause()
+        for x in G4_OFF[:2]:
+            tv.say(x)
+        on_tv(STANDBY, '', 0)
+        net.cut()
+        check('cut while shutting down: off when the TV says so', is_now(OFF, 5) and states(t) == [OFF])
+        t = pause()
+        tv.say(G4_ON[0])
+        on_tv(ACTIVE, HDMI[1], 15)
+        net.cut()
+        F = ('on', 0.15, 'Apple TV', None)
+        check('cut while starting: on, all four', is_now(F, 5) and states(t) == [F])
+
+        # ---- long standby
+        for x in G4_OFF + [STANDBY]:
+            tv.say(x)
+        ok = is_now(OFF)
+        tv.show('')
+        tv.say(G4_SUSPEND)
+        t = pause()
+        net.go.clear()
+        time.sleep(9)
+        net.down()
+        time.sleep(5)
+        times = [x for x, m in reports if x > t]
+        check('long standby, silent, then off the network: off all the time', ok and states(t) == [OFF]
+              and max(b - a for a, b in zip([t] + times, times + [time.monotonic()])) < 2.6)
+        t = time.monotonic()
+        on_tv(STANDBY, '', 0)
+        n = subs()
+        net.up()
+        ok = wait_for(lambda: subs() > n, 5)
+        time.sleep(2.5)
+        check('back on the network, but in standby: stays off', ok and states(t) == [OFF])
+        net.down()
+        time.sleep(3)
+        check('and gone again: stays off', states(t) == [OFF])
+
+        # ---- an activity wakes it: power on, and an input
+        t = time.monotonic()
+        p.send('PowerOn', config=cfg)
+        p.send('HDMI 1', config=cfg)
+        sent = time.monotonic()
+        time.sleep(1.2)
+        check('PowerOn and HDMI 1: the old state is not their result', not powers(sent))
+        tv.switches, tv.register = True, 'refuse'
+        on_tv(G4_ON[0], HDMI[2], 15)
+        net.up()
+        time.sleep(1.5)
+        tv.register = 'ok'
+        ok = wait_for(lambda: subs() > n + 1, 8)
+        time.sleep(0.5)
+        check('it starts: not on yet', ok and 'on' not in powers(t))
+        for x in G4_ON[1:] + [ACTIVE]:
+            tv.say(x)
+        check('on, and then on the input asked for', is_now(F, 15) and [x for x in states(t) if x != OFF] in
+              ([F], [('on', 0.15, 'Soundbar', None), F]))
+        tv.switches = False
+        time.sleep(5)  # the plugin looks once more whether the input stays
+
+        # ---- commands around a drop
+        n = subs()
+        p.send('toast:1', config=cfg)
+        wait_for(lambda: tv.toasts, 2)
+        net.cut()
+        p.send('toast:2', config=cfg)
+        p.send('Home', config=cfg)
+        t = time.monotonic()
+        wait_for(lambda: '2' in tv.toasts and tv.buttons, 5)
+        print('  info: two commands right after the connection closed, at the TV: %.2f s' % (time.monotonic() - t))
+        p.send('toast:3', config=cfg)
+        p.send('Back', config=cfg)
+        wait_for(lambda: '3' in tv.toasts, 3)
+        net.go.clear()
+        p.send('toast:4', config=cfg)
+        time.sleep(0.4)
+        net.go.set()
+        ok = wait_for(lambda: '4' in tv.toasts, 3)
+        time.sleep(1)
+        check('commands before, in and after a drop: each once', ok and tv.toasts == ['1', '2', '3', '4'] and tv.buttons == ['HOME', 'BACK'])
+        check('one more set of subscriptions', subs() == n + 1)
+        t = pause()
+        p.send('PowerOff', config=cfg)
+        wait_for(lambda: tv.got('turnOff', t), 2)
+        on_tv(STANDBY, '', 0)
+        net.cut()
+        check('PowerOff, and the connection closes: off when the TV says so, sent once', is_now(OFF, 5) and states(t) == [OFF]
+              and len(tv.got('turnOff', t)) == 1)
+        on_tv(ACTIVE, HDMI[1], 15)
+        tv.say(ACTIVE)
+        tv.show(HDMI[1])
+        tv.say_volume(vol(15))
+        is_now(F)
+
+        # ---- a command opens the connection, and the TV does not answer the registration
+        n, t = subs(), pause()
+        tv.register = 'silent'
+        net.cut()
+        p.send('Home', config=cfg)
+        time.sleep(3.6)
+        tv.register = 'ok'
+        check('a registration without an answer, for a command: given up, connected again', wait_for(lambda: subs() > n, 7))
+        is_now(F, 5)
+        n, t = len(tv.registers), pause()
+        tv.register = 'prompt'
+        net.cut()
+        p.send('Home', config=cfg)
+        ok = wait_for(lambda: len(tv.registers) == n + 1, 3)
+        time.sleep(7)
+        check('but a prompt on the TV stays, however long', ok and len(tv.registers) == n + 1 and len(tv.srv.open_conns()) == 1)
+        tv.register = 'ok'
+        n = subs()
+        tv.srv.open_conns()[0].send({'type': 'registered', 'id': 'register_0', 'payload': {'client-key': KEY}})
+        check('accepted at last: on', wait_for(lambda: subs() == n + 1, 3) and is_now(F, 5))
+
+        # ---- how long the plugin does nothing else while it connects
+        def stall(delay, seconds):
+            """The longest time from an event to the plugin's answer to it, while the TV comes back"""
+            net.down()
+            time.sleep(0.5)
+            net.delay = delay
+            net.up()
+            worst, end = 0, time.monotonic() + seconds
+            while time.monotonic() < end:
+                t, k = time.monotonic(), len(Hub.times)
+                event(p, ['devices'])
+                wait_for(lambda: len(Hub.times) > k, 6)
+                worst = max(worst, time.monotonic() - t)
+                time.sleep(0.05)
+            net.delay = lambda n: 0
+            return worst
+        ready = time.monotonic() + 5.5
+        slow = stall(lambda n: max(0, ready - time.monotonic()), 8)
+        check('a TV that starts, like the G4 (5 s until it takes a connection): %.2f s' % slow, slow < 0.6 and is_now(F, 6))
+        slow = stall(lambda n: 1.5 if n % 3 == 2 else 0, 6)
+        print('  info: a TV that takes one connection and hangs on the next: %.2f s' % slow)
+        is_now(F, 12)
+    finally:
+        rc = p.stop()
+    check('stops on SIGTERM', rc == 0)
+
+
+def consistent():
+    """In every report of a part"""
+    all_states = [s for _, m in reports for s in m['states']]
+    check('off or unknown never comes with a volume, input or app; available only when known (%d)' % len(all_states), all(
+        (s['power'] == 'on' or (s['volume'], s['input'], s['app']) == (None,) * 3) and s['available'] == (s['power'] != 'unknown') for s in all_states))
+    gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
+    check('never two reports within a second', min(gaps) >= 1.0)
+
+
+for name, part in (('power', test_power), ('volume', test_volume), ('input', test_input), ('together', test_together)):
     if PART in ('', name):
         if tv.srv:
             tv.stop()
         tv = TV()
         reports.clear()
         part()
+        consistent()
 print('lg-webos state%s: %s' % (' ' + PART if PART else '', 'all passed' if not failures else '%d FAILED' % len(failures)))
 sys.exit(1 if failures else 0)
