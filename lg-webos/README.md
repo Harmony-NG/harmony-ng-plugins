@@ -34,10 +34,10 @@ LG's signed app manifest and, when newer firmware refuses it, the unsigned one.
 | `Connect` / `Disconnect` | open or close the connection, nothing sent |
 | `WakeOnLan` | the magic packet only |
 
-## Live power state
+## Live power and volume
 
 Set the device's **State source** to **Plugin** and pair the TV. The plugin then stays connected
-and reports the TV's power to the Hub, also when it is changed with the TV's own remote.
+and reports the TV's power and volume to the Hub, also when they are changed with the TV's own remote.
 
 - **On** when the TV says `Active`; **off** when it says `Active Standby`, `Suspend` or `Power Off`.
   While it is shutting down or starting nothing is reported until it is done (about 4 s).
@@ -45,6 +45,9 @@ and reports the TV's power to the Hub, also when it is changed with the TV's own
   every 30 s, every 5 s while the TV is off); after 30 s without the TV its power is **unknown**.
   A TV that said it is off, and then leaves the network, stays off.
 - When the plugin starts while the TV is off the network, the power is unknown until the TV is on.
+- **Volume** (0-100) while the TV is on. It is not known, never 0 instead, when the TV cannot tell it:
+  with a soundbar or receiver on ARC/eARC the TV says `volumeSyncable: false`, and its own number then only
+  counts the presses. Take the volume from the soundbar's own plugin.
 - After `Disconnect` the plugin connects again.
 - One TV: with several LG TVs, the first one in the device list. A command for another TV takes the
   connection for 30 s.

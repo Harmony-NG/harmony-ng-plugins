@@ -1,8 +1,8 @@
 /* LG webOS TV (2014 and later) over its SSAP WebSocket: wss://<tv>:3001 (ws://<tv>:3000 on
  * older firmware). The TV gives a client key once the user accepts the Hub on the TV screen.
  * Remote buttons go to the TV's pointer input socket; volume, channels, inputs, apps, text and
- * power are SSAP requests. Wake-on-LAN for PowerOn while the TV is off the network. The power of a
- * device with "stateSource": "plugin" is reported to the Hub as the TV tells it (docs/API.md 13.4).
+ * power are SSAP requests. Wake-on-LAN for PowerOn while the TV is off the network. The power and
+ * volume of a device with "stateSource": "plugin" are reported to the Hub as the TV tells them (docs/API.md 13.4).
  * One poll() loop, no threads. Protocol as in aiowebostv (Apache-2.0). */
 #include "plugin.h"
 #include "events.h"
@@ -31,7 +31,7 @@
 #endif
 #define REPLY_WAIT_MS 2000
 
-/* Live power state */
+/* Live state */
 #ifndef PONG_MS /* a healthy TV was seen to take more than 10 s */
 #define PONG_MS 15000
 #endif
@@ -68,6 +68,7 @@
 #define TRY_MS 12000
 #endif
 #define REGISTER_MS 15000
+#define VOL_WAIT_MS 500 /* the first report of a connection waits so long for the volume */
 #define MAX_DEVS 8
 
 #ifndef LG_PORT_WSS
@@ -97,7 +98,7 @@ static struct { char id[32]; int done, ok; char app[64], state[32], processing[4
 static const char *s_data;
 static unsigned s_req_id;
 
-/* The TV whose power is reported, one at a time */
+/* The TV whose state is reported, one at a time */
 enum { PW_UNKNOWN = -1, PW_OFF, PW_ON };
 static struct {
     char host[64];              /* empty: none */
@@ -105,6 +106,8 @@ static struct {
     int n_id;
     int power;                  /* the last one that the TV confirmed */
     uint64_t doubt_ms;          /* since when it may not hold any more, 0: it does */
+    int vol;                    /* 0 to 100, -1: not known */
+    uint64_t vol_wait_ms;       /* until when a report waits for the first one of this connection */
     int answers;                /* a TV that was off takes connections: that is the doubt */
     unsigned conn;              /* number of the connection, in the ids of its subscriptions */
     int sub;                    /* subscribed on the connection there is */
@@ -119,13 +122,14 @@ static struct {
     uint64_t other_ms;          /* the last command for another TV */
     int dirty, empty;           /* something new to report; no device left: say so once */
     uint64_t reported_ms, hold_ms;
-} s_live = { .power = PW_UNKNOWN };
+} s_live = { .power = PW_UNKNOWN, .vol = -1 };
 static inv_t s_inv = { .fd = -1 };
 static struct { char host[64], id[MAX_DEVS][64]; int n; } s_new; /* the device list being read */
 
 static void live_lost(void);
 static void live_subscribe(void);
 static void live_message(const char *msg, int ok);
+static void live_volume(const char *msg, int ok);
 
 static void key_path(const char *host, char *out, size_t sz) {
     snprintf(out, sz, "%s/key-%s", s_data, host);
@@ -198,10 +202,10 @@ static void on_msg(const char *msg) {
         s_reply.ok = strcmp(type, "response") == 0 && strcmp(rv, "false") != 0;
         s_reply.done = 1;
     }
-    char sub[32];
-    snprintf(sub, sizeof(sub), "st%u_power", s_live.conn);
-    if (s_live.sub && strcmp(id, sub) == 0) { /* an earlier connection has another number */
-        live_message(msg, strcmp(type, "response") == 0);
+    char sub[16];
+    int n = snprintf(sub, sizeof(sub), "st%u_", s_live.conn);
+    if (s_live.sub && strncmp(id, sub, (size_t)n) == 0) { /* an earlier connection has another number */
+        (strncmp(id + n, "volume", 6) == 0 ? live_volume : live_message)(msg, strcmp(type, "response") == 0);
         return;
     }
     if (strcmp(type, "registered") == 0) {
@@ -419,16 +423,38 @@ static void input_step(void) {
     s_input.next_ms = plg_mono_ms() + (uint64_t)wait_ms;
 }
 
-/* ---- Live power state ----
+/* ---- Live state ----
  * The TV says what it does over the subscription to getPowerState. As an LG G4 (webOS 26) does it:
  *   off:  Active + "Request Power Off", ... "Prepare Active Standby", after 4 s Active Standby; it stays
  *         connected for 3 minutes, then leaves the network without a word
  *   on:   Active Standby + "Prepare Power On", "LastInput Ready", "Screen On", after 3 s Active
  * So a lost connection says nothing about the power. While the state is in doubt nothing is reported,
- * and after DOUBT_MS it is unknown. "off" stays when the TV leaves the network after it. */
+ * and after DOUBT_MS it is unknown. "off" stays when the TV leaves the network after it.
+ *
+ * The volume comes the same way, over getVolume. With a soundbar on eARC the G4 says volumeSyncable false
+ * and a "volume" that starts at 0 and counts the presses: not the soundbar's, so it is not known. */
+
+/* Subscription (or, with type "request", a single answer, under an id of its own) */
+static int live_send(const char *type, const char *what, const char *uri) {
+    char msg[200];
+    snprintf(msg, sizeof(msg), "{\"type\":\"%s\",\"id\":\"st%u_%s%s\",\"uri\":\"ssap://%s\"}", type, s_live.conn, what,
+             strcmp(type, "request") == 0 ? "_again" : "", uri);
+    return ws_send_text(&s_ws, msg);
+}
+
+static int live_ask_power(const char *type) {
+    s_live.asked_ms = plg_mono_ms();
+    return live_send(type, "power", "com.webos.service.tvpower/power/getPowerState");
+}
+
+static int live_ask_volume(const char *type) {
+    return live_send(type, "volume", "audio/getVolume");
+}
 
 static void live_set(int power) {
     if (power != s_live.power) {
+        /* changes are told while the TV is off too; read again all the same, in case one was not */
+        if (power == PW_ON && s_live.power == PW_OFF && s_live.sub) live_ask_volume("request");
         printf("[*] " ID ": %s is %s\n", s_live.host, power == PW_ON ? "on" : power == PW_OFF ? "off" :
                "not known to be on or off");
         s_live.power = power;
@@ -445,7 +471,7 @@ static void live_doubt(void) {
     if (s_live.power != PW_UNKNOWN && !s_live.doubt_ms) s_live.doubt_ms = plg_mono_ms();
 }
 
-/* An answer or a notification of the subscription, or the answer to live_send() */
+/* An answer or a notification of the subscription, or a single answer */
 static void live_message(const char *msg, int ok) {
     char rv[8], st[32], pr[48];
     plg_json_str(msg, "returnValue", rv, sizeof(rv));
@@ -473,12 +499,31 @@ static void live_message(const char *msg, int ok) {
         live_doubt(); /* on its way, or a state not known here */
 }
 
-static int live_send(const char *type) {
-    char msg[200];
-    snprintf(msg, sizeof(msg), "{\"type\":\"%s\",\"id\":\"st%u_power\",\"uri\":\"ssap://com.webos.service.tvpower/"
-             "power/getPowerState\"}", type, s_live.conn);
-    s_live.asked_ms = plg_mono_ms();
-    return ws_send_text(&s_ws, msg);
+/* The volume in an answer of getVolume: in "volumeStatus", or (older webOS) in the payload itself. -1: not known */
+static int volume_of(const char *msg) {
+    char v[8];
+    plg_json_str(msg, "returnValue", v, sizeof(v));
+    if (strcmp(v, "false") == 0) return -1;
+    plg_json_str(msg, "volumeSyncable", v, sizeof(v));
+    if (strcmp(v, "false") == 0) return -1;
+    const char *p = strstr(msg, "\"volume\":");
+    if (!p) return -1;
+    p += strlen("\"volume\":");
+    while (*p == ' ') p++;
+    if (*p < '0' || *p > '9') return -1; /* -1, null, a string */
+    char *end;
+    long n = strtol(p, &end, 10);
+    while (*end == ' ') end++;
+    return n > 100 || (*end != ',' && *end != '}') ? -1 : (int)n;
+}
+
+static void live_volume(const char *msg, int ok) {
+    int vol = ok ? volume_of(msg) : -1;
+    if (s_live.vol_wait_ms || vol != s_live.vol) s_live.dirty |= s_live.power == PW_ON;
+    if ((vol < 0) != (s_live.vol < 0) || (vol < 0 && s_live.vol_wait_ms))
+        printf("[*] " ID ": the volume of %s is %s\n", s_live.host, vol < 0 ? "not known (a soundbar or receiver?)" : "known");
+    s_live.vol_wait_ms = 0;
+    s_live.vol = vol;
 }
 
 /* Registered: called once for each connection */
@@ -488,7 +533,10 @@ static void live_subscribe(void) {
     s_live.no_power = s_live.blocked = 0;
     s_live.ping_ms = 0;
     s_live.up_ms = plg_mono_ms();
-    live_send("subscribe"); /* when it fails, live_step() finds the connection closed */
+    s_live.vol = -1;
+    s_live.vol_wait_ms = s_live.up_ms + VOL_WAIT_MS;
+    live_ask_power("subscribe"); /* when it fails, live_step() finds the connection closed */
+    live_ask_volume("subscribe");
 }
 
 static void live_later(void) {
@@ -502,7 +550,8 @@ static void live_later(void) {
 /* The connection with the subscription is being closed, whoever does it */
 static void live_lost(void) {
     s_live.sub = 0;
-    s_live.ping_ms = 0;
+    s_live.ping_ms = s_live.vol_wait_ms = 0;
+    s_live.vol = -1; /* it may change until the TV is back */
     if (plg_mono_ms() - s_live.up_ms >= STABLE_MS) s_live.tries = 0;
     if (s_live.power != PW_OFF) live_doubt();
     live_later();
@@ -570,7 +619,8 @@ static void live_step(void) {
             if (ws_send_frame(&s_ws, 9, "hng", 3) != 0) tv_close();
         } else if (!s_live.no_power && now - s_live.asked_ms >= (s_live.doubt_ms || s_live.power == PW_UNKNOWN ?
                                                                  ASK_AGAIN_MS : AUDIT_MS)) {
-            live_send("request");
+            live_ask_power("request");
+            if (s_live.power == PW_ON) live_ask_volume("request");
         }
         return;
     }
@@ -632,7 +682,7 @@ static void inv_device(const char *dev, const char *cfg) {
     if (!host[0]) plg_json_str(cfg, "ip_address", host, sizeof(host));
     if (!id[0] || !host[0] || s_new.n == MAX_DEVS) return;
     if (s_new.n && !plg_streq(s_new.host, host)) {
-        if (!said) printf("[-] " ID ": the power of one TV is reported, %s, not of %s\n", s_new.host, host);
+        if (!said) printf("[-] " ID ": the state of one TV is reported, %s, not of %s\n", s_new.host, host);
         said = 1;
         return;
     }
@@ -652,6 +702,7 @@ static void inv_done(void) {
         s_live.conn = conn;
         s_live.reported_ms = reported;
         s_live.power = PW_UNKNOWN;
+        s_live.vol = -1;
         s_live.doubt_ms = plg_mono_ms(); /* not "unknown" at once: the TV is asked now */
         snprintf(s_live.host, sizeof(s_live.host), "%s", s_new.host);
         if (s_ws.fd >= 0 && s_tv.registered && live_is(s_tv.host)) live_subscribe();
@@ -660,8 +711,8 @@ static void inv_done(void) {
     s_live.n_id = s_new.n;
     memcpy(s_live.id, s_new.id, sizeof(s_live.id));
     s_live.dirty = 1;
-    printf("[*] " ID ": reporting the power of %d device(s) to the Hub\n", s_live.n_id);
-    if (s_live.n_id && !has_key(s_live.host)) printf("[-] " ID ": %s is not paired, its power is not known\n", s_live.host);
+    printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_live.n_id);
+    if (s_live.n_id && !has_key(s_live.host)) printf("[-] " ID ": %s is not paired, its state is not known\n", s_live.host);
 }
 
 static void inv_read(void) {
@@ -677,13 +728,15 @@ static uint64_t report_at(void) {
     if (!s_live.n_id || s_live.doubt_ms) return UINT64_MAX;
     uint64_t at = s_live.dirty ? 0 : s_live.reported_ms + HEARTBEAT_MS;
     if (at < s_live.hold_ms) at = s_live.hold_ms;
+    if (at < s_live.vol_wait_ms) at = s_live.vol_wait_ms;
     return s_live.reported_ms && at < s_live.reported_ms + REPORT_GAP_MS ? s_live.reported_ms + REPORT_GAP_MS : at;
 }
 
 static void report(int fd) {
     for (int i = 0; i < s_live.n_id; i++)
         hub_state_add(&(hub_state_t){ .id = s_live.id[i], .available = s_live.power != PW_UNKNOWN,
-                                      .power = s_live.power == PW_ON ? "on" : "off", .volume = -1, .muted = -1 });
+                                      .power = s_live.power == PW_ON ? "on" : "off",
+                                      .volume = s_live.power == PW_ON ? s_live.vol : -1, .muted = -1 });
     errno = 0; /* hub_state_send() does not say whether the Hub took it */
     hub_state_send(fd, ID);
     s_live.dirty = errno != 0; /* again after REPORT_GAP_MS */
