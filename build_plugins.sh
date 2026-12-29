@@ -247,6 +247,13 @@ for_platform() {
         "$PLUGINS_ROOT/$1/manifest.json" "$PLATFORM"
 }
 ONLY_SOME=""
+# steam-machine: standalone native C plugin, Hub platform only.
+if wants steam-machine && for_platform steam-machine; then
+    PLUGIN_TC="$(command -v "$CC")"
+    PLUGIN_TC="${PLUGIN_TC%gcc}"
+    make -C "$PLUGINS_ROOT/steam-machine" client hub TC_PREFIX="$PLUGIN_TC"
+    ONLY_SOME="$ONLY_SOME steam-machine"
+fi
 # hdmi-cec: the Linux HDMI-CEC adapter (/dev/cec0, e.g. a Raspberry Pi's HDMI port); a Hub has none
 if wants hdmi-cec && for_platform hdmi-cec; then
     build_c hdmi-cec hdmi_cec.c hdmi_cec
@@ -333,8 +340,13 @@ open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(json.dumps(m, inden
         echo "[!] $p/manifest.json needs \"platform\": \"v4-time64\"" >&2
         exit 1
     fi
+    if [ "$p" = "steam-machine" ]; then
+        mapfile -t archive_files < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["files"]))' "$OUT/$p/manifest.json")
+    else
+        archive_files=(manifest.json bin/)
+    fi
     tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner --mode='u+rwX,go+rX,go-w' \
-        -cf - -C "$OUT/${p}" manifest.json bin/ | gzip -n -9 > "$PLUGINS_ROOT/dist/${p}-plugin-$PLATFORM.tar.gz"
+        -cf - -C "$OUT/${p}" "${archive_files[@]}" | gzip -n -9 > "$PLUGINS_ROOT/dist/${p}-plugin-$PLATFORM.tar.gz"
     echo "[+] Created dist/${p}-plugin-$PLATFORM.tar.gz ($(ls -lh "$PLUGINS_ROOT/dist/${p}-plugin-$PLATFORM.tar.gz" | awk '{print $5}'))"
 done
 
