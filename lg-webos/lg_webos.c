@@ -151,6 +151,7 @@ static struct {
     uint64_t next_ms;           /* the next attempt to connect */
     pid_t pid;                  /* a child finds out whether the TV takes connections */
     uint64_t try_end_ms;
+    int told;                   /* why it takes none is in the log */
     uint64_t other_ms;          /* the last command for another TV */
     int dirty, empty;           /* something new to report; no device left: say so once */
     uint64_t reported_ms, hold_ms, hold_in_ms; /* hold: after a power command, after one for an input */
@@ -178,6 +179,7 @@ static int live_is(const char *host) {
 
 static void tv_close(void) {
     if (s_live.sub) live_lost();
+    else if (s_live.opened) live_later(); /* it did not take the registration: not again at once */
     s_live.opened = 0;
     ws_close(&s_pws);
     ws_close(&s_ws);
@@ -322,14 +324,15 @@ static void pump(ws_t *w, int wait_ms, int until_registered) {
              (until_registered ? !s_tv.registered : !s_tv.pointer_url[0]));
 }
 
-/* A new connection to host (wss, else ws) with the registration sent. 0 when the TV took it. */
-static int tv_open(const char *host) {
+/* A new connection to host (wss, else ws; ports 1: only the one that prefer_ws says) with the registration sent.
+ * 0 when the TV took it. */
+static int tv_open(const char *host, int ports) {
     tv_close();
     snprintf(s_tv.host, sizeof(s_tv.host), "%s", host);
     char pin[200];
     snprintf(pin, sizeof(pin), "%s/tv-%s.pin", s_data, host);
     int ok = -1;
-    for (int i = 0; i < 2 && ok != 0; i++) {
+    for (int i = 0; i < ports && ok != 0; i++) {
         int wss = (i == 0) != (s_tv.prefer_ws != 0);
         ok = ws_connect(&s_ws, host, wss ? LG_PORT_WSS : LG_PORT_WS, "/", wss ? &s_tls : NULL, pin, CONNECT_MS);
         if (ok == 0) s_tv.prefer_ws = !wss;
@@ -355,7 +358,7 @@ static void register_step(void) {
     if (s_ws.fd < 0 || s_tv.registered || s_tv.prompt || s_pair.host[0] || plg_mono_ms() - s_tv.open_ms < REGISTER_MS ||
         !has_key(s_tv.host)) return;
     printf("[-] " ID ": %s does not answer the registration, closing the connection\n", s_tv.host);
-    int live = live_is(s_tv.host);
+    int live = live_is(s_tv.host) && !s_live.opened;
     tv_close();
     if (live) live_later();
 }
@@ -368,7 +371,7 @@ static int tv_connect(const char *host) {
         /* the prompt is still up, or live_step() just sent the registration */
         if (!s_tv.registered && s_ws.fd >= 0 && !s_live.opened) return -1;
     }
-    if (!(s_ws.fd >= 0 && !s_tv.registered && strcmp(s_tv.host, host) == 0) && tv_open(host) != 0) return -1;
+    if (!(s_ws.fd >= 0 && !s_tv.registered && strcmp(s_tv.host, host) == 0) && tv_open(host, 2) != 0) return -1;
     pump(&s_ws, READY_WAIT_MS, 1);
     if (!s_tv.registered) return -1;
     pump(&s_ws, 1500, 0); /* the pointer socket's address */
@@ -864,22 +867,25 @@ static void try_start(void) {
     signal(SIGTERM, SIG_DFL);
     signal(SIGINT, SIG_DFL);
     for (int fd = 3; fd < 256; fd++) close(fd); /* not the plugin's connections */
-    int null = open("/dev/null", O_WRONLY);
+    int null = s_live.told ? open("/dev/null", O_WRONLY) : -1, there = 0;
     if (null >= 0) dup2(null, STDOUT_FILENO);
-    for (int ws = 0; ws < 2; ws++) {
+    char known[80] = ""; /* a TV with a pinned key has wss: the client key does not go over ws without the user */
+    plg_read_file(pin, known, sizeof(known));
+    for (int ws = 0; ws < (known[0] ? 1 : 2); ws++) {
         int port = ws ? LG_PORT_WS : LG_PORT_WSS, fd = plg_tcp_connect(s_live.host, port, TRY_CONNECT_MS);
         if (fd < 0) continue;
         close(fd);
+        there = 1;
         ws_t w = { .fd = -1 };
         if (ws_connect(&w, s_live.host, port, "/", ws ? NULL : &s_tls, pin, TRY_MS) == 0) _exit(ws);
     }
-    _exit(2);
+    _exit(there ? 3 : 2);
 }
 
 /* Keeps the connection, called from the main loop */
 static void live_step(void) {
     if (!s_live.host[0]) return;
-    if (s_live.sub && s_ws.fd < 0) tv_close();
+    if ((s_live.sub || s_live.opened) && s_ws.fd < 0) tv_close();
     uint64_t now = plg_mono_ms();
     if (s_live.doubt_ms && now - s_live.doubt_ms >= DOUBT_MS) live_set(PW_UNKNOWN);
     if (s_live.empty_ms && now - s_live.empty_ms >= APP_EMPTY_MS) {
@@ -922,7 +928,8 @@ static void live_step(void) {
         if (w == 0 && now < s_live.try_end_ms) return;
         if (w == 0) try_stop();
         s_live.pid = 0;
-        if (w <= 0 || !WIFEXITED(st) || WEXITSTATUS(st) > 1) {
+        int got = w > 0 && WIFEXITED(st) ? WEXITSTATUS(st) : 2; /* 0 wss, 1 ws, 2 not there, 3 it refuses */
+        if (got == 2) {
             if (s_live.answers) live_set(s_live.power); /* off the network again: still off */
             live_later();
             return;
@@ -931,8 +938,13 @@ static void live_step(void) {
             live_doubt();
             s_live.answers = 1;
         }
-        s_tv.prefer_ws = WEXITSTATUS(st);
-        if (tv_open(s_live.host) != 0) {
+        s_live.told = got == 3;
+        if (got == 3) {
+            live_later();
+            return;
+        }
+        s_tv.prefer_ws = got;
+        if (tv_open(s_live.host, 1) != 0) {
             live_later();
             return;
         }

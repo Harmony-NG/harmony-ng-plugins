@@ -2,7 +2,7 @@
 """lg-webos: the power, volume, input and app reported to the Hub, against a fake webOS TV on 127.0.0.1:3001 and a fake Hub.
 The messages of the TV are those of an LG G4 (OLED77G45LW, webOS 26), its waits are shorter. Built with
 short times, see scripts/run_host_tests.sh. PART=power, volume,
-input or together (all four, over a network that fails): one of them. Usage: test_state.py <binary> <work dir>"""
+input, together (all four, over a network that fails) or trouble (a TV that refuses, the Hub's list, the log): one of them. Usage: test_state.py <binary> <work dir>"""
 import http.server, json, os, socket, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import FakeWsServer, Plugin, check, failures, wait_for  # noqa: E402
@@ -106,6 +106,9 @@ class TV:
         if m['type'] == 'register':
             self.registers.append(time.monotonic())
             if self.register == 'silent':
+                return
+            if self.register == 'hangup':
+                c.close()
                 return
             if 'signatures' in m['payload']['manifest']:
                 reply({}, 'error', error='403 Pairing rejected: blacklisted certificate detected')
@@ -250,16 +253,21 @@ class Relay:
 
 
 class Hub(http.server.BaseHTTPRequestHandler):
-    devices, asked, times = [], 0, []
+    devices, asked, times, mode = [], 0, [], 'ok'  # mode: ok, error, cut, slow
 
     def do_GET(self):
         Hub.asked += 1
         Hub.times.append(time.monotonic())
         body = json.dumps({'devices': Hub.devices}).encode()
-        self.send_response(200)
+        if Hub.mode == 'slow':
+            time.sleep(2)
+        self.send_response(500 if Hub.mode == 'error' else 200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body[:len(body) // 2] if Hub.mode == 'cut' else b'' if Hub.mode == 'error' else body)
+        except OSError:  # the plugin does not wait for it any more
+            pass
 
     def log_message(self, *a):
         pass
@@ -1207,16 +1215,171 @@ def test_together():
     check('stops on SIGTERM', rc == 0)
 
 
+def test_trouble():
+    global hub
+    os.makedirs(os.path.join(WORK, 'data'), exist_ok=True)
+    keyfile, pin = os.path.join(WORK, 'data', 'key-' + HOST), os.path.join(WORK, 'data', 'tv-%s.pin' % HOST)
+    with open(keyfile, 'w') as f:
+        f.write(KEY)
+    if os.path.exists(pin):
+        os.unlink(pin)
+    Hub.devices = [device('1')]
+    ids = lambda: [s['device'] for s in reports[-1][1]['states']] if reports else None
+    log = lambda: open(os.path.join(WORK, 'plugin.log')).read()
+
+    # ---- a TV that takes the connection, but not the Hub: waits between the attempts get longer (0.2 to 6 s here)
+    for how in ('refuse', 'hangup'):
+        tv.register = how
+        tv.start()
+        p = start()
+        try:
+            wait_for(lambda: tv.registers, 5)
+            n = len(tv.srv.conns)
+            time.sleep(5)
+            n = len(tv.srv.conns) - n
+            check('%s: tried again, but not all the time (%d connections in 5 s)' % (how, n), 2 <= n <= 14)
+            tv.register = 'ok'
+            check('%s: connected when the TV takes it' % how, now('on', 9))
+            time.sleep(1.2)  # a connection that lasts
+            n = len(tv.subs)
+            tv.drop()
+            check('%s: and after that a lost connection is made again soon' % how, wait_for(lambda: len(tv.subs) > n, 2))
+        finally:
+            check('stops on SIGTERM', p.stop() == 0)
+            tv.stop()
+        reports.clear()
+
+    # ---- another certificate than the pinned one
+    with open(pin) as f:
+        good = f.read()
+    with open(pin, 'w') as f:
+        f.write(good[::-1])
+    tv.start()
+    plain = []
+    ws = FakeWsServer(3000, WORK, tls=False, on_text=lambda c, text: plain.append(text))
+    n = len(tv.registers)
+    p = start()
+    try:
+        ok = wait_for(lambda: 'another key than' in log(), 5)
+        time.sleep(5)
+        said = log().count('another key than')
+        check('another certificate: the log says why there is no state, not again and again (%d)' % said, ok and 1 <= said <= 2)
+        check('the key is not sent to it, unknown', len(tv.registers) == n and now('unknown', DOUBT + 2))
+        check('nor over the port without encryption, by itself', not plain)
+        ws.srv.shutdown(socket.SHUT_RDWR)
+        ws.srv.close()
+        with open(pin, 'w') as f:
+            f.write(good)
+        check('the right one again: on', now('on', 9))
+        with open(pin, 'w') as f:
+            f.write(good[::-1])
+        tv.say(STANDBY)
+        now('off')
+        tv.state = ACTIVE
+        tv.drop()
+        check('off, then it is there with another certificate: not known, instead of off for ever', now('unknown', DOUBT + 4))
+        with open(pin, 'w') as f:
+            f.write(good)
+        check('and the right one: on', now('on', 9))
+
+        # ---- the Hub is gone, and comes back
+        os.unlink(hub_path)
+        tv.say(STANDBY)
+        time.sleep(3)
+        t = time.monotonic()
+        hub = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        hub.bind(hub_path)
+        threading.Thread(target=hub_read, daemon=True).start()
+        check('the Hub was gone: told what it missed', wait_for(lambda: powers(t) == ['off'], 2))
+        tv.say(ACTIVE)
+        now('on')
+
+        # ---- the log
+        cfg = {'host': HOST}
+        p.send('text:my secret words', config=cfg)
+        wait_for(lambda: tv.got('insertText', t), 2)
+        tv.drop()
+        p.send('text:my secret words', config=cfg)
+        time.sleep(1)
+        check('neither the key nor typed text in the log', tv.got('insertText', t) and KEY not in log() and 'secret words' not in log())
+
+        # ---- the Hub's list with config_changed: read at the event, and every 10 minutes (10 s here)
+        now('on', 5)
+        subs, regs = len(tv.subs), len(tv.registers)
+        event(p, ['devices'])
+        time.sleep(0.5)
+        n = Hub.asked
+        Hub.devices = [device('1'), device('2')]
+        t = time.monotonic()
+        event(p, ['devices'])
+        check('event: read at once and used', wait_for(lambda: ids() == ['1', '2'], 3) and Hub.asked == n + 1 and Hub.times[-1] - t < 0.3)
+        Hub.devices = [device('2')]
+        last = Hub.times[-1]
+        time.sleep(4)
+        check('no reading in between', Hub.asked == n + 1)
+        check('event lost: found by the long timer', wait_for(lambda: Hub.asked > n + 1, 9) and 9.5 <= Hub.times[-1] - last <= 11.5
+              and wait_for(lambda: ids() == ['2'], 3))
+        n, Hub.mode, Hub.devices = Hub.asked, 'slow', [device('2'), device('old')]
+        event(p, ['devices'])
+        wait_for(lambda: Hub.asked > n, 2)
+        Hub.mode, Hub.devices = 'ok', [device('1')]
+        t = time.monotonic()
+        event(p, ['devices'])
+        ok = wait_for(lambda: ids() == ['1'], 4)
+        time.sleep(2.5)
+        check('an event during a slow read: only the new list counts', ok and not any('old' in [s['device'] for s in m['states']] for x, m in reports))
+        for mode in ('error', 'cut'):
+            n, Hub.mode, Hub.devices = Hub.asked, mode, []
+            event(p, ['devices'])
+            wait_for(lambda: Hub.asked > n, 2)
+            time.sleep(1.2)
+            ok = ids() == ['1']
+            Hub.mode, Hub.devices = 'ok', [device('1')]
+            check('%s: the known device stays, read again after 5 s' % mode, ok and wait_for(lambda: Hub.asked > n + 1, 7)
+                  and 4.5 <= Hub.times[-1] - Hub.times[-2] <= 7)
+        check('the connection to the TV was left alone', len(tv.subs) == subs and len(tv.registers) == regs)
+    finally:
+        check('stops on SIGTERM', p.stop() == 0)
+
+    # ---- an older TV, without encryption
+    tv.stop()
+    os.unlink(pin)
+    reports.clear()
+    tv.srv = FakeWsServer(3000, WORK, tls=False, on_text=tv.on_text)
+    p = start()
+    try:
+        check('an older TV with only the port without encryption: on', now('on', 9))
+        n = len(tv.subs)
+        time.sleep(1.2)
+        tv.drop()
+        check('and connected again', wait_for(lambda: len(tv.subs) > n, 3))
+    finally:
+        check('stops on SIGTERM', p.stop() == 0)
+
+    # ---- without config_changed: every minute (1 s here)
+    reports.clear()
+    p = start({'HARMONY_EVENTS': ''})
+    try:
+        now('on', 8)
+        n = Hub.asked
+        time.sleep(5)
+        check('no config_changed: read on the short timer (%d in 5 s)' % (Hub.asked - n), 3 <= Hub.asked - n <= 6)
+        Hub.devices = [device('1'), device('2')]
+        check('and used', wait_for(lambda: ids() == ['1', '2'], 4))
+    finally:
+        check('stops on SIGTERM', p.stop() == 0)
+
+
 def consistent():
     """In every report of a part"""
     all_states = [s for _, m in reports for s in m['states']]
     check('off or unknown never comes with a volume, input or app; available only when known (%d)' % len(all_states), all(
         (s['power'] == 'on' or (s['volume'], s['input'], s['app']) == (None,) * 3) and s['available'] == (s['power'] != 'unknown') for s in all_states))
     gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
-    check('never two reports within a second', min(gaps) >= 1.0)
+    check('never two reports within a second', min(gaps, default=9) >= 1.0)
 
 
-for name, part in (('power', test_power), ('volume', test_volume), ('input', test_input), ('together', test_together)):
+for name, part in (('power', test_power), ('volume', test_volume), ('input', test_input), ('together', test_together), ('trouble', test_trouble)):
     if PART in ('', name):
         if tv.srv:
             tv.stop()

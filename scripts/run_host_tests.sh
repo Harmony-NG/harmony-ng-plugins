@@ -228,6 +228,7 @@ PART=power build_tv lg-webos lg_webos.c test_state.py "${LG[@]}"
 PART=volume build_tv lg-webos lg_webos.c test_state.py "${LG[@]}"
 PART=input build_tv lg-webos lg_webos.c test_state.py "${LG[@]}"
 PART=together build_tv lg-webos lg_webos.c test_state.py "${LG[@]/PONG_MS=1500/PONG_MS=6000}" -DLATE_MS=500 -DREGISTER_MS=4000
+PART=trouble build_tv lg-webos lg_webos.c test_state.py "${LG[@]/INVENTORY_MS=60000/INVENTORY_MS=1000}"
 if mine sonos-upnp:self-check; then
     echo "[*] sonos-upnp self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/sonos-upnp/test_sonos_upnp.c" -o "$WORK/sonos_upnp_selfcheck"
