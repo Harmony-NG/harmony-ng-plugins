@@ -44,6 +44,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[HDMI-CEC](hdmi-cec/README.md)** | `hdmi-cec` | TVs, receivers and players over the HDMI port of a Raspberry Pi or other Linux system running harmony-ng (not a Hub): power with real power state, inputs by HDMI address, one-step volume with the receiver's real volume, navigation keys. | `hdmicec` | [@dwglazer](https://github.com/dwglazer) |
 | **[Matter bridge](harmony-matter/README.md)** | `harmony-matter` | The Hub's activities in Apple Home and Google Home as Matter on/off devices, and the smart-home keys of a Companion, Elite or Ultimate Home as Matter buttons, with no cloud (uncertified). | `matter-buttons` | [@avias8](https://github.com/avias8) |
 | **[Weather](weather/README.md)** | `weather` | The weather of a town from [Open-Meteo](https://open-meteo.com) (no account), as device state: now, the next 6 hours, the next 5 days. For the Weather app on the touchscreen remotes. | `weather` | [@guyp2k](https://github.com/guyp2k) |
+| **[OPPO / Magnetar Blu-ray IP Control](oppo-bluray/README.md)** | `oppo-bluray` | Control OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players over TCP/IP with Wake-on-LAN support. | `bluray` | [@residualimages](https://github.com) |
 
 ---
 
@@ -66,6 +67,7 @@ Ready-made combined device configurations for Harmony-NG ([`devices/index.json`]
 | **Sony Audio Receiver / Soundbar** | `sony-audio` | Two-way network control of Sony Audio Control API receivers, soundbars, and speakers with SSDP auto-discovery, API v1.0 fallback, and Wake-on-LAN. | Plugin, IR | `receiver` |
 | **Sony Bravia TV** | `sony-bravia-ircc` | Sony Bravia TVs over IP control (IRCC remote codes and power with PSK), or with the `sony-bravia` plugin. | Plugin, HTTP, IR | `tv` |
 | **Yamaha MusicCast** | `yamaha-musiccast` | Yamaha MusicCast receivers, soundbars, and speakers with the two-way `yamaha-musiccast` plugin (YXC REST + native UDP push events + WoL), HTTP, or IR. | Plugin, HTTP, IR | `receiver` |
+| **OPPO / Magnetar Blu-ray Player** | `oppo-bluray` | OPPO Digital and Magnetar Blu-ray players over TCP/IP with the `oppo-bluray` plugin (Wake-on-LAN) or infrared. | Plugin, IR | `media` |
 
 See [`devices/README.md`](devices/README.md) for template schema specifications, field placeholders, and validation tools.
 
@@ -103,6 +105,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── wol/                         # Wake-on-LAN plugin
 ├── harmony-matter/              # Matter bridge (Rust), test against a fake Hub
 ├── weather/                     # Weather from Open-Meteo for the remotes' Weather app, test against a fake Open-Meteo
+├── oppo-bluray/                 # OPPO / Magnetar Blu-ray IP control plugin source, manifest & fake player test
 ├── common/                      # Shared headers: plugin.h, events.h, wol.h, tls.h (Hub BearSSL), ws.h, hub_devices.h, net_up.h,
 │                                #   samsung_ipc.h, upnp_volume.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
