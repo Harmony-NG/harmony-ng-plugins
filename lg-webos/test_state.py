@@ -1383,9 +1383,23 @@ def test_trouble():
     p = start({'HARMONY_EVENTS': ''})
     try:
         now('on', 8)
-        n = Hub.asked
-        time.sleep(5)
-        check('no config_changed: read on the short timer (%d in 5 s)' % (Hub.asked - n), 3 <= Hub.asked - n <= 6)
+
+        def gaps(secs, wake):
+            """The times between the readings, the last one until now"""
+            n, end = len(Hub.times) - 1, time.monotonic() + secs
+            while time.monotonic() < end:
+                if wake:
+                    event(p, ['activities'])
+                time.sleep(0.1)
+            t = Hub.times[n:]
+            return [b - a for a, b in zip(t, t[1:])], time.monotonic() - t[-1]
+        # the plugin looks at the timer when something wakes it and at least every second: up to a second late
+        g, last = gaps(10, False)
+        check('no config_changed: read on the short timer, at most a second late (%s)' % ' '.join('%.1f' % x for x in g),
+              len(g) >= 4 and min(g) >= 0.9 and max(g + [last]) <= 2.5)
+        # woken all the time (by an event about something else) it is on time
+        g, last = gaps(6, True)
+        check('and on time when awake (%s)' % ' '.join('%.1f' % x for x in g), len(g) >= 4 and min(g) >= 0.9 and max(g + [last]) <= 1.4)
         Hub.devices = [device('1'), device('2')]
         check('and used', wait_for(lambda: ids() == ['1', '2'], 4))
     finally:
