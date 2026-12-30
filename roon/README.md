@@ -4,6 +4,8 @@ Controls a [Roon](https://roon.app) zone over Roon's own extension API
 ([node-roon-api](https://github.com/RoonLabs/node-roon-api) is its reference), straight from the Hub:
 no Home Assistant or other bridge needed. The zone's state, title, artist, album and time go to the Hub.
 
+An independent, unofficial project: not made or endorsed by Roon Labs.
+
 ## Setup
 
 1. Device Studio > Add Device > **Roon Zone**. Set the address of the Roon Server and the zone, then save.

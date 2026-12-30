@@ -131,3 +131,9 @@ apps in), and the questions and answers are described at the top of [app.h](app.
 `scripts/run_host_tests.sh` runs `test_fake_spotify.py` against a fake Spotify and a fake Hub, in ten parts: signing in and
 renewing it, the keys, several speakers, signing a speaker in, the app, its lists, how much is asked, trouble, the limit of a day,
 and a Hub that is still starting.
+
+## Not a Spotify product
+
+This plugin is an independent, unofficial project. It is not made, sponsored or endorsed by Spotify, and is not affiliated
+with Spotify AB. Spotify is a trademark of Spotify AB. You use it with your own Spotify developer app and Premium account, under
+Spotify's own terms.
