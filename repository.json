@@ -1326,33 +1326,33 @@
     {
       "id": "sony-bravia-theatre",
       "name": "Sony BRAVIA Theatre",
-      "version": "0.2.0",
+      "version": "0.2.3",
       "min_harmony_version": "4.1.0",
       "author": "Harmony-NG Community",
       "description": "Control Sony BRAVIA Theatre soundbars and home theatre systems. Tested on the Sony BRAVIA Theatre Quad (HT-A9M2), with expected compatibility for HT-A9, BRAVIA Theatre Bar 8 and BRAVIA Theatre Bar 9. Uses local TCP control port 33336, with live state.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/sony-bravia-theatre",
-      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.0/sony-bravia-theatre-plugin-v4-time64.tar.gz",
-      "sha256": "97c50e55d7ba122c96700c94aaf6a9e42b20a16d4d6dcacd6a42ffeec8ae2379",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.3/sony-bravia-theatre-plugin-v4-time64.tar.gz",
+      "sha256": "b6e7b6d320074d36b220a7f3f02902fea4c2ad854563a73a1f20edcf513e14f8",
       "platform": "v4-time64",
       "next": [
         {
-          "version": "0.2.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.0/sony-bravia-theatre-plugin-linux-arm64.tar.gz",
-          "sha256": "59834228dcdeb8a6c7367b4cf312c4a27d7f8fab810ddebd2e10509606295e52",
+          "version": "0.2.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.3/sony-bravia-theatre-plugin-linux-arm64.tar.gz",
+          "sha256": "72ffc404ac8178426c9401ff653b36f1d3a43587ea77300b7370aacba6d2ae2c",
           "min_harmony_version": "4.1.0",
           "platform": "linux-arm64"
         },
         {
-          "version": "0.2.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.0/sony-bravia-theatre-plugin-linux-armhf.tar.gz",
-          "sha256": "11378db26a9f6d45584f52c9ff132c748fc249b7d48bf9810e6747df91ddfb87",
+          "version": "0.2.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.3/sony-bravia-theatre-plugin-linux-armhf.tar.gz",
+          "sha256": "7eccff8f3a82a9b99608755b066f64ace87f912b7dcba894f12f354843d12cea",
           "min_harmony_version": "4.1.0",
           "platform": "linux-armhf"
         },
         {
-          "version": "0.2.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.0/sony-bravia-theatre-plugin-linux-x86_64.tar.gz",
-          "sha256": "48e34d011c504e5f2246257a7172f3916563556ad7e353865a4baf76ccbddb5b",
+          "version": "0.2.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sony-bravia-theatre-v0.2.3/sony-bravia-theatre-plugin-linux-x86_64.tar.gz",
+          "sha256": "ada4094261a6b0839da99b6ad2bb0bec34db7191bf2c812d0acc4bb5701b2f4f",
           "min_harmony_version": "4.1.0",
           "platform": "linux-x86_64"
         }
