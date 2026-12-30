@@ -712,7 +712,7 @@ static void app_ask(const char *buf, const plg_msg_t *m) {
     const char *p = val(buf, "params"), *why = NULL;
     str(buf, "ask", what, sizeof(what));
     if (s_st != ST_READY && !s_away_at) {
-        refuse(m->id, s_ndev ? "The Hub is not connected to Lyrion" : "Add a Lyrion Player device on the Hub first");
+        refuse(m->id, s_ndev ? "The Hub is not connected to Lyrion" : "Add an LMS Player device on the Hub first");
         return;
     }
     int looks = strcmp(what, "now") == 0 || strcmp(what, "players") == 0 || strcmp(what, "page") == 0 || strcmp(what, "cover") == 0;
