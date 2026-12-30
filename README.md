@@ -67,7 +67,7 @@ Ready-made combined device configurations for Harmony-NG ([`devices/index.json`]
 | **Sony Audio Receiver / Soundbar** | `sony-audio` | Two-way network control of Sony Audio Control API receivers, soundbars, and speakers with SSDP auto-discovery, API v1.0 fallback, and Wake-on-LAN. | Plugin, IR | `receiver` |
 | **Sony Bravia TV** | `sony-bravia-ircc` | Sony Bravia TVs over IP control (IRCC remote codes and power with PSK), or with the `sony-bravia` plugin. | Plugin, HTTP, IR | `tv` |
 | **Yamaha MusicCast** | `yamaha-musiccast` | Yamaha MusicCast receivers, soundbars, and speakers with the two-way `yamaha-musiccast` plugin (YXC REST + native UDP push events + WoL), HTTP, or IR. | Plugin, HTTP, IR | `receiver` |
-| **OPPO / Magnetar Blu-ray Player** | `oppo-bluray` | OPPO Digital and Magnetar Blu-ray players over TCP/IP with the `oppo-bluray` plugin (Wake-on-LAN) or infrared. | Plugin, IR | `media` |
+| **OPPO / Magnetar Blu-ray Player** | `oppo-bluray` | OPPO Digital and Magnetar Blu-ray players over TCP/IP with the `oppo-bluray` plugin (Wake-on-LAN) or infrared. | Plugin, IR | `bluray` |
 
 See [`devices/README.md`](devices/README.md) for template schema specifications, field placeholders, and validation tools.
 
