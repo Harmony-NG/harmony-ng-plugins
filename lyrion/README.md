@@ -4,6 +4,8 @@ Controls a player of [Lyrion Music Server](https://lyrion.org) (LMS, the former 
 from the Hub: no Home Assistant or other bridge needed. What the player does goes to the Hub, with title,
 artist, album and time.
 
+An independent, unofficial project: not made or endorsed by the Lyrion project.
+
 ## Setup
 
 1. Device Studio > Add Device > **Lyrion Player**. Set the address of the server and the player, then save.
