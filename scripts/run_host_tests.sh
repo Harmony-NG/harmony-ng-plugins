@@ -248,6 +248,20 @@ LYRION=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRET
 PART=keys build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=app build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=outages build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
+SPOTIFY=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRETRY_MS=500 -DJOB_TTL_MS=2500
+    -DANSWER_MS=2500 -DPAIR_MS=6000 -DPOLL_APP_MS=500 -DPOLL_PLAY_MS=1500 -DPOLL_IDLE_MS=4000 -DMISSING_MS=800 -DWAKE_LOOK_MS=300
+    -DSETTLE_MS=200 -DSETTLED_MS=900 -DBREAK_MS=3000 -DQUOTA_MS=3000 -DTOGGLE_OLD_MS=1000 -DKEEP_MS=1500 -DKEY_MS=2000 -DAPP_MS=1500 -DACT_LOOK_MS=500
+    -DACT_POLL_MS=700 -DACT_IDLE_MS=60000 -DLIST_MS=6000 -DLIST_SHORT_MS=100 -DDAY_MAX=200 '-DHUB_FETCH="./hub_fetch"')
+PART=sign build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=keys build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=speakers build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=wake build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=app build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=lists build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=budget build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=trouble build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=day build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=late build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
 if mine weather; then
     echo "[*] weather against a fake Open-Meteo"
     "$ROOT/weather/run_tests.sh" "$WORK/weather_e2e"
@@ -280,16 +294,23 @@ if mine ps5-ava; then
     timeout 60 python3 "$ROOT/ps5-ava/test_fake_ps5_ava.py" "$E2E_PS5_AVA/ps5_ava" "$E2E_PS5_AVA" || {
         echo "--- plugin log ---"; cat "$E2E_PS5_AVA/plugin.log"; exit 1; }
 fi
-build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000
+if mine template:fake-hub; then
+    echo "[*] the fake Hub finds the rules that a plugin breaks"
+    timeout 120 python3 "$ROOT/scripts/test_fake_hub.py"
+fi
+# With the sanitizers: the fake Hub also sends broken messages
+build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 build_tv onkyo-eiscp onkyo_eiscp.c test_fake_onkyo.py
 build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DKEEPALIVE_INTERVAL_MS=2000
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
     -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=5000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DWIIM_TIMEOUT_MS=800 \
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
-build_tv eversolo eversolo.c test_fake_eversolo.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
-    -DINPUT_POLL_MS=5000 -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=1000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DIDLE_MS=1500 \
-    -DWAKE_MS=6000 -DFAIL_FAST_MS=1000 -DANSWER_MS=800 -DEV_WOL_PORT=19009 '-DEV_BCAST="127.0.0.2"' \
-    -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
+EVERSOLO=(-DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700
+    -DINPUT_POLL_MS=5000 -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=1000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DIDLE_MS=1500
+    -DWAKE_MS=6000 -DFAIL_FAST_MS=1000 -DANSWER_MS=800 -DSEEK_MS=500 -DEV_WOL_PORT=19009 '-DEV_BCAST="127.0.0.2"'
+    -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
+PART=keys build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
+PART=song build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 build_tv yamaha-musiccast yamaha_musiccast.c test_fake_yamaha.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DPOLL_ACTIVE_MS=30000 -DPOLL_IDLE_MS=30000 -DOFFLINE_RETRY_MS=1500
 build_tv denon-avr denon_avr.c test_fake_denon.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DREPORT_SETTLE_MS=50 -DHTTP_POLL_ACTIVE_MS=300 -DHTTP_POLL_IDLE_MS=1000 -DCMD_ONLY_IDLE_MS=400
 if mine xbox; then

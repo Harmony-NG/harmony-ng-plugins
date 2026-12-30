@@ -3,7 +3,8 @@
 # line. Only the balance of the groups depends on it: a test without a line runs too. Tests of a few
 # seconds need none.
 android-tv:state 140
-eversolo/test_fake_eversolo.py 135
+eversolo/test_fake_eversolo.py:keys 135
+eversolo/test_fake_eversolo.py:song 110
 samsung-tv/test_fake_samsung.py:state 130
 wiim/test_fake_wiim.py 113
 samsung-soundbar/test_ip_control.py 99
@@ -15,6 +16,11 @@ sky-q 78
 samsung-soundbar/test_soundbar.py:state 72
 samsung-soundbar/test_soundbar.py:commands 59
 android-tv 54
+spotify/test_fake_spotify.py:keys 90
+spotify/test_fake_spotify.py:trouble 75
+spotify/test_fake_spotify.py:wake 54
+spotify/test_fake_spotify.py:speakers 60
+spotify/test_fake_spotify.py:day 50
 samsung-tv/test_ip_control.py 54
 sonos-upnp/test_state.py 47
 weather 44
@@ -23,7 +29,9 @@ onkyo-eiscp/test_fake_onkyo.py 59
 lyrion/test_fake_lyrion.py:app 40
 lyrion/test_fake_lyrion.py:keys 40
 lyrion/test_fake_lyrion.py:outages 40
+spotify/test_fake_spotify.py:lists 39
 sonos-upnp/test_household.py 38
+spotify/test_fake_spotify.py:budget 38
 lg-webos/test_fake_lg.py 34
 samsung-tv/test_wake.py 33
 samsung-soundbar/test_soundbar.py:finding 32
@@ -37,7 +45,10 @@ xbox 23
 samsung-tv/test_fake_samsung.py:keys 22
 samsung-soundbar/test_ip_control.py:events 20
 android-adb/test_fake_adb.py 20
-template/test_my_plugin.py 18
+template/test_my_plugin.py 30
+template:fake-hub 35
+spotify/test_fake_spotify.py:late 20
+spotify/test_fake_spotify.py:app 17
 samsung-tv/test_apps.py 16
 apple-tv/test_fake_apple_tv.py 12
 mantelmount-udp 11

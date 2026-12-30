@@ -430,6 +430,13 @@ if PART in ('', 'keys'):
         c._frame(2, b'MOO/1 COMPLETE Success\n\n')
     time.sleep(.3)
     check('Roon\'s ping is answered, a request it does not know refused', ('COMPLETE', 'Success', '77') in roon.answers and ('COMPLETE', 'InvalidRequest', '78') in roon.answers)
+    for c in roon.srv.open_conns():
+        c._frame(2, b'MOO/1 CONTINUE Changed\nRequest-Id: %s\nContent-Length: 21\nContent-Type: application/json\n\n{"zones_changed":[}]}' % str(c.sub).encode())
+    ok = bool(send('Pause'))
+    check('a malformed list does not hang it', ok)
+    if not ok:
+        p.proc.kill()  # it would not end by itself
+        sys.exit(1)
     conns = len(roon.srv.conns)
     time.sleep(4)
     check('a quiet connection stays', len(roon.srv.conns) == conns)

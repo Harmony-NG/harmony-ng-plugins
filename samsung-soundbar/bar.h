@@ -588,6 +588,11 @@ static void upnp_done(int how) {
         const char *page = how == UPNP_OK ? s_upnp.in : "";
         plg_json_str(page, "type", type, sizeof(type));
         plg_json_str(page, "modelName", model, sizeof(model));
+        if (!plg_prefix(model, "HW-")) { /* a soundbar on Tizen (HW-Q995F, 2025) has the model only here */
+            char number[32];
+            plg_json_str(page, "ModelNumber", number, sizeof(number));
+            if (plg_prefix(number, "HW-")) snprintf(model, sizeof(model), "%s", number);
+        }
         b->tv = plg_streq(type, "Samsung SmartTV") && !plg_prefix(model, "HW-");
         b->no_tv = !b->tv && (page[0] || b->user_check);
         ipc_text(model);

@@ -405,6 +405,12 @@ def finding():
     st = pair(host=HOST)
     check('a TV: said, and no question on its screen', not st['ok'] and 'Smart TV plugin' in st['message'] and asked() == n)
     page.stop()
+    # a soundbar on Tizen (HW-Q995F, 2025) calls itself a Smart TV and has its model only in ModelNumber
+    page = Page('Samsung SmartTV', '')
+    page.body['device']['ModelNumber'] = 'HW-Q995F'
+    st = pair(host=HOST)
+    check('a soundbar on Tizen: found over IP Control', st['ok'] and 'Smart TV plugin' not in st['message'] and 'ipc 1516' in caps())
+    page.stop()
     stop()
     start('f2')
     page = Page('Samsung SmartTV', 'QE65Q90R')

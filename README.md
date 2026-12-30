@@ -34,6 +34,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Music Assistant](music-assistant/README.md)** | `music-assistant` | Any Music Assistant player: play, pause, skip, seek, volume that ramps while the key is held, and state reports. Play resumes after a long pause. | `musicassistant` | [@BTallack](https://github.com/BTallack) |
 | **[Roon](roon/README.md)** | `roon` | Any Roon zone over the Roon API: play, pause, stop, skip, seek, shuffle, repeat, Roon Radio, and state for the Hub with title, artist, album and time. No volume. | `roon` | [@guyp2k](https://github.com/guyp2k) |
 | **[Lyrion Music Server](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
+| **[Player for Spotify](spotify/README.md)** | `spotify` | What plays on a Spotify Connect speaker, with your own Premium account: play, pause, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `spotify` | [@guyp2k](https://github.com/guyp2k) |
 | **[Amazon Fire TV Remote](fire-tv/README.md)** | `fire-tv` | Fire TV sticks, cubes and Fire TV Edition sets (Insignia, Toshiba, ...) over the local remote service: 4-digit PIN pairing, navigation, playback, apps, text, wake (experimental; replaces `insignia-fire-tv`, see [`fire-tv/README.md`](fire-tv/README.md) to move). | `firetv` | [@iranl](https://github.com/iranl) |
 | **[Android ADB Remote](android-adb/README.md)** | `android-adb` | Android TV, Google TV, Fire TV and other Android devices over ADB (TCP port 5555): keys, long presses, apps, text, shell, Wake-on-LAN. Allow-on-device pairing (experimental). | `androidadb` | [@iranl](https://github.com/iranl) |
 | **[Sky Q](sky-q/README.md)** | `sky-q` | Sky Q receivers (DE/UK) over the local network: remote keys (TCP 49160) and discrete PowerOn/PowerOff from the box's standby state (port 9006), power state for the Hub. | `sky_q` | [@derFrink](https://github.com/derFrink) |
@@ -55,6 +56,7 @@ Ready-made combined device configurations for Harmony-NG ([`devices/index.json`]
 | Template | ID | Description | Transports | Category |
 | :--- | :--- | :--- | :--- | :--- |
 | **Apple TV** | `apple-tv` | Apple TV HD and 4K over the network with the `apple-tv` Companion Link plugin (PIN pairing, apps, power, Wake-on-LAN). | Plugin, IR | `media` |
+| **Apple TV (Bluetooth)** | `apple-tv-bt` | Apple TV HD and 4K over Bluetooth as a keyboard, with the key codes of the Harmony Apple TV profile. No IP address needed. | BT | `media` |
 | **Denon / Marantz AV receiver** | `denon-avr` | Denon and Marantz AV receivers with the two-way `denon-avr` plugin (Telnet push + HTTP XML fallback + WoL), HTTP (port 8080), or IR. | Plugin, HTTP, IR | `receiver` |
 | **Android TV / Google TV** | `android-tv` | Android TV and Google TV over LAN with `android-tv` (Remote v2) and optional `android-adb` fallback commands. | Plugin | `media` |
 | **Amazon Fire TV** | `fire-tv` | Fire TV sticks, cubes and TVs with the `fire-tv` plugin, optional `android-adb` commands, and infrared for power and volume. | Plugin, IR | `media` |
@@ -99,6 +101,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── music-assistant/             # Music Assistant plugin source, manifest & test against a fake server
 ├── roon/                        # Roon API plugin source, manifest & test against a fake Roon Server
 ├── lyrion/                      # Lyrion Music Server plugin source, manifest & test against a fake server
+├── spotify/                     # Player for Spotify plugin source, manifest & test against a fake Spotify
 ├── mantelmount-udp/             # MantelMount MM860 UDP plugin, test against a fake mount
 ├── xbox/                        # Xbox state, app and media keys (SmartGlass), self-check and fake console test
 ├── hdmi-cec/                    # HDMI-CEC plugin (Linux only), test against a fake CEC bus
@@ -116,6 +119,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 │   ├── check_bd_plugins.py      # the BD Remote input and PS3 output plugins share one code space
 │   ├── bearssl_exports.txt      # Names the Hub's libbearssl.so.0 exports (copy of the firmware's)
 │   ├── fake_ws.py               # Fake WebSocket/TLS device and plugin helpers for the tests
+│   ├── fake_hub.py              # Plays the Hub for a plugin's test, and checks the rules every plugin keeps
 │   ├── publish_releases.py      # Releases new plugin versions (release.yml)
 │   ├── publish_index.sh         # Pushes the new repository.json to main (release.yml)
 │   ├── changed_plugins.py       # Which plugins a change needs built and tested (ci.yml)
@@ -166,7 +170,7 @@ only the plugins that the change needs (`scripts/changed_plugins.py`):
 
 | Changed | Built and tested |
 | --- | --- |
-| files of a plugin, or its own lines in `build_plugins.sh` and `scripts/run_host_tests.sh` | that plugin, and the ones that use its files (`lyrion` uses `roon`'s, `samsung-soundbar` uses `samsung-tv`'s) |
+| files of a plugin, or its own lines in `build_plugins.sh` and `scripts/run_host_tests.sh` | that plugin, and the ones that use its files (`lyrion` and `spotify` use `roon`'s, `samsung-soundbar` uses `samsung-tv`'s) |
 | `devices/`, `scripts/host_test_times.txt` | no plugin, only the checks of the templates and scripts |
 | only Markdown files | nothing |
 | anything else (`common/`, the rest of the scripts, the workflows), or a run by hand | every plugin |
