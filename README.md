@@ -33,7 +33,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Sonos (UPnP)](sonos-upnp/README.md)** | `sonos-upnp` | Sonos speakers (S1 and S2) over local UPnP: volume that ramps while the key is held, rooms by name with group routing, My Sonos favourites, line-in and TV, grouping, play modes, sleep timer, sound settings. | `sonos` | [@BTallack](https://github.com/BTallack) |
 | **[Music Assistant](music-assistant/README.md)** | `music-assistant` | Any Music Assistant player: play, pause, skip, seek, volume that ramps while the key is held, and state reports. Play resumes after a long pause. | `musicassistant` | [@BTallack](https://github.com/BTallack) |
 | **[Roon](roon/README.md)** | `roon` | Any Roon zone over the Roon API: play, pause, stop, skip, seek, shuffle, repeat, Roon Radio, and state for the Hub with title, artist, album and time. No volume. | `roon` | [@guyp2k](https://github.com/guyp2k) |
-| **[Lyrion Music Server](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
+| **[Player for LMS](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
 | **[Player for Spotify](spotify/README.md)** | `spotify` | What plays on a Spotify Connect speaker, with your own Premium account: play, pause, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `spotify` | [@guyp2k](https://github.com/guyp2k) |
 | **[Amazon Fire TV Remote](fire-tv/README.md)** | `fire-tv` | Fire TV sticks, cubes and Fire TV Edition sets (Insignia, Toshiba, ...) over the local remote service: 4-digit PIN pairing, navigation, playback, apps, text, wake (experimental; replaces `insignia-fire-tv`, see [`fire-tv/README.md`](fire-tv/README.md) to move). | `firetv` | [@iranl](https://github.com/iranl) |
 | **[Android ADB Remote](android-adb/README.md)** | `android-adb` | Android TV, Google TV, Fire TV and other Android devices over ADB (TCP port 5555): keys, long presses, apps, text, shell, Wake-on-LAN. Allow-on-device pairing (experimental). | `androidadb` | [@iranl](https://github.com/iranl) |
@@ -100,7 +100,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── eversolo/                    # Eversolo HTTP API plugin, test against a fake Eversolo
 ├── music-assistant/             # Music Assistant plugin source, manifest & test against a fake server
 ├── roon/                        # Roon API plugin source, manifest & test against a fake Roon Server
-├── lyrion/                      # Lyrion Music Server plugin source, manifest & test against a fake server
+├── lyrion/                      # Player for LMS plugin source, manifest & test against a fake server
 ├── spotify/                     # Player for Spotify plugin source, manifest & test against a fake Spotify
 ├── mantelmount-udp/             # MantelMount MM860 UDP plugin, test against a fake mount
 ├── xbox/                        # Xbox state, app and media keys (SmartGlass), self-check and fake console test

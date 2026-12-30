@@ -1,7 +1,7 @@
 {
   "id": "lyrion",
-  "name": "Lyrion Music Server",
-  "version": "0.1.1",
+  "name": "Player for LMS",
+  "version": "0.1.2",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
   "author": "guyp2k",
@@ -25,7 +25,7 @@
   },
   "device_definition": {
     "device_type": "lyrion",
-    "display_name": "Lyrion Player",
+    "display_name": "LMS Player",
     "config_fields": [
       { "key": "host", "label": "Server address", "type": "string", "placeholder": "192.168.1.20" },
       { "key": "port", "label": "Port", "type": "number", "default": 9000 },

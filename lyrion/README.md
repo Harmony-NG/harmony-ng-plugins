@@ -1,4 +1,4 @@
-# Lyrion Music Server Plugin
+# Player for LMS
 
 Controls a player of [Lyrion Music Server](https://lyrion.org) (LMS, the former Logitech Media Server) straight
 from the Hub: no Home Assistant or other bridge needed. What the player does goes to the Hub, with title,
@@ -8,7 +8,7 @@ An independent, unofficial project: not made or endorsed by the Lyrion project.
 
 ## Setup
 
-1. Device Studio > Add Device > **Lyrion Player**. Set the address of the server and the player, then save.
+1. Device Studio > Add Device > **LMS Player**. Set the address of the server and the player, then save.
 2. Turn the player on and press **Connect**. When the server does not have the player, or the player is still
    empty, the answer lists the players it has.
 
@@ -70,14 +70,14 @@ Set the device's **State source** to the plugin (`"stateSource": "plugin"`).
 | `elapsed` `duration` | Seconds; live radio has none |
 | `volume` `muted` `input` `app` | Always null |
 
-## The Lyrion app on a screen remote
+## The app Player for LMS on a screen remote
 
 A remote with a screen can show what plays with its cover, choose a player, browse and open the queue. That is a
 separate app for the remote; it asks this plugin through the Hub's `plugin.call` (Hub software that has it;
 `"apps": true` in the manifest lets apps in), and the questions and answers are described at the top of [app.h](app.h).
 
-- **The player** is that of the Lyrion Player device in the activity that runs. Without such an activity it is the
-  player of the only Lyrion Player device, or none when there are several.
+- **The player** is that of the LMS Player device in the activity that runs. Without such an activity it is the
+  player of the only LMS Player device, or none when there are several.
 - **Another player** that is chosen in the app belongs to that activity's device: its commands and state follow,
   those of the other devices never do. The choice is not kept: `PowerOff` (the activity ends) pauses both players
   and goes back to the device's own, as do another activity, a restart, and a player that goes.
