@@ -706,7 +706,9 @@ static void apply_line(denon_dev_t *d, const char *line) {
         } else if (strncmp(line, "SI", 2) == 0 && line[2]) {
             snprintf(d->input_code, sizeof(d->input_code), "%s", line + 2);
             map_input_name(d, d->input_code, d->input_name, sizeof(d->input_name));
-        } else if (strncmp(line, "MS", 2) == 0 && line[2]) {
+        } else if (strncmp(line, "MS", 2) == 0 && line[2] &&
+                   strncmp(line + 2, "QUICK", 5) != 0 &&
+                   strncmp(line + 2, "SMART", 5) != 0) {
             copy_trunc(d->sound_mode, sizeof(d->sound_mode), line + 2);
             trim_ascii_spaces(d->sound_mode);
         }

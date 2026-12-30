@@ -143,6 +143,20 @@ int main(void) {
     assert(build_ascii_command(1, 800, "Zone3InputSource", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3SOURCE") == 0);
     assert(build_ascii_command(1, 800, "Zone3InputHEOS", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3HEOS") == 0);
     assert(build_ascii_command(1, 800, "Zone3Input:AUX1", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3AUX1") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputTV", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3TV") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputBluRay", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3BD") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputCable", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3SAT/CBL") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputMediaPlayer", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3MPLAY") == 0);
+
+    /* MSQUICK* and MSSMART* lines must not overwrite soundMode */
+    apply_line(&d, "MSSTEREO");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+    apply_line(&d, "MSQUICK1");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+    apply_line(&d, "MSQUICK0");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+    apply_line(&d, "MSSMART2");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
 
     /* HTTP XML parsing (including selectSurround whitespace trim) */
     const char *xml = "<item><ZonePower><value>ON</value></ZonePower><MasterVolume><value>-34.5</value></MasterVolume>"
