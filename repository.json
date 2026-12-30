@@ -1761,6 +1761,49 @@
       }
     },
     {
+      "id": "wled",
+      "name": "WLED",
+      "version": "0.1.0",
+      "min_harmony_version": "4.2.0",
+      "author": "aurelmarius",
+      "description": "WLED lights over their own WebSocket, without Home Assistant: power, brightness that steps while the key is held, white and colour, presets and effects. The Hub also sees what was changed elsewhere.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/wled",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/wled-v0.1.0/wled-plugin-v4-time64.tar.gz",
+      "sha256": "c4d18a86352ed8bfca5c6c9cd4a7318ceb623d99a93ee5354fd324eb62cfd47d",
+      "platform": "v4-time64",
+      "unpacked_bytes": 78498,
+      "next": [
+        {
+          "version": "0.1.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/wled-v0.1.0/wled-plugin-linux-arm64.tar.gz",
+          "sha256": "d5628d4c7b377c9ed0580d491a82d4f9380b02b8ca6085a7091de09c8cb1045a",
+          "min_harmony_version": "4.2.0",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 140570
+        },
+        {
+          "version": "0.1.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/wled-v0.1.0/wled-plugin-linux-armhf.tar.gz",
+          "sha256": "99daff80ef8150db60cabedf76b329b244797cb54e89b9a1eb26a6963d145a4c",
+          "min_harmony_version": "4.2.0",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 127906
+        },
+        {
+          "version": "0.1.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/wled-v0.1.0/wled-plugin-linux-x86_64.tar.gz",
+          "sha256": "c55f229391fdbf18867289e4bde92c8a8b0001b997b2230f19454701e6ef5fe0",
+          "min_harmony_version": "4.2.0",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 132443
+        }
+      ],
+      "device_definition": {
+        "device_type": "wled",
+        "display_name": "WLED Light"
+      }
+    },
+    {
       "id": "wol",
       "name": "Wake-on-LAN",
       "version": "1.1.0",
