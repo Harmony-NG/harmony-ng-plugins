@@ -165,6 +165,12 @@ typedef struct {
     char command[64];
 } dev_input_t;
 
+#define VOL_DISPLAY_SCALE   0
+#define VOL_DISPLAY_DB      1
+#define VOL_DISPLAY_PERCENT 2
+#define DS_VOLUME_TEXT_MAX  11
+#define DS_SOUND_MODE_MAX   23
+
 typedef struct {
     char device_id[64];
     char host[128];
@@ -173,6 +179,7 @@ typedef struct {
     int http_port_explicit;
     int zone;              /* 1, 2, or 3 */
     int force_http;        /* 1 when config.transport == "http" */
+    int vol_display;       /* VOL_DISPLAY_SCALE, _DB, or _PERCENT */
     char mac[24];
     int mac_learned;
     int report_state;      /* 1 ONLY when inventory reports stateSource == "plugin" */
@@ -290,6 +297,54 @@ static void map_input_name(const denon_dev_t *d, const char *code, char *out, si
     else snprintf(out, sz, "%s", code);
 }
 
+static int parse_vol_display(const char *s) {
+    if (!s || !s[0]) return VOL_DISPLAY_SCALE;
+    if (plg_streq(s, "db")) return VOL_DISPLAY_DB;
+    if (plg_streq(s, "percent") || plg_streq(s, "pct") || strcmp(s, "%") == 0) return VOL_DISPLAY_PERCENT;
+    return VOL_DISPLAY_SCALE;
+}
+
+static int format_volume_text(int vol_tenths, int vol_display, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return 0;
+    out[0] = '\0';
+    if (vol_tenths < 0 || vol_display == VOL_DISPLAY_PERCENT) return 0;
+    if (vol_display == VOL_DISPLAY_DB) {
+        int db_tenths = vol_tenths - 800;
+        if (db_tenths == 0) {
+            snprintf(out, out_sz, "0 dB");
+        } else {
+            const char *sign = db_tenths < 0 ? "-" : "+";
+            int mag = db_tenths < 0 ? -db_tenths : db_tenths;
+            if (mag % 10 == 0) snprintf(out, out_sz, "%s%d dB", sign, mag / 10);
+            else snprintf(out, out_sz, "%s%d.%d dB", sign, mag / 10, mag % 10);
+        }
+        return 1;
+    }
+    if (vol_tenths % 10 == 0) snprintf(out, out_sz, "%d", vol_tenths / 10);
+    else snprintf(out, out_sz, "%d.%d", vol_tenths / 10, vol_tenths % 10);
+    return 1;
+}
+
+static void copy_trunc(char *dst, size_t dst_sz, const char *src) {
+    if (!dst || dst_sz == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= dst_sz) n = dst_sz - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void trim_ascii_spaces(char *s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n')) {
+        s[--len] = '\0';
+    }
+    size_t start = 0;
+    while (s[start] == ' ' || s[start] == '\t') start++;
+    if (start > 0) memmove(s, s + start, len - start + 1);
+}
+
 static int parse_vol_digits(const char *s) {
     if (!s || !s[0]) return -1;
     int len = 0;
@@ -386,8 +441,9 @@ static void xml_tag_val(const char *xml, const char *tag, char *out, size_t sz) 
 
 static int apply_http_xml(denon_dev_t *d, const char *xml) {
     int old_av = d->available, old_p = d->power, old_m = d->muted, old_v = d->vol_tenths;
-    char old_in[64];
+    char old_in[64], old_sm[48];
     snprintf(old_in, sizeof(old_in), "%s", d->input_name);
+    snprintf(old_sm, sizeof(old_sm), "%s", d->sound_mode);
 
     char val[64];
     xml_tag_val(xml, d->zone == 1 ? "ZonePower" : "Power", val, sizeof(val));
@@ -412,9 +468,16 @@ static int apply_http_xml(denon_dev_t *d, const char *xml) {
         map_input_name(d, d->input_code, d->input_name, sizeof(d->input_name));
     }
 
+    if (d->zone == 1) {
+        xml_tag_val(xml, "selectSurround", val, sizeof(val));
+        trim_ascii_spaces(val);
+        if (val[0]) copy_trunc(d->sound_mode, sizeof(d->sound_mode), val);
+    }
+
     d->available = 1;
     if (d->report_state && (d->power != old_p || d->muted != old_m || d->vol_tenths != old_v ||
-        d->available != old_av || strcmp(d->input_name, old_in) != 0)) {
+        d->available != old_av || strcmp(d->input_name, old_in) != 0 ||
+        strcmp(d->sound_mode, old_sm) != 0)) {
         mark_dirty();
     }
     return 0;
@@ -499,6 +562,35 @@ static void dev_close(denon_dev_t *d, int report) {
 
 static int build_ascii_command(int zone, int max_vol_tenths, const char *cmd, long value,
                                char *out, size_t out_sz) {
+    /* Explicit Zone2* / Zone3* commands let a Main Zone device target Zone 2 or Zone 3 directly
+     * (power, volume, mute, inputs, or follow-main SOURCE) without switching devices. */
+    if (plg_prefix(cmd, "Zone2") && cmd[5]) {
+        const char *sub = cmd + 5;
+        if (plg_streq(sub, "On") || plg_streq(sub, "PowerOn")) { snprintf(out, out_sz, "Z2ON"); return 0; }
+        if (plg_streq(sub, "Off") || plg_streq(sub, "PowerOff")) { snprintf(out, out_sz, "Z2OFF"); return 0; }
+        if (plg_streq(sub, "VolumeUp")) { snprintf(out, out_sz, "Z2UP"); return 0; }
+        if (plg_streq(sub, "VolumeDown")) { snprintf(out, out_sz, "Z2DOWN"); return 0; }
+        if (plg_streq(sub, "MuteOn")) { snprintf(out, out_sz, "Z2MUON"); return 0; }
+        if (plg_streq(sub, "MuteOff")) { snprintf(out, out_sz, "Z2MUOFF"); return 0; }
+        if (plg_streq(sub, "InputSource") || plg_streq(sub, "Source")) { snprintf(out, out_sz, "Z2SOURCE"); return 0; }
+        const char *z2_in = lookup_code(s_inputs, sub);
+        if (!z2_in && plg_prefix(sub, "Input:")) z2_in = sub + 6;
+        if (z2_in && z2_in[0]) { snprintf(out, out_sz, "Z2%s", z2_in); return 0; }
+    }
+    if (plg_prefix(cmd, "Zone3") && cmd[5]) {
+        const char *sub = cmd + 5;
+        if (plg_streq(sub, "On") || plg_streq(sub, "PowerOn")) { snprintf(out, out_sz, "Z3ON"); return 0; }
+        if (plg_streq(sub, "Off") || plg_streq(sub, "PowerOff")) { snprintf(out, out_sz, "Z3OFF"); return 0; }
+        if (plg_streq(sub, "VolumeUp")) { snprintf(out, out_sz, "Z3UP"); return 0; }
+        if (plg_streq(sub, "VolumeDown")) { snprintf(out, out_sz, "Z3DOWN"); return 0; }
+        if (plg_streq(sub, "MuteOn")) { snprintf(out, out_sz, "Z3MUON"); return 0; }
+        if (plg_streq(sub, "MuteOff")) { snprintf(out, out_sz, "Z3MUOFF"); return 0; }
+        if (plg_streq(sub, "InputSource") || plg_streq(sub, "Source")) { snprintf(out, out_sz, "Z3SOURCE"); return 0; }
+        const char *z3_in = lookup_code(s_inputs, sub);
+        if (!z3_in && plg_prefix(sub, "Input:")) z3_in = sub + 6;
+        if (z3_in && z3_in[0]) { snprintf(out, out_sz, "Z3%s", z3_in); return 0; }
+    }
+
     if (plg_streq(cmd, "PowerOn")) {
         /* Zone 1 uses ZMON so Zone 2/3 stay in their current power state; PWON restores other zones on some AVRs. */
         snprintf(out, out_sz, "%s", zone == 2 ? "Z2ON" : zone == 3 ? "Z3ON" : "ZMON");
@@ -587,8 +679,9 @@ static void apply_line(denon_dev_t *d, const char *line) {
     if (!line || !line[0]) return;
     int old_av = d->available, old_p = d->power, old_m = d->muted;
     int old_v = d->vol_tenths, old_mv = d->max_vol_tenths;
-    char old_in[64];
+    char old_in[64], old_sm[48];
     snprintf(old_in, sizeof(old_in), "%s", d->input_name);
+    snprintf(old_sm, sizeof(old_sm), "%s", d->sound_mode);
     d->available = 1;
 
     if (d->zone == 1) {
@@ -613,8 +706,11 @@ static void apply_line(denon_dev_t *d, const char *line) {
         } else if (strncmp(line, "SI", 2) == 0 && line[2]) {
             snprintf(d->input_code, sizeof(d->input_code), "%s", line + 2);
             map_input_name(d, d->input_code, d->input_name, sizeof(d->input_name));
-        } else if (strncmp(line, "MS", 2) == 0 && line[2]) {
-            snprintf(d->sound_mode, sizeof(d->sound_mode), "%s", line + 2);
+        } else if (strncmp(line, "MS", 2) == 0 && line[2] &&
+                   strncmp(line + 2, "QUICK", 5) != 0 &&
+                   strncmp(line + 2, "SMART", 5) != 0) {
+            copy_trunc(d->sound_mode, sizeof(d->sound_mode), line + 2);
+            trim_ascii_spaces(d->sound_mode);
         }
     } else {
         const char *zp = (d->zone == 2) ? "Z2" : "Z3";
@@ -660,7 +756,8 @@ static void apply_line(denon_dev_t *d, const char *line) {
     }
 
     if (d->report_state && (d->available != old_av || d->power != old_p || d->muted != old_m ||
-        d->vol_tenths != old_v || d->max_vol_tenths != old_mv || strcmp(d->input_name, old_in) != 0)) {
+        d->vol_tenths != old_v || d->max_vol_tenths != old_mv || strcmp(d->input_name, old_in) != 0 ||
+        strcmp(d->sound_mode, old_sm) != 0)) {
         mark_dirty();
     }
 }
@@ -759,7 +856,9 @@ static int run_command_on_dev(denon_dev_t *d, const plg_msg_t *m, int *used_wol,
     if (used_wol) *used_wol = 0;
     if (m->is_release) return 0;
 
-    int repeatable = plg_streq(m->command, "VolumeUp") || plg_streq(m->command, "VolumeDown");
+    int repeatable = plg_streq(m->command, "VolumeUp") || plg_streq(m->command, "VolumeDown") ||
+                     plg_streq(m->command, "Zone2VolumeUp") || plg_streq(m->command, "Zone2VolumeDown") ||
+                     plg_streq(m->command, "Zone3VolumeUp") || plg_streq(m->command, "Zone3VolumeDown");
     if (m->is_repeat && !repeatable) return 0;
 
     if (plg_streq(m->command, "WakeOnLan")) {
@@ -906,8 +1005,8 @@ static void parse_inputs_list(const char *inputs_json, dev_input_t *out, int *n_
 }
 
 static denon_dev_t *upsert_dev(const char *dev_id, const char *host, int port, int http_port,
-                               int http_explicit, int zone, int force_http, const char *mac,
-                               int from_inventory) {
+                               int http_explicit, int zone, int force_http, int vol_display,
+                               const char *mac, int from_inventory) {
     if (!dev_id || !dev_id[0] || !host || !host[0]) return NULL;
     denon_dev_t *d = NULL;
     for (int i = 0; i < s_ndevs; i++) {
@@ -924,6 +1023,7 @@ static denon_dev_t *upsert_dev(const char *dev_id, const char *host, int port, i
         d->muted = -1;
         d->vol_tenths = -1;
         d->max_vol_tenths = DEFAULT_MAX_VOL_TENTHS;
+        d->vol_display = vol_display;
         d->report_state = from_inventory ? 1 : 0;
         d->seen_in_inv = from_inventory ? 1 : 0;
     } else if (from_inventory) {
@@ -931,6 +1031,7 @@ static denon_dev_t *upsert_dev(const char *dev_id, const char *host, int port, i
         d->seen_in_inv = 1;
     }
     int changed = (strcmp(d->host, host) != 0 || d->port != port || d->force_http != force_http);
+    int display_changed = (d->vol_display != vol_display);
     if (strcmp(d->host, host) != 0) d->mac_learned = 0;
     snprintf(d->host, sizeof(d->host), "%s", host);
     d->port = (port > 0 && port <= 65535) ? port : DEFAULT_TELNET_PORT;
@@ -938,8 +1039,10 @@ static denon_dev_t *upsert_dev(const char *dev_id, const char *host, int port, i
     d->http_port_explicit = http_explicit;
     d->zone = (zone >= 1 && zone <= 3) ? zone : 1;
     d->force_http = force_http;
+    d->vol_display = vol_display;
     if (mac && mac[0]) snprintf(d->mac, sizeof(d->mac), "%s", mac);
     if (changed && (d->sock >= 0 || d->connecting)) dev_close(d, 0);
+    if (display_changed && d->report_state && d->available && d->vol_tenths >= 0) mark_dirty();
     return d;
 }
 
@@ -949,13 +1052,14 @@ static void on_inv_device(const char *dev, const char *cfg, const char *inputs) 
     plg_json_str(dev, "stateSource", ss, sizeof(ss));
     if (strcmp(plug, ID) != 0 || !plg_streq(ss, "plugin")) return;
 
-    char dev_id[64], host[128], mac[24], transport[16];
+    char dev_id[64], host[128], mac[24], transport[16], vol_disp[16];
     plg_json_str(dev, "id", dev_id, sizeof(dev_id));
     const char *psrc = cfg[0] ? cfg : dev;
     plg_json_str(psrc, "host", host, sizeof(host));
     if (!host[0]) plg_json_str(psrc, "ip_address", host, sizeof(host));
     plg_json_str(psrc, "mac", mac, sizeof(mac));
     plg_json_str(psrc, "transport", transport, sizeof(transport));
+    plg_json_str(psrc, "volume_display", vol_disp, sizeof(vol_disp));
     long cp = plg_json_int(psrc, "port", DEFAULT_TELNET_PORT);
     long chp = plg_json_int(psrc, "http_port", -1);
     int http_explicit = (chp > 0 && chp <= 65535) ? 1 : 0;
@@ -964,7 +1068,7 @@ static void on_inv_device(const char *dev, const char *cfg, const char *inputs) 
     int force_http = plg_streq(transport, "http") ? 1 : 0;
 
     denon_dev_t *d = upsert_dev(dev_id, host, (int)cp, http_port, http_explicit,
-                                (int)cz, force_http, mac, 1);
+                                (int)cz, force_http, parse_vol_display(vol_disp), mac, 1);
     if (d && inputs && inputs[0]) {
         parse_inputs_list(inputs, d->inputs, &d->n_inputs, MAX_INPUTS);
     }
@@ -1102,7 +1206,7 @@ static void maybe_report(void) {
     size_t pos = 0;
     states[pos++] = '[';
     int count = 0;
-    for (int i = 0; i < s_ndevs && pos + 256 < sizeof(states); i++) {
+    for (int i = 0; i < s_ndevs && pos + 320 < sizeof(states); i++) {
         const denon_dev_t *d = &s_devs[i];
         if (!d->report_state) continue;
         char esc_id[128], esc_in[128];
@@ -1125,6 +1229,21 @@ static void maybe_report(void) {
             pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
                                     ",\"volume\":%.3f,\"muted\":%s",
                                     norm, d->muted == 1 ? "true" : "false");
+            char vtxt[DS_VOLUME_TEXT_MAX + 1];
+            if (format_volume_text(d->vol_tenths, d->vol_display, vtxt, sizeof(vtxt))) {
+                pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
+                                        ",\"volumeText\":\"%s\"", vtxt);
+            }
+        }
+        if (d->available && d->sound_mode[0]) {
+            char sm_trunc[DS_SOUND_MODE_MAX + 1], esc_sm[64];
+            copy_trunc(sm_trunc, sizeof(sm_trunc), d->sound_mode);
+            trim_ascii_spaces(sm_trunc);
+            if (sm_trunc[0]) {
+                plg_json_escape(sm_trunc, esc_sm, sizeof(esc_sm));
+                pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
+                                        ",\"soundMode\":\"%s\"", esc_sm);
+            }
         }
         states[pos++] = '}';
     }
@@ -1269,9 +1388,10 @@ static void handle_dgram(const char *buf) {
         return;
     }
     if (m.stale || !m.command[0] || !m.host[0]) return;
-    char mac[24], transport[16], err[128];
+    char mac[24], transport[16], vol_disp[16], err[128];
     plg_json_str(buf, "mac", mac, sizeof(mac));
     plg_json_str(buf, "transport", transport, sizeof(transport));
+    plg_json_str(buf, "volume_display", vol_disp, sizeof(vol_disp));
     long cp = plg_json_int(buf, "port", DEFAULT_TELNET_PORT);
     long chp = plg_json_int(buf, "http_port", -1);
     int http_explicit = (chp > 0 && chp <= 65535) ? 1 : 0;
@@ -1280,7 +1400,7 @@ static void handle_dgram(const char *buf) {
     int force_http = plg_streq(transport, "http") ? 1 : 0;
 
     denon_dev_t *d = upsert_dev(m.device_id[0] ? m.device_id : "0", m.host, (int)cp, http_port,
-                                http_explicit, (int)cz, force_http, mac, 0);
+                                http_explicit, (int)cz, force_http, parse_vol_display(vol_disp), mac, 0);
     if (!d) { plg_reply(-1, &m, 0, "device limit reached"); return; }
     d->last_cmd_ms = plg_mono_ms();
 

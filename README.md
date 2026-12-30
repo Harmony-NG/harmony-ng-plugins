@@ -33,7 +33,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Sonos (UPnP)](sonos-upnp/README.md)** | `sonos-upnp` | Sonos speakers (S1 and S2) over local UPnP: volume that ramps while the key is held, rooms by name with group routing, My Sonos favourites, line-in and TV, grouping, play modes, sleep timer, sound settings. | `sonos` | [@BTallack](https://github.com/BTallack) |
 | **[Music Assistant](music-assistant/README.md)** | `music-assistant` | Any Music Assistant player: play, pause, skip, seek, volume that ramps while the key is held, and state reports. Play resumes after a long pause. | `musicassistant` | [@BTallack](https://github.com/BTallack) |
 | **[Roon](roon/README.md)** | `roon` | Any Roon zone over the Roon API: play, pause, stop, skip, seek, shuffle, repeat, Roon Radio, and state for the Hub with title, artist, album and time. No volume. | `roon` | [@guyp2k](https://github.com/guyp2k) |
-| **[Lyrion Music Server](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
+| **[Player for LMS](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
 | **[Player for Spotify](spotify/README.md)** | `spotify` | What plays on a Spotify Connect speaker, with your own Premium account: play, pause, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `spotify` | [@guyp2k](https://github.com/guyp2k) |
 | **[Amazon Fire TV Remote](fire-tv/README.md)** | `fire-tv` | Fire TV sticks, cubes and Fire TV Edition sets (Insignia, Toshiba, ...) over the local remote service: 4-digit PIN pairing, navigation, playback, apps, text, wake (experimental; replaces `insignia-fire-tv`, see [`fire-tv/README.md`](fire-tv/README.md) to move). | `firetv` | [@iranl](https://github.com/iranl) |
 | **[Android ADB Remote](android-adb/README.md)** | `android-adb` | Android TV, Google TV, Fire TV and other Android devices over ADB (TCP port 5555): keys, long presses, apps, text, shell, Wake-on-LAN. Allow-on-device pairing (experimental). | `androidadb` | [@iranl](https://github.com/iranl) |
@@ -46,6 +46,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Matter bridge](harmony-matter/README.md)** | `harmony-matter` | The Hub's activities in Apple Home and Google Home as Matter on/off devices, and the smart-home keys of a Companion, Elite or Ultimate Home as Matter buttons, with no cloud (uncertified). | `matter-buttons` | [@avias8](https://github.com/avias8) |
 | **[Weather](weather/README.md)** | `weather` | The weather of a town from [Open-Meteo](https://open-meteo.com) (no account), as device state: now, the next 6 hours, the next 5 days. For the Weather app on the touchscreen remotes. | `weather` | [@guyp2k](https://github.com/guyp2k) |
 | **[WLED](wled/README.md)** | `wled` | WLED lights over their own WebSocket, without Home Assistant: power, brightness (slider and steps), white and colour, presets, effects, and live state. | `wled` | [@aurelmarius](https://github.com/aurelmarius) |
+| **[OPPO / Magnetar Blu-ray IP Control](oppo-bluray/README.md)** | `oppo-bluray` | Control OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players over TCP/IP with Wake-on-LAN support. | `bluray` | [@residualimages](https://github.com/residualimages) |
 
 ---
 
@@ -69,6 +70,7 @@ Ready-made combined device configurations for Harmony-NG ([`devices/index.json`]
 | **Sony Audio Receiver / Soundbar** | `sony-audio` | Two-way network control of Sony Audio Control API receivers, soundbars, and speakers with SSDP auto-discovery, API v1.0 fallback, and Wake-on-LAN. | Plugin, IR | `receiver` |
 | **Sony Bravia TV** | `sony-bravia-ircc` | Sony Bravia TVs over IP control (IRCC remote codes and power with PSK), or with the `sony-bravia` plugin. | Plugin, HTTP, IR | `tv` |
 | **Yamaha MusicCast** | `yamaha-musiccast` | Yamaha MusicCast receivers, soundbars, and speakers with the two-way `yamaha-musiccast` plugin (YXC REST + native UDP push events + WoL), HTTP, or IR. | Plugin, HTTP, IR | `receiver` |
+| **OPPO / Magnetar Blu-ray Player** | `oppo-bluray` | OPPO Digital and Magnetar Blu-ray players over TCP/IP with the `oppo-bluray` plugin (Wake-on-LAN) or infrared. | Plugin, IR | `bluray` |
 
 See [`devices/README.md`](devices/README.md) for template schema specifications, field placeholders, and validation tools.
 
@@ -99,7 +101,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── eversolo/                    # Eversolo HTTP API plugin, test against a fake Eversolo
 ├── music-assistant/             # Music Assistant plugin source, manifest & test against a fake server
 ├── roon/                        # Roon API plugin source, manifest & test against a fake Roon Server
-├── lyrion/                      # Lyrion Music Server plugin source, manifest & test against a fake server
+├── lyrion/                      # Player for LMS plugin source, manifest & test against a fake server
 ├── spotify/                     # Player for Spotify plugin source, manifest & test against a fake Spotify
 ├── mantelmount-udp/             # MantelMount MM860 UDP plugin, test against a fake mount
 ├── xbox/                        # Xbox state, app and media keys (SmartGlass), self-check and fake console test
@@ -108,6 +110,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── harmony-matter/              # Matter bridge (Rust), test against a fake Hub
 ├── weather/                     # Weather from Open-Meteo for the remotes' Weather app, test against a fake Open-Meteo
 ├── wled/                        # WLED WebSocket plugin, test against fake WLED controllers
+├── oppo-bluray/                 # OPPO / Magnetar Blu-ray IP control plugin source, manifest & fake player test
 ├── common/                      # Shared headers: plugin.h, events.h, wol.h, tls.h (Hub BearSSL), ws.h, hub_devices.h, net_up.h,
 │                                #   samsung_ipc.h, upnp_volume.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
