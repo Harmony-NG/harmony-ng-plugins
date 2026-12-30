@@ -35,6 +35,13 @@ The Hub stores pairing credentials separately from the device settings. A differ
 | `port` | Number | No | Companion TCP port (`0` = auto-discover via mDNS). |
 | `mac` | String | No | MAC address for Wake-on-LAN fallback (learned automatically while online). |
 
+## State in the Hub
+The plugin does not report the power state yet. For a device whose **State source** is set to **Plugin** (API: `"stateSource": "plugin"` in `device-save`) it reports "unknown", and activities work as they do without a state source.
+
+- At most 8 devices on 4 Apple TVs. One more is logged and gets no state; the devices that have one keep it.
+- The plugin reads the Hub's device list when it starts and when the Hub says that a device was saved (`config_changed`, Hub 4.1.3 and later), never on a timer. On an older Hub a change counts after the plugin or the Hub restarts.
+- A command for a device that is missing from the list, or that has another address there, makes the plugin read the list once more: once for each Apple TV until the next `config_changed`.
+
 ## Supported Commands (`PLUGIN:apple-tv:<command>`)
 - **Navigation**: `Up` (`DirectionUp`), `Down` (`DirectionDown`), `Left` (`DirectionLeft`), `Right` (`DirectionRight`), `Select` (`OK`, `Enter`), `Menu` (`Back`, `Return`, `Exit`), `Home` (`TopMenu`, `TV`), `Guide`, `Siri` (`Voice`, `Search`), `Screensaver`.
 - **Media & Volume**: `PlayPause`, `Play`, `Pause` (`Stop`), `SkipForward` (`FastForward`, `Fwd`), `SkipBackward` (`SkipBack`, `Rewind`, `Rev`), `NextTrack` (`Next`), `PreviousTrack` (`Previous`, `Prev`), `AppSwitcher`, `VolumeUp`, `VolumeDown`, `Mute`, `ChannelUp`, `ChannelDown`, `ControlCenter`.

@@ -51,6 +51,8 @@ spotify/test_fake_spotify.py:late 20
 spotify/test_fake_spotify.py:app 17
 samsung-tv/test_apps.py 16
 apple-tv/test_fake_apple_tv.py 45
+apple-tv/test_hub_list.py:list 35
+apple-tv/test_hub_list.py:commands 60
 mantelmount-udp 11
 wol 9
 fire-tv/test_fake_fire_tv.py 6

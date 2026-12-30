@@ -37,6 +37,9 @@
     "name_from": "instance",
     "model_from": "txt:rpMd"
   },
+  "events": [
+    "config_changed"
+  ],
   "connect": "activity",
   "replaces": {
     "Menu": "Home",

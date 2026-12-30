@@ -9,6 +9,8 @@
  * Protocol attribution: Based on pyatv documentation (https://pyatv.dev/documentation/, MIT License).
  * This is an independent C implementation; no upstream code is copied. */
 #include "plugin.h"
+#include "events.h"
+#include "hub_devices.h"
 #include "wol.h"
 #include "atv_crypto.h"
 #include "atv_srp.h"
@@ -1229,8 +1231,180 @@ static void do_finish_pair(const char *host, int port, const char *pin) {
     plg_status(ID, 1, "finish_pair", "done", "Paired with Apple TV.", "");
 }
 
+/* =========================================================================
+ * The Hub's device list, and reports of the state of its devices
+ *
+ * Read when the plugin starts and after a config_changed, never on a timer. The state is always
+ * "unknown": nothing follows the power of an Apple TV yet, and the Hub wants no guess.
+ * ========================================================================= */
+#ifndef REPORT_GAP_MS
+#define REPORT_GAP_MS 2000 /* at most one report in this time */
+#endif
+#ifndef HEARTBEAT_MS
+#define HEARTBEAT_MS 25000 /* a report at least this often: the Hub wants one every 30 s */
+#endif
+#define MAX_HUB_DEVS 8     /* that are reported, on at most MAX_SESSIONS Apple TVs */
+#define MAX_KNOWN 32
+#define NEVER UINT64_MAX
+
+typedef struct { char id[64], host[64]; } hdev_t;
+typedef struct { uint32_t id, host; } known_t; /* hashes of a device's id and host */
+
+static struct {
+    int on;            /* this Hub takes reports */
+    hdev_t dev[MAX_HUB_DEVS];
+    int n;
+    known_t known[MAX_KNOWN]; /* every device of this plugin in the list, reported or not */
+    int n_known;       /* MAX_KNOWN + 1: more than fit */
+    known_t asked[MAX_HUB_DEVS]; /* that got their extra read since the last config_changed */
+    int n_asked;
+    int have, again;   /* the list was read; read it once more after this one */
+    int dirty, told;   /* a change to report; the last report had devices */
+    uint64_t reported; /* 0: never */
+} s_hub;
+static inv_t s_inv = {.fd = -1};
+/* The list being read. Devices that are reported already come first, so a new one never takes the place of one. */
+static struct {
+    struct { hdev_t d; int rank; } dev[2 * MAX_HUB_DEVS]; /* rank 0: as before, 1: with another host, 2: new */
+    int n, n_new, n_known;
+    known_t known[MAX_KNOWN];
+} s_read;
+
+static uint32_t hash_of(const char *s) {
+    uint32_t h = 2166136261u;
+    for (; *s; s++) h = (h ^ (uint32_t)tolower((unsigned char)*s)) * 16777619u;
+    return h;
+}
+
+static void too_many(const hdev_t *d) {
+    printf("[-] %s: device %s (%s) gets no state: at most %d devices on %d Apple TVs\n", ID, d->id, d->host, MAX_HUB_DEVS, MAX_SESSIONS);
+}
+
+static void inv_device(const char *dev, const char *cfg) {
+    char v[64];
+    hdev_t d;
+    plg_json_str(dev, "plugin", v, sizeof(v));
+    if (strcmp(v, ID) != 0) return;
+    if (!cfg[0]) cfg = dev;
+    plg_json_str(dev, "id", d.id, sizeof(d.id));
+    plg_json_str(cfg, "host", d.host, sizeof(d.host));
+    if (!d.host[0]) plg_json_str(cfg, "ip_address", d.host, sizeof(d.host));
+    if (!d.id[0] || !d.host[0]) return;
+    if (s_read.n_known < MAX_KNOWN) s_read.known[s_read.n_known] = (known_t){hash_of(d.id), hash_of(d.host)};
+    if (s_read.n_known <= MAX_KNOWN) s_read.n_known++;
+
+    plg_json_str(dev, "stateSource", v, sizeof(v));
+    if (strcmp(v, "plugin") != 0) return; /* the Hub refuses its state */
+    for (int i = 0; i < s_read.n; i++) if (strcmp(s_read.dev[i].d.id, d.id) == 0) return; /* twice: the Hub refuses the whole report */
+    int rank = 2;
+    for (int i = 0; i < s_hub.n; i++) if (strcmp(s_hub.dev[i].id, d.id) == 0) rank = !plg_streq(s_hub.dev[i].host, d.host);
+    if (rank == 2 && s_read.n_new == MAX_HUB_DEVS) {
+        too_many(&d);
+        return;
+    }
+    s_read.n_new += rank == 2;
+    s_read.dev[s_read.n].d = d;
+    s_read.dev[s_read.n++].rank = rank;
+}
+
+static void list_done(void) {
+    hdev_t now[MAX_HUB_DEVS];
+    int n = 0, hosts = 0;
+    memset(now, 0, sizeof(now));
+    for (int rank = 0; rank < 3; rank++) {
+        for (int i = 0; i < s_read.n; i++) {
+            const hdev_t *d = &s_read.dev[i].d;
+            if (s_read.dev[i].rank != rank) continue;
+            int same = 0;
+            for (int k = 0; k < n; k++) same |= plg_streq(now[k].host, d->host);
+            if (n == MAX_HUB_DEVS || (!same && hosts == MAX_SESSIONS)) {
+                too_many(d);
+                continue;
+            }
+            hosts += !same;
+            snprintf(now[n].id, sizeof(now[n].id), "%s", d->id);
+            snprintf(now[n].host, sizeof(now[n].host), "%s", d->host);
+            n++;
+        }
+    }
+    if (n != s_hub.n || memcmp(now, s_hub.dev, sizeof(now)) != 0) {
+        s_hub.dirty = 1;
+        printf("[*] %s: %d device(s) with this plugin as state source\n", ID, n);
+    }
+    memcpy(s_hub.dev, now, sizeof(now));
+    s_hub.n = n;
+    memcpy(s_hub.known, s_read.known, sizeof(s_hub.known));
+    s_hub.n_known = s_read.n_known;
+    s_hub.have = 1;
+}
+
+/* Goes on with the read in progress (revents: of its socket, 0 when nothing happened) */
+static void list_step(short revents) {
+    if (s_inv.fd < 0) return;
+    if (inv_step(&s_inv, revents, inv_device)) list_done();
+    else if (s_inv.fd < 0) printf("[-] %s: the Hub's device list was not read, again in 5 s\n", ID);
+    if (s_inv.fd < 0 && s_hub.again) s_inv.next = s_hub.again = 0;
+}
+
+static void list_ask(void) {
+    if (s_inv.fd >= 0) s_hub.again = 1; /* what is being read may be from before the change */
+    else s_inv.next = 0;
+}
+
+static void on_hub_event(const char *name, const char *buf) {
+    if (!s_hub.on || strcmp(name, "config_changed") != 0 || !plg_json_has(buf, "files", "devices")) return;
+    s_hub.n_asked = 0;
+    list_ask();
+}
+
+/* A command for a device that is not in the list, or has another host there: a config_changed got lost, or
+ * this Hub sends none. One extra read for each Apple TV until the next config_changed. */
+static void list_check(const plg_msg_t *m) {
+    if (!s_hub.on || !s_hub.have || s_inv.fd >= 0 || s_inv.next != NEVER || !m->device_id[0]) return;
+    if (s_hub.n_known > MAX_KNOWN || s_hub.n_asked == MAX_HUB_DEVS) return;
+    known_t k = {hash_of(m->device_id), hash_of(m->host)};
+    for (int i = 0; i < s_hub.n_known; i++) if (s_hub.known[i].id == k.id && s_hub.known[i].host == k.host) return;
+    for (int i = 0; i < s_hub.n_asked; i++) if (s_hub.asked[i].id == k.id || s_hub.asked[i].host == k.host) return;
+    s_hub.asked[s_hub.n_asked++] = k;
+    printf("[*] %s: device %s (%s) is not in the list: read once more\n", ID, m->device_id, m->host);
+    list_ask();
+}
+
+/* All devices in one report: the Hub takes one left out as unknown. None left: one empty report. */
+static void state_report(int fd) {
+    for (int i = 0; i < s_hub.n; i++) {
+        hub_state_t st = {.id = s_hub.dev[i].id, .available = 0, .volume = -1, .muted = -1};
+        hub_state_add(&st);
+    }
+    hub_state_send(fd, ID);
+    s_hub.reported = plg_mono_ms();
+    s_hub.told = s_hub.n > 0;
+    s_hub.dirty = 0;
+}
+
+/* Starts what is due. The time until there is more, at most timeout_ms. */
+static int hub_step(int fd, int timeout_ms) {
+    if (!s_hub.on) return timeout_ms;
+    uint64_t now = plg_mono_ms(), at = NEVER;
+    if (s_inv.fd < 0 && now >= s_inv.next) {
+        memset(&s_read, 0, sizeof(s_read));
+        inv_start(&s_inv);
+        if (s_inv.fd >= 0) s_inv.next = NEVER; /* not again after a minute; a read that fails sets it */
+    }
+    if (s_hub.n || s_hub.told) {
+        at = !s_hub.reported ? 0 : s_hub.reported + (s_hub.dirty ? REPORT_GAP_MS : HEARTBEAT_MS);
+        if (now >= at) {
+            state_report(fd);
+            at = s_hub.told ? now + HEARTBEAT_MS : NEVER;
+        }
+    }
+    if (s_inv.fd >= 0 && s_inv.deadline < at) at = s_inv.deadline;
+    if (s_inv.fd < 0 && s_inv.next < at) at = s_inv.next;
+    return at <= now ? 0 : at - now < (uint64_t)timeout_ms ? (int)(at - now) : timeout_ms;
+}
+
 static int recv_poll_all(int sfd, char *buf, size_t sz, int timeout_ms) {
-    struct pollfd pfds[1 + MAX_SESSIONS];
+    struct pollfd pfds[2 + MAX_SESSIONS];
     int sess_map[1 + MAX_SESSIONS];
     pfds[0].fd = sfd;
     pfds[0].events = POLLIN;
@@ -1243,8 +1417,11 @@ static int recv_poll_all(int sfd, char *buf, size_t sz, int timeout_ms) {
             nfds++;
         }
     }
-    int pr = poll(pfds, (nfds_t)nfds, timeout_ms);
+    int list = nfds; /* the Hub's device list; ignored by poll() when it is not being read */
+    pfds[list] = (struct pollfd){.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT};
+    int pr = poll(pfds, (nfds_t)nfds + 1, timeout_ms);
     if (pr < 0) return errno == EINTR ? 0 : -1;
+    list_step(pr > 0 ? pfds[list].revents : 0);
     if (pr == 0) return 0;
 
     for (int k = 1; k < nfds; k++) {
@@ -1284,6 +1461,8 @@ int main(int argc, char **argv) {
     s_debug = getenv("ATV_DEBUG") != NULL;
     s_data_dir = plg_data_dir(ID);
     sess_init_all();
+    const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
+    s_hub.on = hub && hub[0];
 
     char buf[4096];
     while (plg_running) {
@@ -1309,9 +1488,15 @@ int main(int argc, char **argv) {
         }
         if (s_pair.fd >= 0 && now > s_pair.until_ms) pair_close();
 
-        int rr = recv_poll_all(sfd, buf, sizeof(buf), has_held ? 100 : 1000);
+        int rr = recv_poll_all(sfd, buf, sizeof(buf), hub_step(sfd, has_held ? 100 : 1000));
         if (rr < 0) break;
         if (rr == 0) continue;
+
+        char event[32];
+        if (plg_event(buf, event, sizeof(event))) { /* before anything else: its data may hold a "command" */
+            on_hub_event(event, buf);
+            continue;
+        }
 
         plg_msg_t m;
         plg_parse(buf, &m);
@@ -1332,6 +1517,7 @@ int main(int argc, char **argv) {
         }
 
         if (!m.host[0]) continue;
+        list_check(&m); /* only plans it: the command comes first */
 
         /* One-shot commands: power, connect/disconnect, apps */
         int is_conn = plg_streq(m.command, "Connect") || plg_streq(m.command, "Disconnect");
@@ -1446,6 +1632,7 @@ int main(int argc, char **argv) {
     }
 
     pair_close();
+    if (s_inv.fd >= 0) close(s_inv.fd);
     for (int i = 0; i < MAX_SESSIONS; i++) sess_close(&s_sessions[i]);
     close(sfd);
     unlink(sock_path);
