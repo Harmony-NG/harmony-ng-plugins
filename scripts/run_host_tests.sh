@@ -312,6 +312,17 @@ PART=keys build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 PART=song build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 build_tv yamaha-musiccast yamaha_musiccast.c test_fake_yamaha.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DPOLL_ACTIVE_MS=30000 -DPOLL_IDLE_MS=30000 -DOFFLINE_RETRY_MS=1500
 build_tv denon-avr denon_avr.c test_fake_denon.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DREPORT_SETTLE_MS=50 -DHTTP_POLL_ACTIVE_MS=300 -DHTTP_POLL_IDLE_MS=1000 -DCMD_ONLY_IDLE_MS=400
+if mine epson-projector:self-check; then
+    echo "[*] epson-projector model table"
+    gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/epson-projector/test_model.c" -o "$WORK/epson_projector_selfcheck"
+    "$WORK/epson_projector_selfcheck"
+fi
+EPSON=(-DHUB_API_PORT=18089 -DINVENTORY_MS=300 -DPOLL_MS=600 -DBURST_POLL_MS=250 -DBURST_MS=3000 -DREPORT_GAP_MS=150
+    -DSTILL_MS=400 -DCOOL_WAIT_MS=8000 -DHEARTBEAT_MS=2500 -DADHOC_IDLE_MS=1500 -DESCVP_PORT=19629 -DWEB_PORT=19080 -DWEB_BACKOFF_MS=6000
+    '-DEP_WOL_BCAST="127.0.0.1"' -DEP_WOL_PORT=19009)
+build_tv epson-projector epson_projector.c test_fake_epson.py "${EPSON[@]}"
+build_tv epson-projector epson_projector.c test_fake_epson_web.py "${EPSON[@]}"
+build_tv epson-projector epson_projector.c test_fake_epson_rules.py "${EPSON[@]}"
 if mine xbox; then
     echo "[*] xbox self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$BEARSSL_DIR/inc" -I"$ROOT/common" "$ROOT/xbox/test_xbox.c" "$LIB" -o "$WORK/xbox_selfcheck"
