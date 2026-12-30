@@ -53,6 +53,10 @@ The plugin links the Hub's BearSSL only for MD5 (PJLink authentication and Web C
 - Six of the 22 colour modes (3D Cinema, 3D Dynamic, 3D THX, x.v. Color, Adobe RGB, AutoColor): a select holds at most 16 options.
 - Projectors without a network port.
 
+## Disclaimer
+
+This is an independent community project. It is not affiliated with, endorsed by, sponsored by or in partnership with Seiko Epson Corporation. Epson and its product names are trademarks of their respective owners and are used only to identify compatible devices. The plugin uses only public protocols and published documentation (the PJLink specification of the JBMIA, Epson's ESC/VP21 and ESC/VP.net command documentation, and the projector's own Web Control interface) and contains no vendor code.
+
 ## Tests
 
 `test_fake_epson.py`, `test_fake_epson_web.py` and `test_fake_epson_rules.py` run the plugin under the fake Hub (`scripts/fake_hub.py`) against fake projectors (`fake_epson.py` for PJLink and ESC/VP.net, `fake_web.py` for Web Control): the manifest against the code, the wire bytes of every command for each protocol, authentication, standby, refused, stalled and closed connections, stale answers, Digest with and without `qop`, a stale nonce, chunked and oversized answers, queued and cancelled commands, Wake-on-LAN, the report rate and the pairing check. `test_model.c` checks the model table.
