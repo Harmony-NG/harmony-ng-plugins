@@ -106,9 +106,9 @@ apps in), and the questions and answers are described at the top of [app.h](app.
 
 ## Test
 
-`scripts/run_host_tests.sh` runs `test_fake_spotify.py` against a fake Spotify and a fake Hub, in ten parts: signing in and
-renewing it, the keys, several speakers, signing a speaker in, the app, its lists, how much is asked, trouble, the limit of a day,
-and a Hub that is still starting.
+`scripts/run_host_tests.sh` runs `test_fake_spotify.py` against a fake Spotify and a fake Hub, in nine parts: signing in and
+renewing it, the keys, several speakers, the app, its lists, how much is asked, trouble, the limit of a day, and a Hub that is
+still starting.
 
 ## Disconnecting your account
 
@@ -117,6 +117,9 @@ and a Hub that is still starting.
 2. To delete the sign-in from the Hub too, delete the Spotify Speaker devices in Device Studio, then **Settings > Plugins >
    Uninstall**. That deletes the plugin, its data folder with the sign-in, and its log. The Client ID and the address from
    step 4 go with the devices.
+
+If you used the address field of version 0.1.0 or 0.1.1, your sign-in still has the right `streaming`, which the plugin no
+longer uses. To get rid of it, do step 1, wait an hour, and sign in again.
 
 ## Privacy
 

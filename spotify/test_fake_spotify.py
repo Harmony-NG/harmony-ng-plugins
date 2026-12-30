@@ -732,6 +732,8 @@ if PART in ('', 'speakers'):
     check('a command with an old token: once more, and only once', [g[0] for g in after(lambda: send('Pause'), 2)] in (['pause'], ['pause', 'pause']) and not sp.playing)
     sp.devices = [A6, PHONE]
     sp.set(on=A6, playing=True)
+    sp.scope += ' streaming'
+    sp.access.clear()
     hub.devices[0]['config']['address'] = '192.0.2.55:9590/zc'
     hub.shows('7', available=False, timeout=8)
     m = connect()
