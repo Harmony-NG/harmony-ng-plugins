@@ -73,8 +73,9 @@ remote.
   reported.
 - While the TV changes from one app to another it can name none for a moment: the last one stays for 3 s.
 - After `Disconnect` the plugin connects again.
-- One TV: with several LG TVs, the first one in the device list. A command for another TV takes the
-  connection for 30 s.
+- **Several LG TVs**: live status works for one TV only, the first LG TV in the device list. The others can
+  still be controlled. After a command for another TV, live updates pause until 30 seconds after the last
+  command to that TV.
 - A TV without `getPowerState` stays unknown: leave its state source as it was.
 
 ## Switching inputs while the TV starts
