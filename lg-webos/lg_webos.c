@@ -108,7 +108,7 @@ static struct {
     int confirmed_once;     /* the TV showed it, checked again after INPUT_SETTLE_MS */
     uint64_t until_ms, next_ms;
 } s_input;
-static struct { char id[32]; int done, ok; char app[64], state[32], processing[48]; } s_reply; /* the request waited for */
+static struct { char id[32]; int done, ok, error; char app[64], state[32], processing[48]; } s_reply; /* the request waited for */
 static const char *s_data;
 static unsigned s_req_id;
 
@@ -239,6 +239,7 @@ static void on_msg(const char *msg) {
         plg_json_str(msg, "state", s_reply.state, sizeof(s_reply.state));
         plg_json_str(msg, "processing", s_reply.processing, sizeof(s_reply.processing));
         s_reply.ok = strcmp(type, "response") == 0 && strcmp(rv, "false") != 0;
+        s_reply.error = strcmp(type, "error") == 0;
         s_reply.done = 1;
     }
     char sub[16];
@@ -420,13 +421,15 @@ static int ask(const char *host, const char *uri, const char *payload) {
 }
 
 /* The TV's power state, read once it answers: POWER_ON (screen lit), POWER_SCREEN_OFF, or
- * POWER_STANDBY: off, yet still on the network (Quick Start+, Turn on via Wi-Fi) and taking
- * connections, so only Wake-on-LAN turns it on. POWER_UNKNOWN: no answer, or an older TV
- * without getPowerState. */
-enum { POWER_UNKNOWN = -1, POWER_STANDBY, POWER_ON, POWER_SCREEN_OFF };
+ * POWER_STANDBY: off, yet still taking connections, so only Wake-on-LAN turns it on. A TV does so
+ * for a while after it is switched off (a G4: about 3 minutes seen), then it can leave the network
+ * without a word, also with Turn on via Wi-Fi. POWER_UNKNOWN: it answers with an error, an older TV without
+ * getPowerState. POWER_NO_ANSWER: nothing, or no state in it. It may have left the network just now. */
+enum { POWER_NO_ANSWER = -2, POWER_UNKNOWN, POWER_STANDBY, POWER_ON, POWER_SCREEN_OFF };
 static int power_state(const char *host) {
-    if (ask(host, "com.webos.service.tvpower/power/getPowerState", NULL) != 0 || !s_reply.ok || !s_reply.state[0])
-        return POWER_UNKNOWN;
+    if (ask(host, "com.webos.service.tvpower/power/getPowerState", NULL) != 0) return POWER_NO_ANSWER;
+    if (s_reply.error) return POWER_UNKNOWN;
+    if (!s_reply.ok || !s_reply.state[0]) return POWER_NO_ANSWER;
     printf("[*] " ID ": %s power state: %s%s%s\n", host, s_reply.state, s_reply.processing[0] ? ", " : "",
            s_reply.processing);
     const char *p = s_reply.processing; /* on its way to standby: already off */
@@ -1178,8 +1181,12 @@ static void handle(const char *buf) {
         int st = POWER_STANDBY; /* off the network, or WakeOnLan: the magic packet */
         if (!plg_streq(cmd, "WakeOnLan") && tv_connect(m.host) == 0) {
             st = power_state(m.host);
-            /* a TV that does not say: on when toggled, its screen off for PowerOn (as before) */
+            /* a TV that cannot say: on when toggled, its screen off for PowerOn (as before) */
             if (st == POWER_UNKNOWN) st = toggle ? POWER_ON : POWER_SCREEN_OFF;
+            if (st == POWER_NO_ANSWER) { /* the magic packet: it does nothing to a TV that is on. Never turnOff */
+                printf("[-] " ID ": %s does not tell its power state, connecting again\n", m.host);
+                tv_close();
+            }
         }
         if (st == POWER_ON) {
             if (toggle && request(m.host, "system/turnOff", NULL) != 0) printf("[-] " ID ": %s does not answer\n", m.host);
