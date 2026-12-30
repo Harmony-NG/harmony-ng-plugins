@@ -92,3 +92,55 @@ t['setup'] = {'fields': [{'key': 'vid', 'label': 'Vendor'}, {'key': 'pid', 'labe
                          {'key': 'btname', 'label': 'Name'}]}
 assert dt.check(bt_path, t, set()) == [], 'whole placeholders with setup fields pass'
 print('bt settings checks ok (%d refusals)' % (len(bt_bad_cases) + 1))
+
+# mqtt command fields (harmony-ng cmd_mqtt.h)
+mqtt_path = os.path.join(root, 'devices', 'mqtt-cmd-test.json')
+mqtt_template = {
+    'schema': 1, 'id': 'mqtt-cmd-test', 'name': 'MQTT test', 'manufacturer': 'Test',
+    'model': 'Test',
+    'transports': {'mqtt': {'label': 'MQTT', 'default': True}},
+    'setup': {'fields': [
+        {'key': 'base', 'label': 'Base topic'},
+        {'key': 'node', 'label': 'Node'},
+        {'key': 'pulse', 'label': 'Pulse ms', 'type': 'number'},
+        {'key': 'qos', 'label': 'QoS', 'type': 'number'},
+        {'key': 'retain', 'label': 'Retain'},
+    ]},
+    'commands': [
+        {'name': 'PowerOff', 'transport': 'mqtt', 'mqttTopic': '{{base}}/power/set',
+         'mqttPayload': 'suspend', 'mqttMode': 'publish', 'mqttQos': 0, 'mqttRetain': False},
+        {'name': 'Sleep', 'transport': 'mqtt', 'mqttTopic': 'homeassistant/button/{{node}}/sleep/set',
+         'mqttPayload': 'PRESS'},
+        {'name': 'Toggle', 'transport': 'mqtt', 'mqttPayload': 'ON', 'mqttOffPayload': 'OFF',
+         'mqttMode': 'pulse', 'mqttPulseMs': 500, 'mqttQos': 1, 'mqttRetain': True},
+        {'name': 'Empty', 'transport': 'mqtt', 'mqttTopic': 'test/empty', 'mqttPayload': ''},
+        {'name': 'Placeholders', 'transport': 'mqtt', 'mqttPulseMs': '{{pulse}}',
+         'mqttQos': '{{qos}}', 'mqttRetain': '{{retain}}'},
+        {'name': 'Legacy', 'transport': 'mqtt'},
+    ],
+}
+assert dt.check(mqtt_path, mqtt_template, set()) == [], 'valid mqtt commands pass'
+
+mqtt_bad_cases = {
+    'topic wildcard +': {'mqttTopic': 'home/+/set'},
+    'topic wildcard #': {'mqttTopic': 'home/#'},
+    'topic empty': {'mqttTopic': ''},
+    'topic too long': {'mqttTopic': 'a' * 256},
+    'topic control char': {'mqttTopic': 'home\n/set'},
+    'payload too long': {'mqttPayload': 'x' * 2049},
+    'payload control char': {'mqttPayload': 'a\x00b'},
+    'payload not string': {'mqttPayload': 1},
+    'off payload too long': {'mqttOffPayload': 'y' * 2049},
+    'bad mode': {'mqttMode': 'toggle'},
+    'bad qos 2': {'mqttQos': 2},
+    'bad qos bool': {'mqttQos': True},
+    'bad pulse 0': {'mqttPulseMs': 0},
+    'bad pulse 60001': {'mqttPulseMs': 60001},
+    'bad retain int': {'mqttRetain': 1},
+    'unknown placeholder': {'mqttTopic': '{{missing}}/set'},
+}
+for what, cmd_extra in mqtt_bad_cases.items():
+    t = copy.deepcopy(mqtt_template)
+    t['commands'] = [{'name': 'Bad', 'transport': 'mqtt', **cmd_extra}]
+    assert dt.check(mqtt_path, t, set()), 'not refused: ' + what
+print('mqtt command checks ok (%d refusals)' % len(mqtt_bad_cases))
