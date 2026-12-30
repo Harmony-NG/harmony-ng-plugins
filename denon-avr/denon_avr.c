@@ -325,6 +325,15 @@ static int format_volume_text(int vol_tenths, int vol_display, char *out, size_t
     return 1;
 }
 
+static void copy_trunc(char *dst, size_t dst_sz, const char *src) {
+    if (!dst || dst_sz == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= dst_sz) n = dst_sz - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static void trim_ascii_spaces(char *s) {
     if (!s) return;
     size_t len = strlen(s);
@@ -462,7 +471,7 @@ static int apply_http_xml(denon_dev_t *d, const char *xml) {
     if (d->zone == 1) {
         xml_tag_val(xml, "selectSurround", val, sizeof(val));
         trim_ascii_spaces(val);
-        if (val[0]) snprintf(d->sound_mode, sizeof(d->sound_mode), "%s", val);
+        if (val[0]) copy_trunc(d->sound_mode, sizeof(d->sound_mode), val);
     }
 
     d->available = 1;
@@ -698,7 +707,7 @@ static void apply_line(denon_dev_t *d, const char *line) {
             snprintf(d->input_code, sizeof(d->input_code), "%s", line + 2);
             map_input_name(d, d->input_code, d->input_name, sizeof(d->input_name));
         } else if (strncmp(line, "MS", 2) == 0 && line[2]) {
-            snprintf(d->sound_mode, sizeof(d->sound_mode), "%s", line + 2);
+            copy_trunc(d->sound_mode, sizeof(d->sound_mode), line + 2);
             trim_ascii_spaces(d->sound_mode);
         }
     } else {
@@ -1226,7 +1235,7 @@ static void maybe_report(void) {
         }
         if (d->available && d->sound_mode[0]) {
             char sm_trunc[DS_SOUND_MODE_MAX + 1], esc_sm[64];
-            snprintf(sm_trunc, sizeof(sm_trunc), "%s", d->sound_mode);
+            copy_trunc(sm_trunc, sizeof(sm_trunc), d->sound_mode);
             trim_ascii_spaces(sm_trunc);
             if (sm_trunc[0]) {
                 plg_json_escape(sm_trunc, esc_sm, sizeof(esc_sm));
