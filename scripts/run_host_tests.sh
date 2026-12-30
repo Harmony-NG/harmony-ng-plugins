@@ -248,6 +248,20 @@ LYRION=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRET
 PART=keys build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=app build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=outages build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
+SPOTIFY=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRETRY_MS=500 -DJOB_TTL_MS=2500
+    -DANSWER_MS=2500 -DPAIR_MS=6000 -DPOLL_APP_MS=500 -DPOLL_PLAY_MS=1500 -DPOLL_IDLE_MS=4000 -DMISSING_MS=800 -DWAKE_LOOK_MS=300
+    -DSETTLE_MS=200 -DSETTLED_MS=900 -DBREAK_MS=3000 -DQUOTA_MS=3000 -DTOGGLE_OLD_MS=1000 -DKEEP_MS=1500 -DKEY_MS=2000 -DAPP_MS=1500 -DACT_LOOK_MS=500
+    -DACT_POLL_MS=700 -DACT_IDLE_MS=60000 -DLIST_MS=6000 -DLIST_SHORT_MS=100 -DDAY_MAX=200 '-DHUB_FETCH="./hub_fetch"')
+PART=sign build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=keys build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=speakers build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=wake build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=app build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=lists build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=budget build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=trouble build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=day build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=late build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
 if mine weather; then
     echo "[*] weather against a fake Open-Meteo"
     "$ROOT/weather/run_tests.sh" "$WORK/weather_e2e"
