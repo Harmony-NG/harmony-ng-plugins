@@ -66,13 +66,15 @@ remote.
   ARC/eARC the TV often does not know the real volume (it says `volumeSyncable: false`). The plugin then
   reports the volume as not known, never as 0. Use the plugin of the soundbar or receiver for the volume
   instead.
-- **Input**: HDMI 1-4 and Live TV, by the name in the device's own **Inputs** list, found by the command behind
-  it (`HDMI 2`, `app:livetv`), or by the names `HDMI 1`-`HDMI 4`, `TV`, `Live TV` for an entry without one. An
-  app that is in the list (`app:netflix`) counts as an input too. What is not in the list is not reported as an
-  input: the Hub does not take it. Without a list it is `HDMI 1`-`HDMI 4` or `Live TV`, never an app.
-- **App**: the app in front, also one that is in the list, with the name that the TV gives it (`Netflix`,
-  `Home`, at most 32 bytes). It is only shown and has no effect on activities. An app without a name is not
-  reported.
+- **Input**: the selected source, with the name it has in the device's **Inputs** list in Harmony-NG.
+  - The plugin finds the entry in the **Inputs** list by its command (`HDMI 2`, `app:livetv`). An entry
+    without a command must be named `HDMI 1`-`HDMI 4`, `TV` or `Live TV`.
+  - An app in the **Inputs** list (`app:netflix`) is reported as an input too.
+  - A source that is not in the **Inputs** list is not reported, because the Hub does not accept it.
+  - If the device has no **Inputs** list, only `HDMI 1`-`HDMI 4` and `Live TV` are reported.
+- **App**: the app on the screen, with the name the TV gives it (`Netflix`, `Home`; at most 32 bytes). It is
+  also reported when the app is in the **Inputs** list. It is only shown and has no effect on activities. An
+  app without a name is not reported.
 - While the TV changes from one app to another it can name none for a moment: the last one stays for 3 s.
 - After `Disconnect` the plugin connects again.
 - **Several LG TVs**: live status works for one TV only, the first LG TV in the device list. The others can
