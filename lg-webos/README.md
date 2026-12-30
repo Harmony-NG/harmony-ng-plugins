@@ -76,7 +76,9 @@ remote.
 - **Several LG TVs**: live status works for one TV only, the first LG TV in the device list. The others can
   still be controlled. After a command for another TV, live updates pause until 30 seconds after the last
   command to that TV.
-- A TV without `getPowerState` stays unknown: leave its state source as it was.
+- **Older TVs**: some cannot report whether they are on or off (they do not support `getPowerState`). Their
+  power state stays **unknown**, so do not set **State source** to **Plugin** for them. Controlling the TV
+  still works.
 
 ## Switching inputs while the TV starts
 
