@@ -1071,6 +1071,26 @@ def lost_refused_off(name):
     off_on_behind(b, on)
 
 
+def lost_off_on_notified(name):
+    """not answered, a PowerOff waits, and "on" is notified just before the read says off: that PowerOn worked"""
+    b = Bench(name, power='off')
+    b.q.lose_on = 1
+
+    def act(c, result):
+        time.sleep(0.15)
+        b.q.set(P, 'on', tell=False)
+        b.q.trail.append((time.monotonic(), 'on notified'))
+        b.q.tx(c, {'feature': P, 'type': 'notify', 'value': 'on'}, result('off'))
+    held = hold_read(b, 1.4, act)
+    on = b.send('PowerOn')
+    wait_for(lambda: b.q.sets(P))
+    off = b.send('PowerOff')
+    b.ok('PowerOn', on)
+    b.ok('PowerOff', off)
+    b.check('the read was answered so', held, held)
+    b.end(power_on=1)
+
+
 def refused_ack_off(name):
     """refused, then acknowledged, and a PowerOff waits: that PowerOn is followed until it is on"""
     b = Bench(name, power='off', boot=3.0)
@@ -3686,7 +3706,8 @@ POWER_ON = [on_already, on_unnoticed, on_unnoticed_err, on_starting, on_starting
             after_off_dead, after_off_lost_ack, after_off_lost, after_off_lost_third,
             after_off_lost_third_drop, after_off_lost_first, after_off_off, after_off_off_starting,
             after_off_lost_off, after_off_toggles, failed_then_on, on_at_limit, err_at_limit, lost_at_limit,
-            refused_lost_off, lost_refused_off, refused_ack_off, refused_read_late, refused_on_notified, refused_off_behind_read]
+            refused_lost_off, lost_refused_off, refused_ack_off, refused_read_late, refused_on_notified, refused_off_behind_read,
+            lost_off_on_notified]
 SETTING = [mute_toggle, mute_unknown, mute_faults, mute_notified, mute_meanwhile, mute_presses, mute_power, mute_connection,
            cycle_all, cycle_remote, note_late, note_start, conflict_bound, off_at_read, lost_step, eaten_next, level_steps, level_unknown, level_notifications, level_missed, level_together,
            level_notified_meanwhile, level_faults, level_held, level_connection, subwoofer, switches, switch_notifications, manifest, settings_read, settings_standby, settings_silent, setting_results, setting_gives_way, setting_queue, setting_connection]
