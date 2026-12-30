@@ -55,11 +55,12 @@ remote.
 
 - **On** when the TV says `Active`; **off** when it says `Active Standby`, `Suspend` or `Power Off`.
   While it is shutting down or starting nothing is reported until it is done (about 4 s).
-- A lost connection is never taken as off. The plugin connects again by itself (after 1 s, later
-  every 30 s, every 5 s while the TV is off); after 30 s without the TV its power is **unknown**.
-  A TV that said it is off, and then leaves the network, stays off.
-  A TV that falls silent while it is on is asked after 20 s, and while it owes the answer its state is not
-  repeated; after 15 s more the connection is made again.
+- **Lost connection**: the plugin never takes this as off. It reconnects by itself: after 1 second at first,
+  then with longer waits of up to 30 seconds. After 30 seconds without contact the power is **unknown**.
+- **TV switched off**: when the TV has said it is off and then leaves the network, it stays **off**. The plugin
+  tries to connect every 5 seconds, to notice when the TV is on again.
+- **No response while on**: after 20 seconds of silence the plugin checks whether the TV still answers.
+  Without an answer within 15 seconds it reconnects.
 - When the plugin starts while the TV is off the network, the power is unknown until the TV is on.
 - **Volume** (0-100) while the TV is on. It is not known, never 0 instead, when the TV cannot tell it:
   with a soundbar or receiver on ARC/eARC the TV says `volumeSyncable: false`, and its own number then only
