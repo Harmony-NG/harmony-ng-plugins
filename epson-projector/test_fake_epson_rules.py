@@ -4,7 +4,7 @@ Raw: refusals, secrets in the log and the report rate of the epson-projector plu
 
   python3 tests/test_fake_epson_rules.py <bin> <work dir>
 """
-import json, os, re, socket, sys, threading, time
+import json, os, re, socket, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +19,8 @@ from fake_epson import FakeProjector, FakeEsc, OFF, ON, COOL, WARM  # noqa: E402
 from fake_web import FakeWeb  # noqa: E402
 
 BIN, WORK = sys.argv[1], os.path.abspath(sys.argv[2])
+if len(WORK) + len('/rules/epson-projector.sock') > 100:
+    WORK = tempfile.mkdtemp(prefix='hng-')
 MANIFEST = os.path.join(HERE, 'manifest.json') if os.path.exists(os.path.join(HERE, 'manifest.json')) else os.path.join(HERE, '..', 'manifest.json')
 SRC = HERE if os.path.exists(os.path.join(HERE, 'ep.h')) else os.path.join(HERE, '..', 'src')
 ID = 'epson-projector'

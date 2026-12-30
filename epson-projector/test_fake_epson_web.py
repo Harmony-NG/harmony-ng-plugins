@@ -3,7 +3,7 @@
 
   python3 tests/test_epson_web.py <bin built with -DWEB_PORT=19080> <work dir>
 """
-import json, os, sys, threading, time
+import json, os, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +26,8 @@ from fake_epson import FakeProjector, FakeEsc, OFF, ON  # noqa: E402
 from fake_web import FakeWeb  # noqa: E402
 
 BIN, WORK = sys.argv[1], os.path.abspath(sys.argv[2])
+if len(WORK) + len('/rules/epson-projector.sock') > 100:
+    WORK = tempfile.mkdtemp(prefix='hng-')
 MANIFEST = os.path.join(HERE, 'manifest.json') if os.path.exists(os.path.join(HERE, 'manifest.json')) else os.path.join(HERE, '..', 'manifest.json')
 ID = 'epson-projector'
 WEB_PORT = 19080

@@ -3,7 +3,7 @@
 
   gcc <flags> src/epson_projector.c -o <bin> && python3 tests/test_epson.py <bin> <work dir>
 """
-import json, os, sys, threading, time
+import json, os, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,6 +24,8 @@ def check(name, cond):
 from fake_epson import FakeProjector, FakeEsc, OFF, ON, COOL, WARM  # noqa: E402
 
 BIN, WORK = sys.argv[1], os.path.abspath(sys.argv[2])
+if len(WORK) + len('/rules/epson-projector.sock') > 100:
+    WORK = tempfile.mkdtemp(prefix='hng-')
 MANIFEST = os.path.join(HERE, 'manifest.json') if os.path.exists(os.path.join(HERE, 'manifest.json')) else os.path.join(HERE, '..', 'manifest.json')
 API_PORT = 18089
 ID = 'epson-projector'
