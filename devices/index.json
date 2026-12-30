@@ -15,6 +15,18 @@
       "plugin": "android-tv"
     },
     {
+      "id": "apple-tv-bt",
+      "name": "Apple TV (Bluetooth)",
+      "manufacturer": "Apple",
+      "model": "Apple TV HD / 4K (4th/5th Gen, Bluetooth)",
+      "category": "media",
+      "description": "Apple TV HD and 4K over Bluetooth using the HID keyboard profile with Harmony Pro BT Apple TV 5 key bindings.",
+      "transports": [
+        "bt"
+      ],
+      "file": "devices/apple-tv-bt.json"
+    },
+    {
       "id": "apple-tv",
       "name": "Apple TV",
       "manufacturer": "Apple",
