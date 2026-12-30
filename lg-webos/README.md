@@ -22,9 +22,21 @@ LG's signed app manifest and, when newer firmware refuses it, the unsigned one.
 
 A TV that was just switched off can still accept the plugin's connection for a while (an LG G4: about
 3 minutes). After that it can leave the network, also with **Turn on via Wi-Fi** on, and only listens for
-the magic packet. `PowerOn` and `PowerToggle` therefore ask the TV for its power state (`getPowerState`)
-and send Wake-on-LAN when it reports standby, or when it does not answer. `PowerToggle` never turns
-off a TV that does not answer. A TV too old to report its state (it answers with an error) is taken as on.
+the magic packet. Before `PowerOn` or `PowerToggle` acts, the plugin therefore connects to the TV and asks
+for its power state (`getPowerState`). What it does next depends on the answer:
+
+| The TV | `PowerOn` (behaviour) | `PowerOn` (what the plugin sends) | `PowerToggle` (behaviour) | `PowerToggle` (what the plugin sends) |
+|---|---|---|---|---|
+| says it is on | stays on | nothing | turns off | `system/turnOff` |
+| says its screen is off | screen turns on | `turnOnScreen` | screen turns on | `turnOnScreen` |
+| says it is in standby, or can't be reached | turns on | Wake-on-LAN | turns on | Wake-on-LAN |
+| looks connected, but gives no usable answer | turns on, if it was off | Wake-on-LAN, after closing the connection | turns on, if it was off | Wake-on-LAN, after closing the connection |
+| answers with an error (usually an older TV) | screen turns on, if it was off \* | `turnOnScreen` | turns off | `system/turnOff` |
+
+\* Only if the TV supports this request. The plugin assumes that a TV that answers with an error is on.
+
+Wake-on-LAN only works when the plugin knows the TV's MAC address and the TV is set to turn on over the
+network.
 
 ## Commands
 
