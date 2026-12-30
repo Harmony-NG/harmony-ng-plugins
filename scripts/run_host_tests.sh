@@ -160,6 +160,21 @@ if mine switch2-wake; then
     timeout 60 python3 "$ROOT/switch2-wake/test_fake_btstack.py" "$WORK/switch2_wake" "$WORK/switch2_e2e"
 fi
 
+if mine switch-pro; then
+    echo "[*] switch-pro self-check"
+    gcc -std=c99 -Wall -Wextra -Werror -Wno-unused-function -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+        "$ROOT/switch-pro/test_switch_pro.c" -o "$WORK/switch_pro_selfcheck"
+    "$WORK/switch_pro_selfcheck"
+    echo "[*] switch-pro fake hub_btstack (SOCK_SEQPACKET)"
+    rm -rf "$WORK/switch_pro_e2e" && mkdir -p "$WORK/switch_pro_e2e"
+    gcc -std=c99 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -DSWITCH_TAP_HOLD_MS=40 -DSWITCH_LR_TAP_HOLD_MS=80 \
+        -DSWITCH_SLEEP_HOLD_HOME_MS=120 -DSWITCH_SLEEP_WAIT_MENU_MS=60 -DSWITCH_SLEEP_TAP_A_MS=40 \
+        "$ROOT/switch-pro/switch_pro.c" -o "$WORK/switch_pro"
+    timeout 60 python3 "$ROOT/switch-pro/test_fake_switch_pro.py" "$WORK/switch_pro" "$WORK/switch_pro_e2e" || {
+        echo "--- plugin log ---"; cat "$WORK/switch_pro_e2e/plugin.log"; exit 1; }
+fi
+
 if mine onkyo-eiscp:self-check; then
     echo "[*] onkyo-eiscp self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/onkyo-eiscp/test_onkyo_eiscp.c" -o "$WORK/onkyo_eiscp_selfcheck"
