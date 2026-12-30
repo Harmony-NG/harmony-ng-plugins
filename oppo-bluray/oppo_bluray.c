@@ -7,6 +7,7 @@
  *   - Magnetar UDP800 / UDP900                 (TCP port 8102,  "#<CODE>\r\n" + Wake-on-LAN)
  */
 #include "plugin.h"
+#include "events.h"
 #include "wol.h"
 #include <ctype.h>
 
