@@ -67,8 +67,8 @@ remote.
   reports the volume as not known, never as 0. Use the plugin of the soundbar or receiver for the volume
   instead.
 - **Input**: the selected source, with the name it has in the device's **Inputs** list in Harmony-NG.
-  - The plugin finds the entry in the **Inputs** list by its command (`HDMI 2`, `app:livetv`). An entry
-    without a command must be named `HDMI 1`-`HDMI 4`, `TV` or `Live TV`.
+  - The plugin finds the entry in the **Inputs** list by its command (`HDMI 2`, `app:livetv`), so you can
+    choose the name freely.
   - An app in the **Inputs** list (`app:netflix`) is reported as an input too.
   - A source that is not in the **Inputs** list is not reported, because the Hub does not accept it.
   - If the device has no **Inputs** list, only `HDMI 1`-`HDMI 4` and `Live TV` are reported.
