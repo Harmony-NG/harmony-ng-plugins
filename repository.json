@@ -153,10 +153,24 @@
           "platform": "v4-time64"
         },
         {
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/denon-avr-v1.0.3/denon-avr-plugin-v4-time64.tar.gz",
+          "sha256": "ad87c0e61a50428023fc5d5da40adeab6730aca64075bf755c0caaa95f50399a",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64"
+        },
+        {
           "version": "1.0.2",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/denon-avr-v1.0.2/denon-avr-plugin-linux-arm64.tar.gz",
           "sha256": "4d98b640a49c3cf4c230fd2b0adf4fa3601a75b8db94a2115639b497acd12611",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64"
+        },
+        {
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/denon-avr-v1.0.3/denon-avr-plugin-linux-arm64.tar.gz",
+          "sha256": "9a0a7cea47221881bc90fda426ec952061d2b14e2b76191ba186eceff66c3af3",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64"
         },
         {
@@ -167,10 +181,24 @@
           "platform": "linux-armhf"
         },
         {
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/denon-avr-v1.0.3/denon-avr-plugin-linux-armhf.tar.gz",
+          "sha256": "0f7fca3668c67f05e4aaf6e09fe8ad2e97626570059a5eee157deb25bf27dc42",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf"
+        },
+        {
           "version": "1.0.2",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/denon-avr-v1.0.2/denon-avr-plugin-linux-x86_64.tar.gz",
           "sha256": "3ecdd25069ebf73670db2fcb9fd31b54aa0b299d99075e7bba890ec6a8a647a6",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64"
+        },
+        {
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/denon-avr-v1.0.3/denon-avr-plugin-linux-x86_64.tar.gz",
+          "sha256": "f61f369be36b86df447197337e5a726e8b917a6e8e89b6c5753180e2836857ea",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64"
         }
       ],
@@ -379,7 +407,7 @@
       "name": "LG webOS TV",
       "version": "1.0.3",
       "author": "Harmony-NG Community",
-      "description": "Control LG webOS TVs (2014 and later) over the local network: remote buttons, volume, channels, apps, inputs, text, and Wake-on-LAN for PowerOn.",
+      "description": "Control LG webOS TVs (2014 and later) over the local network: remote buttons, volume, channels, apps, inputs, text, and Wake-on-LAN for PowerOn, including live status (power, volume, input and app)",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/lg-webos",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.3/lg-webos-plugin.tar.gz",
       "sha256": "4a9c4bba87395612366c989c692e35c3ff3184388b487f9531612581fc8e99a8",
@@ -391,10 +419,24 @@
           "platform": "v4-time64"
         },
         {
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.5/lg-webos-plugin-v4-time64.tar.gz",
+          "sha256": "21669c75491a28ad84412d4d7faa35a8f40e3968a07fa5ee37d383266c0471e7",
+          "platform": "v4-time64",
+          "min_harmony_version": "4.0.1"
+        },
+        {
           "version": "1.0.3",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.3/lg-webos-plugin-linux-arm64.tar.gz",
           "sha256": "92737d0972831e8638eef190708bf1260558310548e215399db2abc061c122d6",
           "platform": "linux-arm64"
+        },
+        {
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.5/lg-webos-plugin-linux-arm64.tar.gz",
+          "sha256": "61193b7562711c2882549529e93b18560090c7f3647a522c0a7d022a9fe0f9a9",
+          "platform": "linux-arm64",
+          "min_harmony_version": "4.0.1"
         },
         {
           "version": "1.0.3",
@@ -403,10 +445,24 @@
           "platform": "linux-armhf"
         },
         {
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.5/lg-webos-plugin-linux-armhf.tar.gz",
+          "sha256": "cb7c32392067c9418a937e45fa86bccd1dc459be61f114cd74e18316889737c2",
+          "platform": "linux-armhf",
+          "min_harmony_version": "4.0.1"
+        },
+        {
           "version": "1.0.3",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.3/lg-webos-plugin-linux-x86_64.tar.gz",
           "sha256": "d003b6554962d0c6b94af98e8be61a127817c991395f1d1878af61b3955a6856",
           "platform": "linux-x86_64"
+        },
+        {
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lg-webos-v1.0.5/lg-webos-plugin-linux-x86_64.tar.gz",
+          "sha256": "295c059d9dec627620c77977e8b269258c63a4b776fd5f06ef7c0812c580e39a",
+          "platform": "linux-x86_64",
+          "min_harmony_version": "4.0.1"
         }
       ],
       "device_definition": {
