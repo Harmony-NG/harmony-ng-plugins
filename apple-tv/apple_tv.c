@@ -264,6 +264,7 @@ typedef struct {
     uint64_t skip_until_ms;
     atv_hid_cmd_t held_cmd;
     uint64_t held_last_ms;
+    atv_hid_cmd_t last_power; /* the last HID_WAKE or HID_SLEEP it acknowledged; kept when the session closes */
 } atv_sess_t;
 
 static atv_sess_t s_sessions[MAX_SESSIONS];
@@ -531,32 +532,42 @@ static int sess_pair_verify(atv_sess_t *s, const atv_cred_t *cred) {
     return 0;
 }
 
-/* Waits for the answer to a message that the Apple TV may not know. What it says is not used, and any
- * answer will do: an error, one too long to read. Without one the session goes on as well, so its keys
- * work. -1: the session is lost. */
-static int await_optional(atv_sess_t *s, uint32_t xid, const char *name) {
-    uint64_t deadline = plg_mono_ms() + OPTIONAL_TIMEOUT_MS;
+/* Waits for the answer to a request that the Apple TV may ignore. 0: answered (*root is -1 when it is too
+ * long to read), 1: no answer in time, the session is still usable, -1: the session is lost. rx takes
+ * RX_FRAME_MAX bytes: doc points into it. */
+static int await_answer(atv_sess_t *s, uint32_t xid, int timeout_ms, opack_doc_t *doc, int *root, uint8_t *rx) {
+    uint64_t deadline = plg_mono_ms() + (uint64_t)timeout_ms;
     uint64_t now;
+    *root = -1;
     while ((now = plg_mono_ms()) < deadline) {
         struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
         int pr = poll(&pfd, 1, (int)(deadline - now));
         if (pr < 0 && errno != EINTR) return -1;
         if (pr <= 0) continue;
-        opack_doc_t doc;
-        uint8_t rx[RX_FRAME_MAX];
         size_t rlen = 0;
         int rr = enc_recv(s, rx, &rlen, BODY_TIMEOUT_MS);
         if (rr == RX_FAILED) return -1;
         if (rr == RX_OVERSIZED) return 0;
         if (rr != RX_MESSAGE) continue;
-        int root = opack_parse(&doc, rx, rlen);
-        if (root < 0 || is_answer(&doc, root, xid)) {
-            if (s_debug && opack_dict_get(&doc, root, "_em")) printf("[d] %s: %s declined %s\n", ID, s->host, name);
-            return 0;
-        }
-        on_event(s, &doc, root);
+        *root = opack_parse(doc, rx, rlen);
+        if (*root < 0 || is_answer(doc, *root, xid)) return 0;
+        on_event(s, doc, *root);
+        *root = -1;
     }
-    if (s_debug) printf("[d] %s: %s did not answer %s\n", ID, s->host, name);
+    return 1;
+}
+
+/* For a message that the Apple TV may not know. What it says is not used, and any answer will do: an
+ * error, one too long to read. Without one the session goes on as well, so its keys work. -1: the
+ * session is lost. */
+static int await_optional(atv_sess_t *s, uint32_t xid, const char *name) {
+    opack_doc_t doc;
+    uint8_t rx[RX_FRAME_MAX];
+    int root;
+    int r = await_answer(s, xid, OPTIONAL_TIMEOUT_MS, &doc, &root, rx);
+    if (r < 0) return -1;
+    if (s_debug && r > 0) printf("[d] %s: %s did not answer %s\n", ID, s->host, name);
+    if (s_debug && r == 0 && opack_dict_get(&doc, root, "_em")) printf("[d] %s: %s declined %s\n", ID, s->host, name);
     return 0;
 }
 
@@ -727,7 +738,8 @@ static int sess_connect(const char *host, int cfg_port, atv_sess_t **out_sess) {
 /* =========================================================================
  * Companion Commands (_hidC, _launchApp, FetchAttentionState)
  * ========================================================================= */
-static int send_hid_event(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
+/* 0: acknowledged, 1: declined, -1: no answer, so it may or may not have arrived; the session is closed */
+static int send_hid_request(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
     uint32_t xid = s->next_xid++;
     opack_buf_t op;
     opack_init(&op);
@@ -748,12 +760,17 @@ static int send_hid_event(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
     opack_int(&op, (int64_t)s->combined_sid);
 
     opack_doc_t doc;
+    int root = -1;
     uint8_t rx_plain[RX_FRAME_MAX];
-    if (sess_send_opack_req(s, &op, xid, &doc, NULL, rx_plain) != 0) {
+    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain) != 0) {
         sess_close(s);
         return -1;
     }
-    return 0;
+    return opack_dict_get(&doc, root, "_em") ? 1 : 0;
+}
+
+static int send_hid_event(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
+    return send_hid_request(s, cmd, btn_state) < 0 ? -1 : 0;
 }
 
 static int send_launch_app(atv_sess_t *s, const char *target, int is_url) {
@@ -816,7 +833,8 @@ static int send_media_cmd(atv_sess_t *s, int mcc, int skip_s) {
     return opack_dict_get(&doc, root, "_em") ? 1 : 0;
 }
 
-/* Query attention/power state: returns 1 (asleep), 2/3/4 (awake), or -1 on error. */
+/* The power state: 1 (asleep), 2 (screensaver), 3 (awake), 4 (idle), 0 when the Apple TV answers without
+ * one, -1 when it does not answer. The session is closed only when it is lost. */
 static int fetch_attention_state(atv_sess_t *s) {
     uint32_t xid = s->next_xid++;
     opack_buf_t op;
@@ -834,14 +852,75 @@ static int fetch_attention_state(atv_sess_t *s) {
     opack_doc_t doc;
     int root = -1;
     uint8_t rx_plain[RX_FRAME_MAX];
-    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain) != 0) {
-        sess_close(s);
-        return -1;
-    }
+    int r = enc_send(s, op.buf, op.len) != 0 ? -1 : await_answer(s, xid, RX_TIMEOUT_MS, &doc, &root, rx_plain);
+    if (r < 0) sess_close(s);
+    if (r != 0) return -1;
     int c_idx = opack_dict_get_idx(&doc, root, "_c");
     const opack_node_t *st = opack_dict_get(&doc, c_idx, "state");
-    if (!st || st->type != OPACK_INT) return -1;
-    return (int)st->ival;
+    return st && st->type == OPACK_INT && st->ival >= 1 && st->ival <= 4 ? (int)st->ival : 0;
+}
+
+/* =========================================================================
+ * Power: PowerOn, PowerOff, PowerToggle
+ *
+ * Sent, acknowledged and done are three things. A session can be dead without a sign of it: then a command
+ * is sent, but never arrives. The answer says that the Apple TV took the command, not that it is awake
+ * or asleep yet. Only Wake and Sleep are ever sent, so sending one twice, because just its answer
+ * got lost, asks for the same state again.
+ * ========================================================================= */
+
+/* A session for a power command, also in the pause after a failed connection. *fresh: made just now */
+static int power_connect(const char *host, int cfg_port, atv_sess_t **s, int *fresh) {
+    atv_sess_t *old = sess_find(host);
+    if (old) old->fail_until_ms = 0;
+    *fresh = !old || old->fd < 0 || old->combined_sid == 0;
+    return sess_connect(host, cfg_port, s);
+}
+
+/* What PowerToggle has to send, decided here once. HID_UNKNOWN: the Apple TV is unreachable. */
+static atv_hid_cmd_t power_toggle_cmd(const char *host, int cfg_port) {
+    atv_sess_t *s = NULL;
+    int fresh = 0;
+    if (power_connect(host, cfg_port, &s, &fresh) != 0) return HID_UNKNOWN;
+    int state = fetch_attention_state(s);
+    if (state < 0 && !fresh) { /* a dead session, or one that ignores the question: a new one tells */
+        sess_close(s);
+        if (power_connect(host, cfg_port, &s, &fresh) != 0) return HID_UNKNOWN;
+        state = fetch_attention_state(s);
+    }
+    if (state > 0) return state == 1 ? HID_WAKE : HID_SLEEP;
+    /* not known: the opposite of what it last took, and Wake (which does no harm) before that */
+    atv_hid_cmd_t cmd = s->last_power == HID_WAKE ? HID_SLEEP : HID_WAKE;
+    printf("[*] %s: %s does not tell its power state: PowerToggle sends %s\n", ID, host, cmd == HID_WAKE ? "Wake" : "Sleep");
+    return cmd;
+}
+
+static void power_command(const char *command, const char *host, int cfg_port, const char *mac) {
+    int toggle = plg_streq(command, "PowerToggle");
+    atv_hid_cmd_t cmd = toggle ? power_toggle_cmd(host, cfg_port) : plg_streq(command, "PowerOn") ? HID_WAKE : HID_SLEEP;
+    int packet = 0; /* Wake-on-LAN sent, or tried */
+
+    /* at most twice, the second time in a new session */
+    for (int i = 0; cmd != HID_UNKNOWN && i < 2; i++) {
+        atv_sess_t *s = NULL;
+        int fresh;
+        if (power_connect(host, cfg_port, &s, &fresh) != 0) break;
+        int down = send_hid_request(s, cmd, COMP_BTN_DOWN);
+        int up = down < 0 ? -1 : send_hid_request(s, cmd, COMP_BTN_UP);
+        if (up >= 0) {
+            if (down || up) printf("[-] %s: %s declined %s\n", ID, host, command);
+            else s->last_power = cmd;
+            return;
+        }
+        if (cmd == HID_WAKE && !packet) { /* now: connecting can take seconds */
+            packet = 1;
+            wol_wake(s_data_dir, host, mac, "", 0);
+        }
+    }
+    printf("[-] %s: %s not acknowledged by %s\n", ID, command, host);
+    if (cmd != HID_SLEEP && !packet && wol_wake(s_data_dir, host, mac, "", 0) != 0) {
+        printf("[-] %s: %s unreachable and no MAC known for Wake-on-LAN\n", ID, host);
+    }
 }
 
 /* =========================================================================
@@ -1280,25 +1359,7 @@ int main(int argc, char **argv) {
                 wol_wake(s_data_dir, m.host, mac, "", 0);
                 continue;
             }
-            atv_sess_t *s = NULL;
-            if (sess_connect(m.host, cfg_port, &s) == 0) {
-                if (plg_streq(m.command, "PowerOn")) {
-                    send_hid_event(s, HID_WAKE, COMP_BTN_DOWN);
-                    send_hid_event(s, HID_WAKE, COMP_BTN_UP);
-                } else if (plg_streq(m.command, "PowerOff")) {
-                    send_hid_event(s, HID_SLEEP, COMP_BTN_DOWN);
-                    send_hid_event(s, HID_SLEEP, COMP_BTN_UP);
-                } else {
-                    int att = fetch_attention_state(s);
-                    atv_hid_cmd_t pcmd = (att == 1) ? HID_WAKE : HID_SLEEP;
-                    send_hid_event(s, pcmd, COMP_BTN_DOWN);
-                    send_hid_event(s, pcmd, COMP_BTN_UP);
-                }
-            } else if (plg_streq(m.command, "PowerOn") || plg_streq(m.command, "PowerToggle")) {
-                if (wol_wake(s_data_dir, m.host, mac, "", 0) != 0) {
-                    printf("[-] %s: %s unreachable and no MAC known for Wake-on-LAN\n", ID, m.host);
-                }
-            }
+            power_command(m.command, m.host, cfg_port, mac);
             continue;
         }
 

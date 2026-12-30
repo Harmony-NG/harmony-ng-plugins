@@ -9,11 +9,13 @@ import hmac
 import os
 import queue
 import secrets
+import shutil
 import socket
 import struct
 import sys
 import threading
 import time
+import traceback
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import Plugin, check, failures, wait_for  # noqa: E402
@@ -419,6 +421,9 @@ class FakeAppleTV:
         self.sessions = 0  # sessions opened with Pair-Verify
         self.push = None  # push(name, content, pieces, pause): an event in the last session
         self.before_answer = None  # called with the command, before it is answered
+        self.fault = None  # fault(cmd, content): after it took effect, answer with error, none or close
+        self.refuse = False  # close every new connection at once
+        self.dead = set()  # connections on which nothing arrives any more, though they look open
         self.events = queue.Queue()
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -434,8 +439,14 @@ class FakeAppleTV:
                 c, _ = self.srv.accept()
             except OSError:
                 return
+            if self.refuse:
+                c.close()
+                continue
             self.conns.append(c)
             threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+
+    def die(self):
+        self.dead.update(self.conns)
 
     def _serve(self, sock):
         try:
@@ -479,6 +490,8 @@ class FakeAppleTV:
 
         while True:
             hdr, ftype, payload = recv_frame(sock)
+            if sock in self.dead:
+                continue
             if ftype in (3, 4):  # PS_Start / PS_Next
                 msg = opack_unpack(payload)
                 tlv = tlv_unpack(msg['_pd'])
@@ -613,6 +626,13 @@ class FakeAppleTV:
                         self.attention_state = 3
 
                 resp = {'_t': 3, '_x': xid, '_c': resp_c}
+                fault = self.fault(cmd, content) if self.fault else None
+                if fault == 'close':
+                    return
+                if fault == 'none':
+                    continue
+                if fault == 'error':
+                    resp = {'_t': 3, '_x': xid, '_c': {}, '_em': 'refused'}
                 if cmd == '_mcc' and self.mcc_error:
                     resp['_em'] = 'No media player'
                 send_enc(resp)
@@ -1191,6 +1211,312 @@ for name, attr in (('_systemInfo', 'sysinfo'), ('TVRCSessionStart', 'tvrc')):
             check_seen(f'{name} answered with {mode}: one session', len(tv1.setup) == 1, tv1.setup)
         p.stop()
     setattr(tv1, attr, usual)
+
+
+# =========================================================================
+# Power commands: dead and closed sessions, an unknown state, no Apple TV
+# =========================================================================
+SLEEP, WAKE = 12, 13
+SENDS = {'PowerOn': WAKE, 'PowerOff': SLEEP}
+MAC = ''  # of each group its own: they run side by side
+
+
+def attention(e):
+    return e and e[0] == 'FetchAttentionState'
+
+
+def tap(code):
+    return key(code, 1), key(code, 2)
+
+
+def power(command, action='tap', port=None, **more):
+    p.send(command, action=action, host='127.0.0.1', port=port or tv1.port, **more)
+
+
+def quiet(tv, name, timeout=0.3):
+    e = tv.next_event(timeout)
+    check_seen(name, e is None, e)
+
+
+def log_count(text):
+    p.log.flush()
+    with open(p.log_path) as f:
+        return f.read().count(text)
+
+
+def closed_port():
+    with socket.socket() as free:
+        free.bind(('127.0.0.1', 0))
+        return free.getsockname()[1]
+
+
+def packets():
+    """Magic packets for MAC since the last call; None when this test may not listen on port 9"""
+    if not wol_sock:
+        return None
+    n = 0
+    while True:
+        try:
+            n += wol_sock.recv(200) == b'\xff' * 6 + bytes.fromhex(MAC.replace(':', '')) * 16
+        except OSError:
+            return n
+
+
+def woken(name, times):
+    """Wake-on-LAN went out this many times since the plugin started"""
+    wait_for(lambda: log_count('Wake-on-LAN sent') >= times, 1.0 if times else 0.1)
+    n = log_count('Wake-on-LAN sent')
+    got = packets()
+    check_seen(name, n == times and got in (None, 3 * times), (n, got))
+
+
+def faults(*rules):
+    """Each rule (command, HID code or None, button state or None, fault) works once, in this order"""
+    left = list(rules)
+
+    def fault(cmd, content):
+        if left and cmd == left[0][0] and left[0][1] in (None, content.get('_hidC')) and left[0][2] in (None, content.get('_hBtS')):
+            return left.pop(0)[3]
+    return fault
+
+
+def fresh_plugin(state=3, connected=True):
+    """The plugin started again, tv1 in this power state"""
+    global p
+    p = start()
+    tv1.fault, tv1.refuse, tv1.attention_state = None, False, state
+    drain(tv1)
+    if connected:
+        on_tv1('Select')
+        expect(tv1, 'power: connected', session, *tap(6))
+    packets()
+
+
+# A session that works: the command once, no other session, from every state
+def power_working():
+    fresh_plugin()
+    n = tv1.sessions
+    for state in (3, 1, 2):
+        for command, code in SENDS.items():
+            tv1.attention_state = state
+            power(command)
+            expect(tv1, f'{command} in state {state}: one press and release', *tap(code))
+    for state, code in ((3, SLEEP), (1, WAKE), (2, SLEEP), (4, SLEEP)):
+        tv1.attention_state = state
+        power('PowerToggle')
+        expect(tv1, f'PowerToggle in state {state}', attention, *tap(code))
+    for command in ('PowerOn', 'PowerOff', 'PowerToggle'):
+        power(command, 'repeat')
+        power(command, 'release')
+    quiet(tv1, 'repeats and releases of a power button send nothing')
+    check_seen('power commands use the open session', tv1.sessions == n, tv1.sessions - n)
+    woken('a session that works: no Wake-on-LAN', 0)
+    p.stop()
+
+
+# A dead session: the command arrives once, in a new one; the other Apple TV gets nothing of it
+def power_dead():
+    fresh_plugin()
+    p.send('Select', host='localhost', port=tv2.port)
+    expect(tv2, 'the other Apple TV is connected', session, *tap(6), timeout=4.0)
+    for command, code, state in (('PowerOn', WAKE, 1), ('PowerOff', SLEEP, 3)):
+        tv1.attention_state = state
+        tv1.die()
+        n, t0 = tv1.sessions, time.time()
+        power(command, mac=MAC)
+        p.send('Home', host='localhost', port=tv2.port)
+        expect(tv1, f'{command} over a dead session arrives in a new one', session, *tap(code), timeout=6.0)
+        took = time.time() - t0
+        expect(tv2, f'{command} over a dead session: the other Apple TV gets just its own key', *tap(7), timeout=6.0)
+        print(f'       ({command} took {took:.1f} s, the key of the other Apple TV {time.time() - t0:.1f} s)')
+        quiet(tv1, f'{command} over a dead session arrives once')
+        check_seen(f'{command} over a dead session: one new session', tv1.sessions == n + 1, tv1.sessions - n)
+        if command == 'PowerOn':
+            woken('PowerOn over a dead session also sends Wake-on-LAN', 1)
+    packets()
+    check_seen('PowerOff over a dead session sends no Wake-on-LAN', log_count('Wake-on-LAN sent') == 1, log_count('Wake-on-LAN sent'))
+    for state, code in ((3, SLEEP), (1, WAKE)):
+        tv1.attention_state = state
+        tv1.die()
+        power('PowerToggle')
+        expect(tv1, f'PowerToggle over a dead session, state {state}', session, attention, *tap(code), timeout=6.0)
+    quiet(tv2, 'the other Apple TV got nothing more')
+    p.stop()
+
+
+# The answer gets lost or the session closes at the press or the release: the same command again
+def power_answer_lost(command, code):
+    fresh_plugin(3 if code == SLEEP else 1)
+    for btn, fault in ((1, 'close'), (2, 'close'), (1, 'none'), (2, 'none')):
+        where = f"{command}, {'press' if btn == 1 else 'release'} arrived, {'session closed' if fault == 'close' else 'answer lost'}"
+        tv1.fault = faults(('_hidC', code, btn, fault))
+        n = tv1.sessions
+        power(command)
+        first = tap(code)[:btn]
+        expect(tv1, f'{where}: the same command again in a new session', *first, session, *tap(code), timeout=6.0)
+        quiet(tv1, f'{where}: and no more')
+        check_seen(f'{where}: the state is as asked', tv1.attention_state == (1 if code == SLEEP else 3), tv1.attention_state)
+        check_seen(f'{where}: one new session', tv1.sessions == n + 1, tv1.sessions - n)
+    p.stop()
+
+
+# PowerToggle decides once: a retry sends the same, though the Apple TV has already changed state
+def power_toggle_once(state, code):
+    fresh_plugin(state)
+    for btn in (1, 2):
+        tv1.attention_state = state
+        tv1.fault = faults(('_hidC', code, btn, 'none'))
+        power('PowerToggle')
+        expect(tv1, f'PowerToggle in state {state}, answer {btn} lost: the same command again, without asking again',
+               attention, *tap(code)[:btn], session, *tap(code), timeout=6.0)
+        quiet(tv1, f'PowerToggle in state {state}, answer {btn} lost: and no more')
+    p.stop()
+
+
+# An unknown state: Wake first, then the opposite of the last command that was acknowledged
+def power_unknown(fault):
+    fresh_plugin(1)
+
+    def unknown(cmd, content, fault=fault):
+        return fault if cmd == 'FetchAttentionState' else None
+    tv1.fault = unknown
+    ask = {'error': [attention], 'none': [attention, session, attention], 'close': [attention, session, attention, session]}[fault]
+    power('PowerToggle')
+    expect(tv1, f'state query, {fault}: the first PowerToggle never sends Sleep', *ask, *tap(WAKE), timeout=6.0)
+    power('PowerToggle')
+    expect(tv1, f'state query, {fault}: the second one does', *ask, *tap(SLEEP), timeout=6.0)
+    power('PowerOn')
+    expect(tv1, f'state query, {fault}: PowerOn does not need it', *tap(WAKE), timeout=6.0)
+    power('PowerToggle')
+    expect(tv1, f'state query, {fault}: PowerToggle after PowerOn sends Sleep', *ask, *tap(SLEEP), timeout=6.0)
+    if fault == 'error':
+        # declined, then never acknowledged: neither counts as the last command
+        tv1.fault = lambda cmd, content: 'error'
+        power('PowerOn')
+        expect(tv1, 'a declined PowerOn is not sent again', *tap(WAKE))
+        check('a declined command is logged', wait_for(lambda: p.logged('declined PowerOn')))
+        tv1.fault = unknown
+        power('PowerToggle')
+        expect(tv1, 'a declined PowerOn is not remembered: PowerToggle sends Wake', *ask, *tap(WAKE))
+        tv1.fault = lambda cmd, content: 'close' if cmd == '_hidC' else None
+        power('PowerOff')
+        expect(tv1, 'PowerOff that is never acknowledged: tried twice', key(SLEEP, 1), session, key(SLEEP, 1), timeout=6.0)
+        quiet(tv1, 'PowerOff that is never acknowledged: not a third time', 1.0)
+        tv1.fault = unknown
+        power('PowerToggle')
+        expect(tv1, 'an unacknowledged PowerOff is not remembered: PowerToggle sends Sleep', session, *ask, *tap(SLEEP), timeout=6.0)
+    p.stop()
+
+
+# The retry fails too: logged, and nothing of it is left for the next command
+def power_retry_fails(command, code):
+    for how in ('no answer', 'closed', 'refused'):
+        fresh_plugin()
+        name = f'{command}, retry fails ({how})'
+        if how == 'refused':
+            tv1.die()
+            tv1.refuse = True
+        else:
+            tv1.fault = lambda cmd, content: ('none' if how == 'no answer' else 'close') if cmd == '_hidC' else None
+        power(command, mac=MAC)
+        check(f'{name}: logged', wait_for(lambda: p.logged(f'{command} not acknowledged'), 9.0))
+        if how != 'refused':
+            expect(tv1, f'{name}: tried twice', key(code, 1), session, key(code, 1))
+        quiet(tv1, f'{name}: then it stops')
+        woken(f'{name}: Wake-on-LAN {"once" if code == WAKE else "never"}', 1 if code == WAKE else 0)
+        tv1.fault, tv1.refuse = None, False
+        n = tv1.sessions
+        power(command)
+        expect(tv1, f'{name}: the next one works at once', session, *tap(code))
+        on_tv1('DirectionUp', 'press')
+        on_tv1('DirectionUp', 'release')
+        expect(tv1, f'{name}: and so does a held key', *tap(1))
+        check_seen(f'{name}: in one new session', tv1.sessions == n + 1, tv1.sessions - n)
+        p.stop()
+
+
+# No Apple TV there: Wake-on-LAN for PowerOn and PowerToggle, never for PowerOff
+def power_unreachable():
+    nobody = closed_port()
+    for command, times in (('PowerOn', 1), ('PowerToggle', 1), ('PowerOff', 0)):
+        fresh_plugin(connected=False)
+        power(command, port=nobody, mac=MAC)
+        check(f'{command}, unreachable: logged', wait_for(lambda: p.logged(f'{command} not acknowledged'), 4.0))
+        woken(f'{command}, unreachable: Wake-on-LAN {times} times', times)
+        p.stop()
+    fresh_plugin(connected=False)
+    power('PowerOn', port=nobody)
+    check('PowerOn, unreachable, no MAC: logged', wait_for(lambda: p.logged('no MAC known'), 4.0))
+    p.stop()
+
+
+# The pause after a failed connection holds up other keys, not power
+def power_pause():
+    fresh_plugin(connected=False)
+    nobody = closed_port()
+    for command, code in SENDS.items():
+        power(command, port=nobody)
+        on_tv1('Select')
+        quiet(tv1, f'{command}: a key in the pause is still dropped')
+        power(command)
+        expect(tv1, f'{command} in the pause gets through', session, *tap(code))
+        p.send('Disconnect', host='127.0.0.1', port=tv1.port)
+    check('daemon exits cleanly after the power tests', p.stop() == 0)
+
+
+# Each group in a process of its own, with its own plugin and Apple TVs that know the pairings made above:
+# most of the time goes to waiting for an answer that does not come
+def run_group(number, group, args):
+    """In the child process: the exit status is the number of checks that failed"""
+    global WORK, MAC, tv1, tv2, wol_sock
+    MAC = f'02:00:00:00:00:{number:02x}'
+    data, WORK = os.path.join(WORK, 'data'), os.path.join(WORK, f'power{number}')
+    shutil.copytree(data, os.path.join(WORK, 'data'), dirs_exist_ok=True)
+    fakes = []
+    for tv in (tv1, tv2):
+        fake = FakeAppleTV(pin=tv.pin, atv_id=tv.atv_id.decode())
+        fake.sk, fake.pk, fake.paired_clients = tv.sk, tv.pk, tv.paired_clients
+        fakes.append(fake)
+    tv1, tv2 = fakes
+    try:
+        wol_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        wol_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # every group gets the broadcasts
+        wol_sock.bind(('', 9))
+        wol_sock.setblocking(False)
+    except OSError:
+        wol_sock = None
+    failures.clear()
+    group(*args)
+    return len(failures)
+
+
+groups = [(power_working, ()), (power_dead, ()), (power_unreachable, ()), (power_pause, ())]
+groups += [(g, item) for g in (power_answer_lost, power_retry_fails) for item in SENDS.items()]
+groups += [(power_toggle_once, item) for item in ((3, SLEEP), (1, WAKE))]
+groups += [(power_unknown, (fault,)) for fault in ('error', 'none', 'close')]
+children = []
+for number, (group, args) in enumerate(groups, 1):
+    out = os.path.join(WORK, f'power{number}.log')
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid == 0:
+        status = 99
+        try:
+            sys.stdout = sys.stderr = open(out, 'w')
+            status = run_group(number, group, args)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            sys.stdout.flush()
+            if p.proc.poll() is None:
+                p.proc.kill()
+            os._exit(min(status, 99))
+    children.append((pid, f'{group.__name__}{args}', out))
+for pid, name, out in children:
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    with open(out) as f:
+        print(f'{name}:\n{f.read()}', end='')
+    check(name, status == 0)
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')
