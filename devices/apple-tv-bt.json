@@ -14,7 +14,7 @@
     }
   },
   "setup": {
-    "message": "Save the device, then pair the Hub with your Apple TV as a Bluetooth keyboard: on the Hub open Settings > Bluetooth, choose Pair a new host, pick this device, and start pairing; on the Apple TV open Settings > Remotes and Devices > Bluetooth and select the Hub. Home uses HID:0C:0040 (App Switcher / long-press Control Center). Long-press Power Off is not included because BT:SCRIPT: does not yet support a HOLD step. If you prefer network control (PIN pairing, apps, power, and Wake-on-LAN), use the separate \"Apple TV\" (apple-tv) Companion Link template instead."
+    "message": "Save the device, then pair the Hub with your Apple TV as a Bluetooth keyboard: on the Hub open Settings > Bluetooth, choose Pair a new host, pick this device, and start pairing; on the Apple TV open Settings > Remotes and Devices > Bluetooth and select the Hub. Home opens the App Switcher, and Control Center when held. There is no Power Off command yet. If you prefer network control (PIN pairing, apps, power, and Wake-on-LAN), use the separate \"Apple TV\" (apple-tv) Companion Link template instead."
   },
   "commands": [
     { "name": "Back", "transport": "bt", "keyCode": "HID:0C:0223" },

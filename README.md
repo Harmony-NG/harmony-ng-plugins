@@ -54,6 +54,7 @@ Ready-made combined device configurations for Harmony-NG ([`devices/index.json`]
 | Template | ID | Description | Transports | Category |
 | :--- | :--- | :--- | :--- | :--- |
 | **Apple TV** | `apple-tv` | Apple TV HD and 4K over the network with the `apple-tv` Companion Link plugin (PIN pairing, apps, power, Wake-on-LAN). | Plugin, IR | `media` |
+| **Apple TV (Bluetooth)** | `apple-tv-bt` | Apple TV HD and 4K over Bluetooth as a keyboard, with the key codes of the Harmony Apple TV profile. No IP address needed. | BT | `media` |
 | **Denon / Marantz AV receiver** | `denon-avr` | Denon and Marantz AV receivers with the two-way `denon-avr` plugin (Telnet push + HTTP XML fallback + WoL), HTTP (port 8080), or IR. | Plugin, HTTP, IR | `receiver` |
 | **Android TV / Google TV** | `android-tv` | Android TV and Google TV over LAN with `android-tv` (Remote v2) and optional `android-adb` fallback commands. | Plugin | `media` |
 | **Amazon Fire TV** | `fire-tv` | Fire TV sticks, cubes and TVs with the `fire-tv` plugin, optional `android-adb` commands, and infrared for power and volume. | Plugin, IR | `media` |
