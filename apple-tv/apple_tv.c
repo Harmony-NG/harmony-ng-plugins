@@ -21,7 +21,7 @@
 #define CONNECT_BACKOFF_MS 3000
 #define PAIR_TIMEOUT_MS 120000
 #define RX_TIMEOUT_MS 2500
-#define SYSINFO_TIMEOUT_MS 1000  /* for the answer to _systemInfo, which may never come */
+#define OPTIONAL_TIMEOUT_MS 1000 /* for the answer to a message that an Apple TV may not know */
 #define BODY_TIMEOUT_MS 1000     /* for the rest of a message of which the header is in */
 #define RX_FRAME_MAX 4096        /* longest message that is read; a longer one is discarded */
 #define SKIP_FRAME_MAX 1048576   /* longest message that is discarded: beyond it the session closes */
@@ -531,11 +531,38 @@ static int sess_pair_verify(atv_sess_t *s, const atv_cred_t *cred) {
     return 0;
 }
 
+/* Waits for the answer to a message that the Apple TV may not know. What it says is not used, and any
+ * answer will do: an error, one too long to read. Without one the session goes on as well, so its keys
+ * work. -1: the session is lost. */
+static int await_optional(atv_sess_t *s, uint32_t xid, const char *name) {
+    uint64_t deadline = plg_mono_ms() + OPTIONAL_TIMEOUT_MS;
+    uint64_t now;
+    while ((now = plg_mono_ms()) < deadline) {
+        struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, (int)(deadline - now));
+        if (pr < 0 && errno != EINTR) return -1;
+        if (pr <= 0) continue;
+        opack_doc_t doc;
+        uint8_t rx[RX_FRAME_MAX];
+        size_t rlen = 0;
+        int rr = enc_recv(s, rx, &rlen, BODY_TIMEOUT_MS);
+        if (rr == RX_FAILED) return -1;
+        if (rr == RX_OVERSIZED) return 0;
+        if (rr != RX_MESSAGE) continue;
+        int root = opack_parse(&doc, rx, rlen);
+        if (root < 0 || is_answer(&doc, root, xid)) {
+            if (s_debug && opack_dict_get(&doc, root, "_em")) printf("[d] %s: %s declined %s\n", ID, s->host, name);
+            return 0;
+        }
+        on_event(s, &doc, root);
+    }
+    if (s_debug) printf("[d] %s: %s did not answer %s\n", ID, s->host, name);
+    return 0;
+}
+
 /* Tells the Apple TV who this remote is: without it, tvOS closes the session after 30 seconds. The
  * identifiers come from the pairing's client_id, so they differ per Hub and per pairing and stay the
- * same after a restart. The answer is not used, and any will do (an error, one too long to read):
- * an Apple TV that does not know the message gives none, and its keys must work as well.
- * -1: the session is lost. */
+ * same after a restart. -1: the session is lost. */
 static int sess_send_system_info(atv_sess_t *s, const char *client_id) {
     uint8_t h[64];
     char rp_id[13], pub_id[18];
@@ -578,26 +605,7 @@ static int sess_send_system_info(atv_sess_t *s, const char *client_id) {
     opack_str(&op, COMPANION_LINK_NAME);
     if (enc_send(s, op.buf, op.len) != 0) return -1;
 
-    uint64_t deadline = plg_mono_ms() + SYSINFO_TIMEOUT_MS;
-    uint64_t now;
-    while ((now = plg_mono_ms()) < deadline) {
-        struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
-        int pr = poll(&pfd, 1, (int)(deadline - now));
-        if (pr < 0 && errno != EINTR) return -1;
-        if (pr <= 0) continue;
-        opack_doc_t doc;
-        uint8_t rx[RX_FRAME_MAX];
-        size_t rlen = 0;
-        int rr = enc_recv(s, rx, &rlen, BODY_TIMEOUT_MS);
-        if (rr == RX_FAILED) return -1;
-        if (rr == RX_OVERSIZED) return 0;
-        if (rr != RX_MESSAGE) continue;
-        int root = opack_parse(&doc, rx, rlen);
-        if (root < 0 || is_answer(&doc, root, xid)) return 0;
-        on_event(s, &doc, root);
-    }
-    if (s_debug) printf("[d] %s: %s did not answer _systemInfo\n", ID, s->host);
-    return 0;
+    return await_optional(s, xid, "_systemInfo");
 }
 
 static int sess_start_companion(atv_sess_t *s) {
@@ -637,6 +645,27 @@ static int sess_start_companion(atv_sess_t *s) {
     return 0;
 }
 
+/* Opens a TV Remote session, after _systemInfo and _sessionStart: until a pairing has done so, tvOS
+ * answers no FetchAttentionState and sends no TVSystemStatus. -1: the session is lost. */
+static int sess_start_tvrc(atv_sess_t *s) {
+    uint32_t xid = s->next_xid++;
+    opack_buf_t op;
+    opack_init(&op);
+    opack_dict_start(&op, 4);
+    opack_str(&op, "_i");
+    opack_str(&op, "TVRCSessionStart");
+    opack_str(&op, "_t");
+    opack_int(&op, COMP_MSG_REQUEST);
+    opack_str(&op, "_x");
+    opack_int(&op, xid);
+    opack_str(&op, "_c");
+    opack_dict_start(&op, 1);
+    opack_str(&op, "ProtocolVersionKey");
+    opack_str(&op, "1.2");
+    if (enc_send(s, op.buf, op.len) != 0) return -1;
+    return await_optional(s, xid, "TVRCSessionStart");
+}
+
 /* Did the other side close the connection (and not just leave us waiting)? */
 static int peer_closed(int fd) {
     uint8_t b;
@@ -674,9 +703,10 @@ static int sess_connect(const char *host, int cfg_port, atv_sess_t **out_sess) {
     s->fd = fd;
     s->port = port;
     int verified = sess_pair_verify(s, &cred) == 0;
-    int ok = verified && sess_send_system_info(s, cred.client_id) == 0 && sess_start_companion(s) == 0;
+    int ok = verified && sess_send_system_info(s, cred.client_id) == 0 &&
+             sess_start_companion(s) == 0 && sess_start_tvrc(s) == 0;
     if (verified && !ok && peer_closed(s->fd)) {
-        /* an Apple TV that closes the session over _systemInfo: once more without it */
+        /* an Apple TV that closes the session over one of the two it may not know: once more without them */
         sess_close(s);
         s->fd = plg_tcp_connect(host, port, 2000);
         ok = s->fd >= 0 && sess_pair_verify(s, &cred) == 0 && sess_start_companion(s) == 0;

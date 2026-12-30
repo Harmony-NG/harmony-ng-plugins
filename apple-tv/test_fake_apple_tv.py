@@ -414,6 +414,8 @@ class FakeAppleTV:
         self.mcc_error = False  # answer _mcc with an error (_em), as with no app playing
         self.sysinfo = 'big'  # the answer to _systemInfo: big (6970 bytes, as tvOS 27), error, none or close
         self.sysinfos = []  # contents of the _systemInfo received (not in events)
+        self.tvrc = 'ok'  # the answer to TVRCSessionStart: ok, error, none or close
+        self.setup = []  # per session the messages that open it, in order
         self.sessions = 0  # sessions opened with Pair-Verify
         self.push = None  # push(name, content, pieces, pause): an event in the last session
         self.before_answer = None  # called with the command, before it is answered
@@ -452,6 +454,9 @@ class FakeAppleTV:
         rx_ctr = 0
         remote_sid = 0x22334455
         tx = {'ctr': 0, 'lock': threading.Lock()}
+        # tvOS 27 answers FetchAttentionState only once the pairing has sent TVRCSessionStart, and takes
+        # that only after _systemInfo. It seems to remember it; here every session has to send it.
+        introduced = tvrc_open = False
 
         def send_enc(msg, pieces=1, pause=0.0):
             """Encrypted message, sent in pieces with a pause between them"""
@@ -550,6 +555,7 @@ class FakeAppleTV:
                     tx_key = hkdf_sha512(shared, b'', b'ServerEncrypt-main', 32)
                     rx_ctr = tx['ctr'] = 0
                     self.sessions += 1
+                    self.setup.append([])
                     self.push = push
                     send_frame(sock, 6, opack_pack({'_pd': tlv_pack([(6, b'\x04')])}))
 
@@ -562,7 +568,21 @@ class FakeAppleTV:
                 cmd = req.get('_i')
                 xid = req.get('_x')
                 content = req.get('_c', {})
+                if cmd in ('_systemInfo', '_sessionStart', 'TVRCSessionStart'):
+                    self.setup[-1].append(cmd)
+                if cmd == 'TVRCSessionStart':
+                    if self.tvrc == 'close':
+                        return
+                    if self.tvrc == 'none':
+                        continue
+                    if self.tvrc == 'error' or not introduced or content != {'ProtocolVersionKey': '1.2'}:
+                        send_enc({'_t': 3, '_x': xid, '_c': {}, '_em': 'refused', '_ec': 600, '_ed': 'com.apple.TVRemoteCore.Errors'})
+                        continue
+                    tvrc_open = True
+                    send_enc({'_t': 3, '_x': xid, '_c': {'ProtocolVersionKey': '1.2'}})
+                    continue
                 if cmd == '_systemInfo':
+                    introduced = self.sysinfo in ('big', 'error')
                     self.sysinfos.append(content)
                     if self.sysinfo == 'close':
                         return
@@ -578,6 +598,8 @@ class FakeAppleTV:
                 self.events.put((cmd, content))
                 if self.before_answer:
                     self.before_answer(cmd)
+                if cmd == 'FetchAttentionState' and not tvrc_open:
+                    continue
 
                 resp_c = {}
                 if cmd == '_sessionStart':
@@ -808,6 +830,8 @@ check('Select tap sends press (1)', ev1 and ev1[0] == '_hidC' and ev1[1]['_hidC'
 check('Select tap sends release (2)', ev2 and ev2[0] == '_hidC' and ev2[1]['_hidC'] == 6 and ev2[1]['_hBtS'] == 2)
 
 check_seen('_systemInfo sent once, before _sessionStart', len(tv1.sysinfos) == 1, tv1.sysinfos)
+SETUP = ['_systemInfo', '_sessionStart', 'TVRCSessionStart']
+check_seen('the session opens with _systemInfo, _sessionStart and TVRCSessionStart, once each', tv1.setup == [SETUP], tv1.setup)
 info1 = tv1.sysinfos[0] if tv1.sysinfos else {}
 
 # 4. Held key: press -> repeat -> release
@@ -1079,6 +1103,12 @@ other = tv2.sysinfos[0] if tv2.sysinfos else {}
 check_seen('_systemInfo: other identifiers for another pairing',
            bool(other) and all(info2.get(k) != other.get(k) for k in ('_i', '_idsID', '_pubID')), (info2, other))
 
+check_seen('TVRCSessionStart is sent again in a new session', tv1.setup[1:] == [SETUP], tv1.setup)
+tv1.attention_state = 3
+on_tv1('PowerToggle')
+expect(tv1, 'a new session: the power state is answered, PowerToggle sleeps', lambda e: e and e[0] == 'FetchAttentionState', key(12, 1), key(12, 2))
+tv1.attention_state = 3
+
 # 2. A short event while the session is idle, and one that comes before a command's answer
 n = tv1.sessions
 tv1.push('TVSystemStatus', {'state': 2})
@@ -1137,16 +1167,30 @@ on_tv1('Select')
 expect(tv1, 'a stalled message: the next key opens a new session', session, key(6, 1), key(6, 2), timeout=4.0)
 check('daemon exits cleanly', p.stop() == 0)
 
-# 5. An Apple TV that does not know _systemInfo: its keys work all the same
-for mode, limit in (('error', 1.5), ('none', 2.5), ('close', 2.5)):
-    tv1.sysinfo = mode
-    drain(tv1)
-    p = start()
-    t0 = time.time()
-    on_tv1('Select')
-    expect(tv1, f'_systemInfo answered with {mode}: keys work', session, key(6, 1), key(6, 2), timeout=4.0)
-    check_seen(f'_systemInfo answered with {mode}: in {limit} s', time.time() - t0 < limit, time.time() - t0)
-    p.stop()
+# 5. An Apple TV that does not know _systemInfo or TVRCSessionStart: its keys work all the same
+for name, attr in (('_systemInfo', 'sysinfo'), ('TVRCSessionStart', 'tvrc')):
+    usual = getattr(tv1, attr)
+    for mode, limit in (('error', 1.5), ('none', 2.5), ('close', 2.5)):
+        setattr(tv1, attr, mode)
+        drain(tv1)
+        tv1.setup.clear()
+        p = start()
+        t0 = time.time()
+        on_tv1('Select')
+        expect(tv1, f'{name} answered with {mode}: keys work', *([session] * (2 if attr == 'tvrc' and mode == 'close' else 1)),
+               key(6, 1), key(6, 2), timeout=4.0)
+        check_seen(f'{name} answered with {mode}: in {limit} s', time.time() - t0 < limit, time.time() - t0)
+        on_tv1('DirectionUp', 'press')
+        expect(tv1, f'{name} answered with {mode}: a held key is pressed', key(1, 1))
+        on_tv1('DirectionUp', 'release')
+        expect(tv1, f'{name} answered with {mode}: and released', key(1, 2))
+        if mode == 'close':
+            check_seen(f'{name} answered with close: one more session, with only _sessionStart',
+                       len(tv1.setup) == 2 and tv1.setup[1] == ['_sessionStart'], tv1.setup)
+        else:
+            check_seen(f'{name} answered with {mode}: one session', len(tv1.setup) == 1, tv1.setup)
+        p.stop()
+    setattr(tv1, attr, usual)
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')
