@@ -75,6 +75,11 @@ The details below were measured on the Quad (HT-A9M2).
   started, and then 1 second more, because the system often selects TV by itself during a start.
 - **Retries.** `PowerOn` keeps trying for 15 seconds, `PowerOff` for 10 seconds and an input for 4.5 seconds, also over a
   new connection. The Hub waits 5 seconds for a reply; the reported state still shows a later result.
+- **Refused `PowerOn`.** The system can refuse `PowerOn` while it is still turning off. The plugin then sends it again, up
+  to 8 times in all and at least 1.5 seconds apart, each time only after a new read shows that the system is off. If it
+  is still refused after about 12 seconds, the command fails and an input that waits for it is not sent. A `PowerOff`
+  that comes in meanwhile ends the attempts, also when a later `PowerOn` got no answer. A `PowerOn` that the system
+  acknowledged is still followed first, for up to 15 seconds, and then the `PowerOff` is carried out.
 - **Standby.** Only `PowerOn` turns the system on. In standby, all commands but `PowerOn` and `PowerOff` fail with
   `device is in standby`.
 - **Replaced commands.** A later input replaces a different one that is still waiting. `PowerOff` cancels waiting inputs,
