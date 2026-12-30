@@ -23,7 +23,6 @@ samsung-soundbar/test_soundbar.py:commands 59
 android-tv 54
 spotify/test_fake_spotify.py:keys 90
 spotify/test_fake_spotify.py:trouble 75
-spotify/test_fake_spotify.py:wake 54
 spotify/test_fake_spotify.py:speakers 60
 spotify/test_fake_spotify.py:day 50
 samsung-tv/test_ip_control.py 54

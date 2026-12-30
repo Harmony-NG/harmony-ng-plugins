@@ -1,7 +1,7 @@
 {
   "id": "spotify",
   "name": "Player for Spotify",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
   "author": "guyp2k",
@@ -34,7 +34,6 @@
       { "key": "client_id", "label": "Client ID of your app on developer.spotify.com", "type": "string", "placeholder": "32 letters and digits" },
       { "key": "sign_in", "label": "Address after signing in (Connect gives the link)", "type": "string", "placeholder": "http://127.0.0.1:8898/?code=..." },
       { "key": "speaker", "label": "Speaker, by its name in Spotify (Connect lists them)", "type": "string", "placeholder": "Living Room" },
-      { "key": "address", "label": "Speaker's address, only if Spotify forgets it while it is off", "type": "string", "placeholder": "192.168.1.20:9590/zc" },
       { "key": "seek_step", "label": "Seconds per seek (arrows, held Rewind / Fast Forward)", "type": "number", "default": 10 }
     ],
     "default_commands": [
