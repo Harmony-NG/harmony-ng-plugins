@@ -3,7 +3,7 @@
   "name": "WLED",
   "version": "0.1.0",
   "platform": "v4-time64",
-  "min_harmony_version": "4.1.4",
+  "min_harmony_version": "4.2.0",
   "author": "aurelmarius",
   "description": "WLED lights over their own WebSocket, without Home Assistant: power, brightness that steps while the key is held, white and colour, presets and effects. The Hub also sees what was changed elsewhere.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/wled",

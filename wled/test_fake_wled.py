@@ -1208,7 +1208,7 @@ def firmware():
     r = [cmd('Brightness', value=60), cmd('PowerOn')]
     ok = all(reply(x).get('ok') is True for x in r)
     check('a connection that hangs: a new one tells soon that the commands were taken', ok and time.monotonic() - t < 1.6 and len(w.conns) == n + 1 and len(w.take(2)) == 2)
-    time.sleep(1.5)
+    time.sleep(1.8)   # not next to the question that a quiet light gets every 2 s: that one would be passed over
     w.cool, w.passed_over, t = 9, 1, time.monotonic()
     r = cmd('Brightness', value=70)
     check('a question for the state that is not answered is asked again', reply(r).get('ok') is True and time.monotonic() - t < 1.6 and len(w.conns) == n + 1)
@@ -1242,6 +1242,7 @@ def firmware():
 def rules():
     """What every plugin has to keep (scripts/fake_hub.py)"""
     w = FakeWled(BASE + 60, bri=26)
+    HubApi.devices = [dev('1', w.port)]   # as on a Hub: a light that is not in the list goes with its commands
 
     def seen(timeout):
         return w.got.pop(0) if wait_for(lambda: w.got, timeout) else None
