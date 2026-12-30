@@ -433,10 +433,24 @@
           "platform": "v4-time64"
         },
         {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.1/lyrion-plugin-v4-time64.tar.gz",
+          "sha256": "557d7d9cd27a0158d689a0724877e478e6766990a2e9dc1eed2b2769f3093a62",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64"
+        },
+        {
           "version": "0.1.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.0/lyrion-plugin-linux-arm64.tar.gz",
           "sha256": "f00fdbf1c8effc8a0cacfad0b66597bc841f899b5b7e710f866a69335fc2c8fb",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64"
+        },
+        {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.1/lyrion-plugin-linux-arm64.tar.gz",
+          "sha256": "872623deb5a2bc7ad4cc90fafff644df7aba1bbe440ea0edac3895e4b09e9fa9",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64"
         },
         {
@@ -447,10 +461,24 @@
           "platform": "linux-armhf"
         },
         {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.1/lyrion-plugin-linux-armhf.tar.gz",
+          "sha256": "955c61fe689c65f273171ed32a8834349a77466ba340e291420b090b1deefe63",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf"
+        },
+        {
           "version": "0.1.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.0/lyrion-plugin-linux-x86_64.tar.gz",
           "sha256": "2f5086dd910a4a3957789f2722c695ce1a1584162ca41ed4b2e37c3a65de9db6",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64"
+        },
+        {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.1/lyrion-plugin-linux-x86_64.tar.gz",
+          "sha256": "93957547e8fe5086c6a8c22ccba7661c2c32e74139d45cc8d592403a44c79af2",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64"
         }
       ],
@@ -920,10 +948,24 @@
           "platform": "v4-time64"
         },
         {
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-v4-time64.tar.gz",
+          "sha256": "042a9bc4e961fbf54be04c3d337b27077779f349d583845798f9839d8a374742",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64"
+        },
+        {
           "version": "0.3.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.0/roon-plugin-linux-arm64.tar.gz",
           "sha256": "6b17f694400c60b57b397d11694439786511a6695c421739131c9fda8298bfe4",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64"
+        },
+        {
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-arm64.tar.gz",
+          "sha256": "0616f773fbf21a8295c61217fb5a3e1d2d52d671117a7d5689a82ab19873f8be",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64"
         },
         {
@@ -934,10 +976,24 @@
           "platform": "linux-armhf"
         },
         {
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-armhf.tar.gz",
+          "sha256": "3d82cc739a05d4948f3afcfadf2143642683de1cfdcc7605a983813d886dab9a",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf"
+        },
+        {
           "version": "0.3.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.0/roon-plugin-linux-x86_64.tar.gz",
           "sha256": "2e666ce089588cab8663808f7070d9e1516e5d24a3b91e0ecbb513d8116cf24a",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64"
+        },
+        {
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-x86_64.tar.gz",
+          "sha256": "a78fea07665eef5a04c5e1664f41a38e9079d9392004e61f288426d25fe4fb39",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64"
         }
       ],
