@@ -1212,7 +1212,7 @@ static int common_answer(int code, const char *body) {
     } else if (code == 429) {
         if (!resting()) s_rest_n++; /* and not for each of several questions that were on their way */
         int quota = strstr(body, "QUOTA_EXCEEDED") != NULL;
-        uint64_t ms = (uint64_t)(quota ? QUOTA_MS : BREAK_MS) << (s_rest_n > 9 ? 8 : s_rest_n - 1), until = plg_mono_ms() + (ms > BREAK_MAX_MS ? BREAK_MAX_MS : ms);
+        uint64_t ms = (uint64_t)(quota ? QUOTA_MS : BREAK_MS) << (s_rest_n > 9 ? 8 : s_rest_n < 1 ? 0 : s_rest_n - 1), until = plg_mono_ms() + (ms > BREAK_MAX_MS ? BREAK_MAX_MS : ms);
         if (until > s_rest_until) {
             s_rest_until = until;
             s_rest_quota = quota;

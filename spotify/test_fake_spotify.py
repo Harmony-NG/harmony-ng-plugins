@@ -176,8 +176,9 @@ class Spotify:
             f = self.fail.get(u.path)
             if f and f[2]:
                 self.fail[u.path] = (f[0], f[1], f[2] - 1)
-                return f[0], f[1]
         time.sleep(self.lag.get(u.path, self.slow))
+        if f and f[2]:
+            return f[0], f[1]
         if u.netloc == 'accounts.spotify.com':
             return self.token(dict(urllib.parse.parse_qsl(body.decode()))) if heads.get('Content-Type') == 'application/x-www-form-urlencoded' else (415, None)
         if u.netloc == '192.0.2.55:9590' and u.path == '/zc':
@@ -1134,6 +1135,22 @@ if PART in ('', 'trouble'):
     sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1)
     g = gaps(1)
     check('after an answer it is short again', g and 2.8 < g[0] < 4)
+    sp.set(playing=True, at=10)
+    hub.shows('7', playing='playing')
+    ten = app('now', seq=-1)['pid']
+    busy = 429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1
+    sp.fail.update({'/v1/me/albums': busy, '/v1/me/top/tracks': busy})
+    sp.lag.update({'/v1/me/albums': .6, '/v1/me/player/pause': 1.3, '/v1/me/top/tracks': 2})
+    t = time.time()
+    for i, h in enumerate(('albums', 'top')):
+        p.send('app', 'ask', ask='open', id='b%d' % i, slot=i + 1, params={'h': h, 'player': ten, 'at': 0, 'n': 6})
+    send('Pause')
+    wait_for(lambda: [c for c in sp.calls if c[0] > t + 2.2], 9)
+    sp.lag.clear()
+    asked = [(c[2], round(c[0] - t, 1)) for c in sp.calls if c[0] > t]
+    check('a break, an answer from before it, a break: it counts from the last', {a for a, x in asked if x < .5} >= {'/v1/me/albums', '/v1/me/top/tracks', '/v1/me/player/pause'} and 4.8 < asked[-1][1] < 6 and p.proc.poll() is None)
+    if not 4.8 < asked[-1][1] < 6:
+        print('      asked:', asked)
 
     print('Trouble')
     sp.fail['/v1/me/player'] = (503, b'<html>', 4)

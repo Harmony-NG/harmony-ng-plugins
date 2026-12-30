@@ -131,3 +131,43 @@ apps in), and the questions and answers are described at the top of [app.h](app.
 `scripts/run_host_tests.sh` runs `test_fake_spotify.py` against a fake Spotify and a fake Hub, in ten parts: signing in and
 renewing it, the keys, several speakers, signing a speaker in, the app, its lists, how much is asked, trouble, the limit of a day,
 and a Hub that is still starting.
+
+## Disconnecting your account
+
+1. Open [spotify.com/account/apps](https://www.spotify.com/account/apps/) and click **Remove Access** on the app you made.
+   Spotify then gives the Hub no new access. What it already has ends within an hour.
+2. To delete the sign-in from the Hub too, delete the Spotify Speaker devices in Device Studio, then **Settings > Plugins >
+   Uninstall**. That deletes the plugin, its data folder with the sign-in, and its log. The Client ID and the address from
+   step 4 go with the devices.
+
+## Privacy
+
+The plugin talks to Spotify from your Hub, with the app and the account that are yours. Nothing goes to the people who made
+it: there is no server of theirs, no statistics, no advertising and no cookies.
+
+- **What it reads from Spotify:** what plays, the speakers, the queue, your playlists, liked songs, albums, followed artists,
+  what was played last, top songs, and your user id, to tell your playlists from others.
+- **What it keeps:** the sign-in, in its data folder on the Hub, until you uninstall it. The Client ID and the speaker are in the
+  device's settings. Songs and lists are only in memory. A copy of the Hub's whole `/data/harmony` has the sign-in in it.
+- **Who else gets something:** the Hub shows what plays, and passes it to the remotes, apps and home automation that you
+  connected to it. A speaker whose `address` you set gets your user id and a sign-in for an hour.
+
+What Spotify itself does with your data is in [its privacy policy](https://www.spotify.com/legal/privacy-policy/).
+
+## Not a Spotify product: terms of use
+
+This plugin is an independent, unofficial project. It is not made, sponsored or endorsed by Spotify, and is not affiliated
+with Spotify AB. Spotify is a trademark of Spotify AB.
+
+You use it with your own Spotify developer app and Premium account, so
+[Spotify's developer terms](https://developer.spotify.com/terms) and
+[policy](https://developer.spotify.com/policy) apply to you: among other things for personal use only, and never in a
+business. By using the plugin you also agree that
+
+- it comes as it is, without any warranty, as the [license](../LICENSE) says. Nobody here promises anything in Spotify's name,
+  and all implied warranties for Spotify's platform, service and content are excluded, such as merchantability, fitness for a
+  particular purpose and non-infringement;
+- you do not change Spotify's platform, service or content or make works derived from them, and do not decompile, reverse-engineer
+  or disassemble them, as far as the law lets this be forbidden;
+- Spotify and other third parties are not liable for this plugin. Questions about it belong here, not to Spotify;
+- Spotify is a third party beneficiary of these terms and may enforce them itself.

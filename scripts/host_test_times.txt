@@ -6,7 +6,12 @@ android-tv:state 140
 eversolo/test_fake_eversolo.py:keys 135
 eversolo/test_fake_eversolo.py:song 110
 samsung-tv/test_fake_samsung.py:state 130
+lg-webos/test_state.py:power 120
 wiim/test_fake_wiim.py 113
+lg-webos/test_state.py:together 112
+lg-webos/test_state.py:input 110
+lg-webos/test_state.py:trouble 82
+lg-webos/test_state.py:volume 80
 samsung-soundbar/test_ip_control.py 99
 sonos-upnp/test_fake_sonos.py 95
 music-assistant/test_fake_ma.py 93
@@ -59,3 +64,4 @@ switch2-wake 5
 epson-projector/test_fake_epson.py 40
 epson-projector/test_fake_epson_web.py 10
 epson-projector/test_fake_epson_rules.py 55
+oppo-bluray/test_fake_oppo.py 3
