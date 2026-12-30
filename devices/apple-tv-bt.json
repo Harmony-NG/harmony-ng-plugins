@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "apple-tv-bt",
+  "name": "Apple TV (Bluetooth)",
+  "manufacturer": "Apple",
+  "model": "Apple TV HD / 4K (4th/5th Gen, Bluetooth)",
+  "category": "media",
+  "icon": "tv",
+  "description": "Apple TV HD and 4K over Bluetooth using the HID keyboard profile with Harmony Pro BT Apple TV 5 key bindings.",
+  "transports": {
+    "bt": {
+      "label": "Bluetooth (HID keyboard profile, Harmony Pro BT Apple TV 5 bindings)",
+      "default": true
+    }
+  },
+  "setup": {
+    "message": "Save the device, then pair the Hub with your Apple TV as a Bluetooth keyboard: on the Hub open Settings > Bluetooth, choose Pair a new host, pick this device, and start pairing; on the Apple TV open Settings > Remotes and Devices > Bluetooth and select the Hub. Home opens the App Switcher, and Control Center when held. There is no Power Off command yet. If you prefer network control (PIN pairing, apps, power, and Wake-on-LAN), use the separate \"Apple TV\" (apple-tv) Companion Link template instead."
+  },
+  "commands": [
+    { "name": "Back", "transport": "bt", "keyCode": "HID:0C:0223" },
+    { "name": "DirectionDown", "transport": "bt", "keyCode": "HID:0C:0043" },
+    { "name": "DirectionLeft", "transport": "bt", "keyCode": "HID:0C:0044" },
+    { "name": "DirectionRight", "transport": "bt", "keyCode": "HID:0C:0045" },
+    { "name": "DirectionUp", "transport": "bt", "keyCode": "HID:0C:0042" },
+    { "name": "FastForward", "transport": "bt", "keyCode": "HID:0C:00B3" },
+    { "name": "Home", "transport": "bt", "keyCode": "HID:0C:0040" },
+    { "name": "Menu", "transport": "bt", "keyCode": "HID:0C:0223" },
+    { "name": "Pause", "transport": "bt", "keyCode": "HID:0C:00CD" },
+    { "name": "Play", "transport": "bt", "keyCode": "HID:0C:00CD" },
+    { "name": "Rewind", "transport": "bt", "keyCode": "HID:0C:00B4" },
+    { "name": "Select", "transport": "bt", "keyCode": "HID:0C:0041" },
+    { "name": "Stop", "transport": "bt", "keyCode": "HID:0C:00B7" },
+    { "name": "VolumeDown", "transport": "bt", "keyCode": "HID:0C:00EA" },
+    { "name": "VolumeUp", "transport": "bt", "keyCode": "HID:0C:00E9" }
+  ]
+}

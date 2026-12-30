@@ -733,7 +733,16 @@ typedef struct {
     uint8_t key_gmac_cur[16];
     uint64_t gmac_idx_cur;
     br_aes_ct_cbcenc_keys aes_enc;
+    br_aes_ct_ctr_keys gmac_ctr;
+    br_gcm_context gmac_ctx;
+    int gmac_ready;
 } ps5_gkcrypt_t;
+
+PLG_FN void ps5_gkcrypt_load_gmac_ctx(br_aes_ct_ctr_keys *ctr, br_gcm_context *gcm, const uint8_t key[16]) {
+    ctr->vtable = &ps5_aes_ctr_vtable;
+    br_aes_ct_ctr_init(ctr, key, 16);
+    br_gcm_init(gcm, &ctr->vtable, br_ghash_ctmul);
+}
 
 PLG_FN void ps5_counter_add(uint8_t out[16], const uint8_t base[16], uint64_t v) {
     size_t i = 0;
@@ -771,6 +780,8 @@ PLG_FN void ps5_gkcrypt_init(ps5_gkcrypt_t *gk, uint8_t index,
     ps5_gkcrypt_gen_gmac_key(0, gk->key_base, gk->iv, gk->key_gmac_base);
     memcpy(gk->key_gmac_cur, gk->key_gmac_base, 16);
     gk->gmac_idx_cur = 0;
+    ps5_gkcrypt_load_gmac_ctx(&gk->gmac_ctr, &gk->gmac_ctx, gk->key_gmac_cur);
+    gk->gmac_ready = 1;
 }
 
 PLG_FN void ps5_gkcrypt_crypt(const ps5_gkcrypt_t *gk, uint64_t key_pos, uint8_t *buf, size_t len) {
@@ -793,20 +804,30 @@ PLG_FN void ps5_gkcrypt_gmac(ps5_gkcrypt_t *gk, uint64_t key_pos,
                              const uint8_t *buf, size_t len, uint8_t tag4[4]) {
     uint8_t iv[16], tmp_key[16];
     ps5_counter_add(iv, gk->iv, key_pos / 16);
-    const uint8_t *gmac_key = gk->key_gmac_cur;
     uint64_t idx = (key_pos > 0 ? key_pos - 1 : 0) / PS5_GKCRYPT_KEY_REFRESH_POS;
     if (idx > gk->gmac_idx_cur) {
         ps5_gkcrypt_gen_gmac_key(idx, gk->key_gmac_base, gk->iv, gk->key_gmac_cur);
         gk->gmac_idx_cur = idx;
-        gmac_key = gk->key_gmac_cur;
+        ps5_gkcrypt_load_gmac_ctx(&gk->gmac_ctr, &gk->gmac_ctx, gk->key_gmac_cur);
+        gk->gmac_ready = 1;
     } else if (idx < gk->gmac_idx_cur) {
-        if (idx == 0) gmac_key = gk->key_gmac_base;
-        else {
+        const uint8_t *gmac_key = gk->key_gmac_base;
+        if (idx != 0) {
             ps5_gkcrypt_gen_gmac_key(idx, gk->key_gmac_base, gk->iv, tmp_key);
             gmac_key = tmp_key;
         }
+        ps5_aes128_gmac4(gmac_key, iv, buf, len, tag4);
+        return;
+    } else if (!gk->gmac_ready) {
+        ps5_gkcrypt_load_gmac_ctx(&gk->gmac_ctr, &gk->gmac_ctx, gk->key_gmac_cur);
+        gk->gmac_ready = 1;
     }
-    ps5_aes128_gmac4(gmac_key, iv, buf, len, tag4);
+    br_gcm_reset(&gk->gmac_ctx, iv, 16);
+    br_gcm_aad_inject(&gk->gmac_ctx, buf, len);
+    br_gcm_flip(&gk->gmac_ctx);
+    uint8_t tag16[16];
+    br_gcm_get_tag(&gk->gmac_ctx, tag16);
+    memcpy(tag4, tag16, 4);
 }
 
 /* =========================================================================
