@@ -72,9 +72,8 @@ remote.
   - An app in the **Inputs** list (`app:netflix`) is reported as an input too.
   - A source that is not in the **Inputs** list is not reported, because the Hub does not accept it.
   - If the device has no **Inputs** list, only `HDMI 1`-`HDMI 4` and `Live TV` are reported.
-- **App**: the app on the screen, with the name the TV gives it (`Netflix`, `Home`; at most 32 bytes). It is
-  also reported when the app is in the **Inputs** list. It is only shown and has no effect on activities. An
-  app without a name is not reported.
+- **App**: the app on the screen, with the name the TV gives it (`Netflix`, `Home`). It is also reported when
+  the app is in the **Inputs** list.
 - While the TV changes from one app to another it can name none for a moment: the last one stays for 3 s.
 - After `Disconnect` the plugin connects again.
 - **Several LG TVs**: live status works for one TV only, the first LG TV in the device list. The others can
