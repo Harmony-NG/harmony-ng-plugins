@@ -62,9 +62,10 @@ remote.
 - **No response while on**: after 20 seconds of silence the plugin checks whether the TV still answers.
   Without an answer within 15 seconds it reconnects.
 - When the plugin starts while the TV is off the network, the power is unknown until the TV is on.
-- **Volume** (0-100) while the TV is on. It is not known, never 0 instead, when the TV cannot tell it:
-  with a soundbar or receiver on ARC/eARC the TV says `volumeSyncable: false`, and its own number then only
-  counts the presses. Take the volume from the soundbar's own plugin.
+- **Volume**: 0-100, while the TV is on and plays through its own speakers. With a soundbar or receiver on
+  ARC/eARC the TV often does not know the real volume (it says `volumeSyncable: false`). The plugin then
+  reports the volume as not known, never as 0. Use the plugin of the soundbar or receiver for the volume
+  instead.
 - **Input**: HDMI 1-4 and Live TV, by the name in the device's own **Inputs** list, found by the command behind
   it (`HDMI 2`, `app:livetv`), or by the names `HDMI 1`-`HDMI 4`, `TV`, `Live TV` for an entry without one. An
   app that is in the list (`app:netflix`) counts as an input too. What is not in the list is not reported as an
