@@ -167,7 +167,7 @@ if mine mantelmount-udp; then
         echo "--- plugin log ---"; cat "$WORK/mantelmount_e2e/plugin.log"; exit 1; }
 fi
 
-# Plugins on common/ against fake devices (scripts/fake_ws.py):  <dir> <source> <test> [cflags]
+# Plugins on common/ against fake devices (scripts/fake_ws.py): build_tv <dir> <source> <test> [cflags]
 build_tv() {
     local d=$1 src=$2 t=$3
     shift 3
