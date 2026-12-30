@@ -8,6 +8,9 @@
 #define PS5_SESSION_H
 
 #include "ps5_regist.h"
+#ifdef __linux__
+#include <linux/filter.h>
+#endif
 
 #define PS5_TAKION_VERSION          12
 #define PS5_TAKION_A_RWND           0x19000U
@@ -725,6 +728,26 @@ PLG_FN int ps5_session_open(ps5_session_t *s, const char *host, int sess_port, i
         snprintf(err, err_sz, "Cannot connect UDP socket for Takion");
         return -1;
     }
+#if defined(__linux__) && defined(SO_ATTACH_FILTER)
+    {
+        /* Drop PS5_PKT_VIDEO (0x02) and PS5_PKT_AUDIO (0x03) in kernel space before
+         * waking the plugin or copying frames to userspace. On Linux SOCK_DGRAM
+         * sockets, BPF_ABS offset 0 is the 8-byte UDP header, so payload[0] is at 8. */
+        struct sock_filter av_flt[] = {
+            BPF_STMT(BPF_LD  | BPF_B | BPF_ABS, 8),
+            BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0x0f),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PS5_PKT_VIDEO, 2, 0),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PS5_PKT_AUDIO, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, 0xffff),
+            BPF_STMT(BPF_RET | BPF_K, 0),
+        };
+        struct sock_fprog av_prog = {
+            .len = (unsigned short)(sizeof(av_flt) / sizeof(av_flt[0])),
+            .filter = av_flt
+        };
+        (void)setsockopt(ufd, SOL_SOCKET, SO_ATTACH_FILTER, &av_prog, sizeof(av_prog));
+    }
+#endif
     s->udp_fd = ufd;
 
     if (plg_random(&s->tag_local, sizeof(s->tag_local)) != 0 || s->tag_local == 0) {
@@ -941,13 +964,15 @@ PLG_FN void ps5_session_pump(ps5_session_t *s) {
     }
     if (s->state != PS5_SESS_ERROR && s->udp_fd >= 0) {
         uint8_t udp_buf[2048];
+        int got_udp = 0;
         for (int iter = 0; iter < 128; iter++) {
             ssize_t n = recv(s->udp_fd, udp_buf, sizeof(udp_buf), MSG_DONTWAIT);
             if (n <= 0) break;
-            s->last_rx_ms = plg_mono_ms();
+            got_udp = 1;
             ps5_session_handle_udp(s, udp_buf, (size_t)n);
             if (s->state == PS5_SESS_ERROR) break;
         }
+        if (got_udp) s->last_rx_ms = plg_mono_ms();
     }
 
     if (s->state == PS5_SESS_ERROR || s->state == PS5_SESS_CLOSED) return;
