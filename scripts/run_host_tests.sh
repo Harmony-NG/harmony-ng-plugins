@@ -262,6 +262,15 @@ PART=budget build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
 PART=trouble build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
 PART=day build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
 PART=late build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+WLED=(-g -fsanitize=address,undefined -Wextra -DHUB_API_PORT=18091 -DINVENTORY_MS=60000 -DHEARTBEAT_MS=2000 -DRETRY_MS=200 -DRETRY_MAX_MS=800
+    -DPING_MS=800 -DPING_WAIT_MS=600 -DJOB_TTL_MS=1500 -DREPLY_MS=2000 -DAWAY_MS=1000
+    -DQUIET_MS=300 -DPRESETS_MS=400 -DFIRST_MS=500 -DHOLD_MS=1500 -DLIST_MS=700 -DLIST_QUIET_MS=250 -DFLAGS_MS=500 -DSOON_MS=100 -DSTEADY_MS=500 -DIDLE_MS=4000 -DSTATE_OLD_MS=2000 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
+PART=commands build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=colours build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=outages build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=waiting build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=firmware build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=rules build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 if mine weather; then
     echo "[*] weather against a fake Open-Meteo"
     "$ROOT/weather/run_tests.sh" "$WORK/weather_e2e"

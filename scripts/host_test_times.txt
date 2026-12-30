@@ -26,6 +26,9 @@ sonos-upnp/test_state.py 47
 weather 44
 samsung-tv/test_state.py 42
 onkyo-eiscp/test_fake_onkyo.py 59
+wled/test_fake_wled.py:commands 42
+wled/test_fake_wled.py:colours 41
+wled/test_fake_wled.py:outages 40
 lyrion/test_fake_lyrion.py:app 40
 lyrion/test_fake_lyrion.py:keys 40
 lyrion/test_fake_lyrion.py:outages 40
@@ -33,6 +36,8 @@ spotify/test_fake_spotify.py:lists 39
 sonos-upnp/test_household.py 38
 spotify/test_fake_spotify.py:budget 38
 lg-webos/test_fake_lg.py 34
+wled/test_fake_wled.py:waiting 34
+wled/test_fake_wled.py:firmware 32
 samsung-tv/test_wake.py 33
 samsung-soundbar/test_soundbar.py:finding 32
 samsung-tv/test_events.py 32
