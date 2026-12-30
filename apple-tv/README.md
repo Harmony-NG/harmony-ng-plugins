@@ -36,7 +36,13 @@ The Hub stores pairing credentials separately from the device settings. A differ
 | `mac` | String | No | MAC address for Wake-on-LAN fallback (learned automatically while online). |
 
 ## State in the Hub
-The plugin does not report the power state yet. For a device whose **State source** is set to **Plugin** (API: `"stateSource": "plugin"` in `device-save`) it reports "unknown", and activities work as they do without a state source.
+Set the **State source** of a device to **Plugin** (API: `"stateSource": "plugin"` in `device-save`) and the Hub shows whether that Apple TV is on or off, also when it was switched with its own remote. Other devices are not followed: the plugin only connects to them for a command.
+
+- **On** is awake, idle or with the screensaver; **off** is asleep. The state is what the Apple TV says, never a guess from a command: until it says so, or when it cannot be reached, it is "unknown".
+- The plugin keeps one connection to each of these Apple TVs, also while it sleeps, and does not close it at the end of an activity (`Disconnect`). A lost connection is made again after 5, 30, 60, 120 and then every 300 s. After 30 s without one the state is "unknown".
+- After a `PowerOn`, `PowerOff` or `PowerToggle` the state follows when the Apple TV shows the result, after 8 s at most.
+- An Apple TV that loses its power or network without a word can show its last state for almost 6 minutes.
+- Nothing in the background wakes the Apple TV on purpose: no key, no Wake and no Wake-on-LAN.
 
 - At most 8 devices on 4 Apple TVs. One more is logged and gets no state; the devices that have one keep it.
 - The plugin reads the Hub's device list when it starts and when the Hub says that a device was saved (`config_changed`, Hub 4.1.3 and later), never on a timer. On an older Hub a change counts after the plugin or the Hub restarts.

@@ -53,6 +53,14 @@ samsung-tv/test_apps.py 16
 apple-tv/test_fake_apple_tv.py 45
 apple-tv/test_hub_list.py:list 35
 apple-tv/test_hub_list.py:commands 60
+apple-tv/test_power.py:commands 61
+apple-tv/test_power.py:waits 56
+apple-tv/test_power.py:slow 65
+apple-tv/test_power.py:leaks 49
+apple-tv/test_power.py:loss 48
+apple-tv/test_power.py:states 45
+apple-tv/test_power.py:dead 34
+apple-tv/test_power.py:many 32
 mantelmount-udp 11
 wol 9
 fire-tv/test_fake_fire_tv.py 6

@@ -367,6 +367,12 @@ def opack_unpack(data):
                 d[k] = v
                 i += 1
             return d, pos
+        if 0xD0 <= t <= 0xDE:
+            items = []
+            for _ in range(t - 0xD0):
+                v, pos = parse(pos)
+                items.append(v)
+            return items, pos
         raise ValueError(f'unsupported opack tag {hex(t)}')
 
     val, _ = parse(0)
@@ -399,7 +405,7 @@ def recv_frame(sock):
 
 
 class FakeAppleTV:
-    def __init__(self, pin='1234', atv_id='ATV-FAKE-01', port=0):
+    def __init__(self, pin='1234', atv_id='ATV-FAKE-01', port=0, address='127.0.0.1'):
         self.pin = pin
         self.atv_id = atv_id.encode()
         self.sk = secrets.token_bytes(32)
@@ -416,11 +422,18 @@ class FakeAppleTV:
         self.before_answer = None  # called with the command, before it is answered
         self.fault = None  # fault(cmd, content): after it took effect, answer with error, none or close
         self.refuse = False  # close every new connection at once
+        self.refused = []  # when that happened
         self.dead = set()  # connections on which nothing arrives any more, though they look open
+        self.hang = False  # take new connections and never say anything on them
+        self.late = 0.0  # a pause before each answer of Pair-Verify
+        self.subscribed = []  # push() of the sessions that asked for TVSystemStatus
+        self.interests = []  # everything that sessions asked for with _interest
+        self.show_delay = 0.0  # after Wake or Sleep: until the event that shows it; None: no such event
+        self.keys_change = True  # Wake and Sleep work
         self.events = queue.Queue()
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.srv.bind(('127.0.0.1', port))
+        self.srv.bind((address, port))
         self.srv.listen(8)
         self.port = self.srv.getsockname()[1]
         self.conns = []
@@ -433,13 +446,31 @@ class FakeAppleTV:
             except OSError:
                 return
             if self.refuse:
+                self.refused.append(time.monotonic())
                 c.close()
                 continue
             self.conns.append(c)
+            if self.hang:
+                self.dead.add(c)
             threading.Thread(target=self._serve, args=(c,), daemon=True).start()
 
     def die(self):
         self.dead.update(self.conns)
+
+    def close_all(self):
+        """The connections close, as in a restart"""
+        for c in self.conns:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def set_state(self, state, tell=True):
+        """The power state changes, as with its own remote"""
+        self.attention_state = state
+        if tell:
+            for push in list(self.subscribed):
+                push('TVSystemStatus', {} if state is None else {'state': state})
 
     def _serve(self, sock):
         try:
@@ -479,6 +510,8 @@ class FakeAppleTV:
             try:
                 send_enc({'_i': name, '_t': 1, '_x': 1, '_c': content}, pieces, pause)
             except OSError:
+                if push in self.subscribed:
+                    self.subscribed.remove(push)
                 pass  # the plugin closed the session: the checks after it show that
 
         while True:
@@ -538,6 +571,8 @@ class FakeAppleTV:
                 msg = opack_unpack(payload)
                 tlv = tlv_unpack(msg['_pd'])
                 st = tlv[6][0]
+                if self.late:
+                    time.sleep(self.late)
                 if st == 1:
                     send_frame(sock, 1, bytes()) # keep-alive NOOP should be handled accordingly if sent inbetween messages
                     cli_eph = tlv[3]
@@ -601,6 +636,11 @@ class FakeAppleTV:
                         resp['_c'] = {'pad': bytes(6970 - 16 - 21)}
                     send_enc(resp)
                     continue
+                if cmd == '_interest':
+                    self.interests += content.get('_regEvents', [])
+                    if 'TVSystemStatus' in content.get('_regEvents', []) and tvrc_open:
+                        self.subscribed.append(push)
+                    continue  # an event: no answer
                 self.events.put((cmd, content))
                 if self.before_answer:
                     self.before_answer(cmd)
@@ -611,12 +651,14 @@ class FakeAppleTV:
                 if cmd == '_sessionStart':
                     resp_c = {'_sid': remote_sid}
                 elif cmd == 'FetchAttentionState':
-                    resp_c = {'state': self.attention_state}
+                    resp_c = {} if self.attention_state is None else {'state': self.attention_state}
                 elif cmd == '_hidC':
-                    if content.get('_hidC') == 12:
-                        self.attention_state = 1
-                    elif content.get('_hidC') == 13:
-                        self.attention_state = 3
+                    state = {12: 1, 13: 3}.get(content.get('_hidC'))
+                    if state and self.keys_change and content.get('_hBtS') == 2:
+                        if self.show_delay:
+                            threading.Timer(self.show_delay, self.set_state, (state,)).start()
+                        elif self.attention_state != state:
+                            self.set_state(state, tell=self.show_delay is not None)
 
                 resp = {'_t': 3, '_x': xid, '_c': resp_c}
                 fault = self.fault(cmd, content) if self.fault else None

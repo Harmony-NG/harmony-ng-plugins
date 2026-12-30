@@ -5,59 +5,20 @@ Usage: test_hub_list.py <apple_tv binary> <work dir>
 The binary is built with HUB_API_PORT=18089, INVENTORY_MS=1500 (the plugin must not use it: it never reads the
 list on a timer), REPORT_GAP_MS=500 and HEARTBEAT_MS=2500.
 """
-import http.server
-import json
 import os
-import secrets
 import sys
-import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import check, failures  # noqa: E402
 from fake_hub import Hub  # noqa: E402
-from fake_apple_tv import FakeAppleTV, check_seen, ed_pubkey  # noqa: E402
+from fake_apple_tv import FakeAppleTV, check_seen  # noqa: E402
+from fake_list import HubList, dev, pair, serve_list  # noqa: E402
 
 BIN, WORK = sys.argv[1], sys.argv[2]
 PART = os.environ.get('PART')  # list or commands; both when not set
 MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manifest.json')
 GAP, BEAT = 0.5, 2.5
-
-
-class HubList(http.server.BaseHTTPRequestHandler):
-    """GET /api/inventory"""
-    devices, mode, reads, wait = [], 'ok', 0, 0.0
-
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        cls = HubList
-        cls.reads += 1
-        body = json.dumps({'devices': cls.devices}, indent=1).encode()
-        mode = cls.mode
-        time.sleep(cls.wait)
-        if mode == 'close':
-            return
-        try:
-            self.send_response(500 if mode == 'error' else 200)
-            self.end_headers()
-            if mode == 'half':
-                body = body[:len(body) // 2]
-            self.wfile.write(body)
-        except OSError:
-            pass
-
-
-def dev(id, host='127.0.0.1', source='plugin', plugin='apple-tv', **more):
-    d = {'id': str(id), 'name': 'TV "%s" [x]' % id, 'type': 'Plugin', 'plugin': plugin, 'config': {'host': host, 'port': 0},
-         'commands': [{'name': 'PowerOn', 'keyCode': 'PLUGIN:apple-tv:PowerOn'}, {'name': 'Up', 'plugin': 'other', 'id': '99'}]}
-    if source:
-        d['stateSource'] = source
-    if host is None:
-        d['config'] = {}
-    d.update(more)
-    return d
 
 
 def pump(seconds):
@@ -117,7 +78,9 @@ def stop():
     pump(0.05)
     for _, m in reports:
         for s in m['states']:
-            if s.get('power') != 'unknown' or s.get('available') is not False or any(v is not None for k, v in s.items() if k not in ('device', 'power', 'available')):
+            known = s['device'] in ('1', '3') and tv.conns  # the simulated Apple TV, once a command connected to it
+            if (not known and (s['power'] != 'unknown' or s['available'])) or \
+                    any(v is not None for k, v in s.items() if k not in ('device', 'power', 'available')):
                 wrong.append(s)
     check('stops cleanly', hub.stop() == 0)
 
@@ -138,18 +101,10 @@ def keys(name, *codes, timeout=2.0):
 
 
 wrong, reports, hub = [], [], None
-http.server.ThreadingHTTPServer.allow_reuse_address = True
-api = http.server.ThreadingHTTPServer(('127.0.0.1', 18089), HubList)
-threading.Thread(target=api.serve_forever, daemon=True).start()
+serve_list()
 
 tv = FakeAppleTV(atv_id='ATV-LIST')
-sk = secrets.token_bytes(32)
-tv.paired_clients[b'11111111-2222-3333-4444-555555555555'] = ed_pubkey(sk)
-os.makedirs(os.path.join(WORK, 'data'), exist_ok=True)
-for name in ('127.0.0.1', 'localhost'):
-    with open(os.path.join(WORK, 'data', 'cred-' + name), 'w') as f:
-        json.dump({'client_id': '11111111-2222-3333-4444-555555555555', 'client_ltsk': sk.hex(), 'client_ltpk': ed_pubkey(sk).hex(),
-                   'atv_id': 'ATV-LIST', 'atv_ltpk': tv.pk.hex()}, f, separators=(',', ':'))
+pair(WORK, tv, '127.0.0.1', 'localhost')
 
 if PART != 'commands':
     # 1. The list and the reports
@@ -366,7 +321,7 @@ if PART != 'list':
     check_seen('no device with this plugin as state source: no report', HubList.reads == 1 and not reports, (HubList.reads, reports))
     stop()
 
-check_seen('no report ever says more than unknown', not wrong, wrong[:2])
+check_seen('only the Apple TV that is there gets a state', not wrong, wrong[:2])
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')
