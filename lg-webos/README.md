@@ -9,9 +9,22 @@ volume, channels, inputs, apps, text, power, Wake-on-LAN.
    a fixed address or a DNS name in your router).
 2. Press **Pair with TV**, then choose **Accept** on the TV. The TV gives the Hub a client key,
    kept in `/data/harmony/plugin-data/lg-webos/key-<ip>`.
+3. For `PowerOn`, let the TV wake over the network: turn on **Settings > General > Devices > TV
+   Management > Turn on via Wi-Fi** on the TV (**Networked Standby Mode** or **Mobile TV On** on some
+   models; the name varies by year). A TV on Ethernet needs it too, despite the name. Without it
+   `PowerOn` may not wake the TV from deep standby: the Hub sends the Wake-on-LAN magic packet, and the TV
+   does not listen for it. Most models wake from Ethernet; some from Wi-Fi.
+4. The magic packet needs the TV's MAC address. The plugin learns it while the TV is on; or set **MAC
+   Address** on the device.
 
 The plugin connects with TLS on port 3001 and falls back to port 3000 (older firmware). It sends
 LG's signed app manifest and, when newer firmware refuses it, the unsigned one.
+
+A TV that was just switched off can still accept the plugin's connection for a while (an LG G4: about
+3 minutes). After that it can leave the network, also with **Turn on via Wi-Fi** on, and only listens for
+the magic packet. `PowerOn` and `PowerToggle` therefore ask the TV for its power state (`getPowerState`)
+and send Wake-on-LAN when it reports standby, or when it does not answer. `PowerToggle` never turns
+off a TV that does not answer. A TV too old to report its state (it answers with an error) is taken as on.
 
 ## Commands
 
@@ -28,9 +41,9 @@ LG's signed app manifest and, when newer firmware refuses it, the unsigned one.
 | `channel:<number>` | open a channel |
 | `toast:<text>` | show a notification on the TV |
 | `ssap:<uri> [<json>]` | any SSAP request, e.g. `ssap:audio/setMute {"mute":true}` |
-| `PowerOn` | on: nothing; screen off: screen on; standby or off the network: Wake-on-LAN |
+| `PowerOn` | on: nothing; screen off: screen on; standby, off the network or no answer: Wake-on-LAN |
 | `PowerOff` | `system/turnOff` |
-| `PowerToggle` | on: turn off; screen off: screen on; standby or off the network: Wake-on-LAN |
+| `PowerToggle` | on: turn off; screen off: screen on; standby, off the network or no answer: Wake-on-LAN |
 | `Connect` / `Disconnect` | open or close the connection, nothing sent |
 | `WakeOnLan` | the magic packet only |
 
@@ -71,16 +84,6 @@ the TV's current input, switch, and read it again until it shows that input (60 
 checked once more after 4 s). `PowerOff`, `PowerToggle`, `Disconnect`, pairing, app and channel
 commands, and remote buttons other than volume and mute end the wait. A short Power-On Delay
 on the device is enough.
-
-## Wake-on-LAN
-
-Turn on **Settings > General > Devices > TV Management > Turn on via Wi-Fi** (or **Mobile TV
-On**; the name varies by year). The plugin learns the TV's MAC while it is on; or set **MAC
-Address** on the device. Most models wake from Ethernet; some from Wi-Fi.
-
-With these settings (or Quick Start+) a TV in standby still accepts the plugin's connection.
-`PowerOn` and `PowerToggle` therefore ask the TV for its power state (`getPowerState`) and send
-Wake-on-LAN when it reports standby. A TV too old to report it is taken as on.
 
 ## Notes
 
