@@ -55,7 +55,8 @@ except (OSError, ValueError, IndexError):
     open(o['--status-file'], 'w').write('status=0\\nfingerprint=\\nsent=0\\nerror=connect\\n')
     sys.exit(1)
 cut = b'\\r\\nX-Cut:' in head
-open(o['--status-file'], 'w').write('status=%%d\\nfingerprint=ab\\nsent=1\\nerror=%%s\\n' %% (code, 'the connection broke' if cut else ''))
+wait = [h[13:].decode() for h in head.split(b'\\r\\n') if h.startswith(b'Retry-After: ')]
+open(o['--status-file'], 'w').write('status=%%d\\nfingerprint=ab\\nsent=1\\n%%serror=%%s\\n' %% (code, 'retry_after=%%s\\n' %% wait[0] if wait else '', 'the connection broke' if cut else ''))
 sys.stdout.buffer.write(data)
 sys.stdout.flush()
 sys.exit(0 if 200 <= code < 300 and not cut else 1)
@@ -98,6 +99,7 @@ class Spotify:
         self.scope = 'user-read-playback-state'
         self.others = []                             # questions to anybody but Spotify
         self.fail, self.lag, self.slow = {}, {}, 0   # fail: path -> (code, body, how often)
+        self.wait = None                             # Retry-After of every 429
         self.expires, self.denied = 3600, 0
         spot = self
 
@@ -111,6 +113,8 @@ class Spotify:
                     self.send_response(code)
                     if isinstance(b, Cut):
                         self.send_header('X-Cut', '1')
+                    if code == 429 and spot.wait:
+                        self.send_header('Retry-After', str(spot.wait))
                     self.end_headers()
                     self.wfile.write(b)
                 except OSError:
@@ -1038,6 +1042,13 @@ if PART in ('', 'trouble'):
     sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1)
     g = gaps(1)
     check('after an answer it is short again', g and 2.8 < g[0] < 4)
+    for wait, low, high, what in ((6, 5.8, 7, 'Spotify says how long: not a question before that'), (1, 2.8, 4, 'less than our own break: that one counts'),
+                                  (999999999, 7.8, 9, 'longer than a day: a day')):
+        sp.wait = wait
+        sp.fail['/v1/me/player'] = (429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1)
+        g = gaps(1)
+        check(what, g and low < g[0] < high)
+    sp.wait = None
     sp.set(playing=True, at=10)
     hub.shows('7', playing='playing')
     ten = app('now', seq=-1)['pid']

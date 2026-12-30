@@ -57,10 +57,13 @@
 #endif
 #define RETRY_MAX_MS 60000
 #ifndef BREAK_MS
-#define BREAK_MS 30000            /* Spotify asks for a break; hub_fetch does not tell for how long. Doubled with each one in a row, */
+#define BREAK_MS 30000            /* Spotify asks for a break: at least this. Doubled with each one in a row, */
 #define QUOTA_MS 900000           /* and when the quota is used up, */
 #endif
 #define BREAK_MAX_MS 7200000      /* up to this */
+#ifndef ASKED_MAX_MS
+#define ASKED_MAX_MS 86400000     /* longer when Spotify says so and hub_fetch passes it on, up to this */
+#endif
 #ifndef TOGGLE_OLD_MS
 #define TOGGLE_OLD_MS 5000        /* what a key turns around may be known for this long, or else it looks first */
 #endif
@@ -154,6 +157,7 @@ static uint64_t s_keep_at;    /* the sign-in is not saved: try again then, 0: it
 static char s_trouble[200];   /* why Spotify does not do what it should, empty: it does */
 static uint64_t s_retry_at, s_rest_until;
 static int s_retry_ms = RETRY_MS, s_rest_quota, s_rest_n; /* s_rest_n: breaks in a row */
+static long s_retry_after; /* the seconds the answer being read says to wait. 0: it does not say, or hub_fetch cannot tell */
 static uint64_t s_day_at;
 static long s_day_n;
 static uint64_t s_key_until, s_app_until;
@@ -413,7 +417,9 @@ static void fetch_read(int i) {
     while (waitpid(done.pid, NULL, 0) < 0 && errno == EINTR) {}
     int code = plg_read_file(tmp_file('s', i), st, sizeof(st)) > 0 && (p = strstr(st, "status=")) ? atoi(p + 7) : 0;
     if (code / 100 == 2 && (p = strstr(st, "error=")) && p[6] && p[6] != '\n') code = 0; /* the answer was cut */
+    s_retry_after = code && (p = strstr(st, "\nretry_after=")) ? strtol(p + 13, NULL, 10) : 0;
     fetch_done(i, done.what, done.at, code, done.buf, done.n);
+    s_retry_after = 0;
     free(done.buf);
 }
 
@@ -1062,7 +1068,10 @@ static int common_answer(int code, const char *body) {
     } else if (code == 429) {
         if (!resting()) s_rest_n++; /* and not for each of several questions that were on their way */
         int quota = strstr(body, "QUOTA_EXCEEDED") != NULL;
-        uint64_t ms = (uint64_t)(quota ? QUOTA_MS : BREAK_MS) << (s_rest_n > 9 ? 8 : s_rest_n < 1 ? 0 : s_rest_n - 1), until = plg_mono_ms() + (ms > BREAK_MAX_MS ? BREAK_MAX_MS : ms);
+        uint64_t ms = (uint64_t)(quota ? QUOTA_MS : BREAK_MS) << (s_rest_n > 9 ? 8 : s_rest_n < 1 ? 0 : s_rest_n - 1), asked = s_retry_after > 0 ? (uint64_t)s_retry_after * 1000 : 0;
+        if (ms > BREAK_MAX_MS) ms = BREAK_MAX_MS;
+        if (asked > ASKED_MAX_MS) asked = ASKED_MAX_MS;
+        uint64_t until = plg_mono_ms() + (asked > ms ? asked : ms);
         if (until > s_rest_until) {
             s_rest_until = until;
             s_rest_quota = quota;
