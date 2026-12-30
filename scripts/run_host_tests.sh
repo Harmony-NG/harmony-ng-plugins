@@ -301,6 +301,7 @@ fi
 # With the sanitizers: the fake Hub also sends broken messages
 build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 build_tv onkyo-eiscp onkyo_eiscp.c test_fake_onkyo.py
+build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DKEEPALIVE_INTERVAL_MS=2000
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
     -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=5000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DWIIM_TIMEOUT_MS=800 \
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve

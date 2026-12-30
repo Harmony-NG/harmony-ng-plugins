@@ -124,6 +124,20 @@
       "plugin": "onkyo-eiscp"
     },
     {
+      "id": "oppo-bluray",
+      "name": "OPPO / Magnetar Blu-ray Player",
+      "manufacturer": "OPPO Digital",
+      "model": "UDP-203 / UDP-205 / BDP-103 / BDP-105 / BDP-93 / BDP-95 / BDP-83 / Magnetar UDP800 / UDP900",
+      "category": "media",
+      "description": "TCP/IP network control of OPPO Digital and Magnetar Blu-ray players over LAN with the oppo-bluray plugin (Wake-on-LAN for Magnetar), or infrared.",
+      "transports": [
+        "plugin",
+        "ir"
+      ],
+      "file": "devices/oppo-bluray.json",
+      "plugin": "oppo-bluray"
+    },
+    {
       "id": "ps5-jailbroken",
       "name": "Sony PlayStation 5 (Jailbroken)",
       "manufacturer": "Sony",
