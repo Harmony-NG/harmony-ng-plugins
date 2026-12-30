@@ -294,7 +294,9 @@ def opack_pack(obj):
             return bytes([0x70 + len(obj)]) + bytes(obj)
         if len(obj) <= 255:
             return bytes([0x91, len(obj)]) + bytes(obj)
-        return b'\x92' + len(obj).to_bytes(2, 'little') + bytes(obj)
+        if len(obj) <= 0xFFFF:
+            return b'\x92' + len(obj).to_bytes(2, 'little') + bytes(obj)
+        return b'\x93' + len(obj).to_bytes(3, 'little') + bytes(obj)
     if isinstance(obj, dict):
         out = bytearray([0xE0 + len(obj)] if len(obj) <= 14 else [0xEF])
         for k, v in obj.items():
@@ -410,6 +412,11 @@ class FakeAppleTV:
         self.paired_clients = {}  # client_id -> client_ltpk
         self.attention_state = 3  # 3 = Awake, 1 = Asleep
         self.mcc_error = False  # answer _mcc with an error (_em), as with no app playing
+        self.sysinfo = 'big'  # the answer to _systemInfo: big (6970 bytes, as tvOS 27), error, none or close
+        self.sysinfos = []  # contents of the _systemInfo received (not in events)
+        self.sessions = 0  # sessions opened with Pair-Verify
+        self.push = None  # push(name, content, pieces, pause): an event in the last session
+        self.before_answer = None  # called with the command, before it is answered
         self.events = queue.Queue()
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -442,8 +449,28 @@ class FakeAppleTV:
     def _serve_inner(self, sock):
         srp_salt = srp_b = srp_v = srp_B = srp_K = None
         tx_key = rx_key = None
-        tx_ctr = rx_ctr = 0
+        rx_ctr = 0
         remote_sid = 0x22334455
+        tx = {'ctr': 0, 'lock': threading.Lock()}
+
+        def send_enc(msg, pieces=1, pause=0.0):
+            """Encrypted message, sent in pieces with a pause between them"""
+            plain = opack_pack(msg)
+            hdr = bytes([8]) + (len(plain) + 16).to_bytes(3, 'big')
+            with tx['lock']:
+                pkt = hdr + aead_seal(tx_key, tx['ctr'].to_bytes(12, 'little'), hdr, plain)
+                tx['ctr'] += 1
+                step = -(-len(pkt) // pieces)
+                for off in range(0, len(pkt), step):
+                    if off:
+                        time.sleep(pause)
+                    sock.sendall(pkt[off:off + step])
+
+        def push(name, content, pieces=1, pause=0.0):
+            try:
+                send_enc({'_i': name, '_t': 1, '_x': 1, '_c': content}, pieces, pause)
+            except OSError:
+                pass  # the plugin closed the session: the checks after it show that
 
         while True:
             hdr, ftype, payload = recv_frame(sock)
@@ -521,7 +548,9 @@ class FakeAppleTV:
                         return
                     rx_key = hkdf_sha512(shared, b'', b'ClientEncrypt-main', 32)
                     tx_key = hkdf_sha512(shared, b'', b'ServerEncrypt-main', 32)
-                    tx_ctr = rx_ctr = 0
+                    rx_ctr = tx['ctr'] = 0
+                    self.sessions += 1
+                    self.push = push
                     send_frame(sock, 6, opack_pack({'_pd': tlv_pack([(6, b'\x04')])}))
 
             elif ftype == 8:  # E_OPACK
@@ -533,7 +562,22 @@ class FakeAppleTV:
                 cmd = req.get('_i')
                 xid = req.get('_x')
                 content = req.get('_c', {})
+                if cmd == '_systemInfo':
+                    self.sysinfos.append(content)
+                    if self.sysinfo == 'close':
+                        return
+                    if self.sysinfo == 'none':
+                        continue
+                    resp = {'_t': 3, '_x': xid, '_c': {}}
+                    if self.sysinfo == 'error':
+                        resp['_em'] = 'No request handler'
+                    else:
+                        resp['_c'] = {'pad': bytes(6970 - 16 - 21)}
+                    send_enc(resp)
+                    continue
                 self.events.put((cmd, content))
+                if self.before_answer:
+                    self.before_answer(cmd)
 
                 resp_c = {}
                 if cmd == '_sessionStart':
@@ -549,11 +593,7 @@ class FakeAppleTV:
                 resp = {'_t': 3, '_x': xid, '_c': resp_c}
                 if cmd == '_mcc' and self.mcc_error:
                     resp['_em'] = 'No media player'
-                rplain = opack_pack(resp)
-                rhdr = bytes([8]) + (len(rplain) + 16).to_bytes(3, 'big')
-                tnonce = tx_ctr.to_bytes(12, 'little')
-                tx_ctr += 1
-                sock.sendall(rhdr + aead_seal(tx_key, tnonce, rhdr, rplain))
+                send_enc(resp)
 
     def next_event(self, timeout=2.0):
         try:
@@ -766,6 +806,9 @@ ev2 = tv1.next_event()
 check('sessionStart sent', ev0 and ev0[0] == '_sessionStart')
 check('Select tap sends press (1)', ev1 and ev1[0] == '_hidC' and ev1[1]['_hidC'] == 6 and ev1[1]['_hBtS'] == 1)
 check('Select tap sends release (2)', ev2 and ev2[0] == '_hidC' and ev2[1]['_hidC'] == 6 and ev2[1]['_hBtS'] == 2)
+
+check_seen('_systemInfo sent once, before _sessionStart', len(tv1.sysinfos) == 1, tv1.sysinfos)
+info1 = tv1.sysinfos[0] if tv1.sysinfos else {}
 
 # 4. Held key: press -> repeat -> release
 p.send('DirectionUp', action='press', host='127.0.0.1', port=0)
@@ -982,6 +1025,128 @@ st = p.status(timeout=5)
 check('mDNS direct unicast reply without A record discovered port', st and st['ok'] and st['stage'] == 'pin')
 
 rc = p.stop()
+
+
+# =========================================================================
+# The session: _systemInfo, long messages, events during commands
+# =========================================================================
+mdns.kill()
+
+
+def start():
+    return Plugin(BIN, WORK, 'apple-tv', env_extra={'ATV_MDNS_ADDR': '127.0.0.1', 'ATV_MDNS_PORT': '9', 'ATV_DEBUG': '1'})
+
+
+def drain(tv):
+    while tv.next_event(timeout=0.05):
+        pass
+
+
+def key(code, state):
+    return lambda e: e and e[0] == '_hidC' and e[1]['_hidC'] == code and e[1]['_hBtS'] == state
+
+
+def expect(tv, name, *wants, timeout=2.0):
+    """The Apple TV receives exactly these, in this order"""
+    got = [tv.next_event(timeout) for _ in wants]
+    check_seen(name, all(w(g) for w, g in zip(wants, got)), got)
+
+
+def session(e):
+    return e and e[0] == '_sessionStart'
+
+
+def on_tv1(command, action='tap'):
+    p.send(command, action=action, host='127.0.0.1', port=tv1.port)
+
+
+cred_file = os.path.join(WORK, 'data', 'cred-127.0.0.1')
+with open(cred_file) as f:
+    cred_before = f.read()
+drain(tv1)
+
+# 1. The pairing made above still works after a restart, with the same identifiers
+p = start()
+tv1.sysinfos.clear()
+on_tv1('Select')
+expect(tv1, 'an existing pairing works after a restart', session, key(6, 1), key(6, 2))
+info2 = tv1.sysinfos[0] if tv1.sysinfos else {}
+check_seen('_systemInfo: the same identifiers after a restart',
+           bool(info1.get('_i')) and all(info1.get(k) == info2.get(k) for k in ('_i', '_idsID', '_pubID')), (info1, info2))
+with open(cred_file) as f:
+    check('the pairing file is unchanged', f.read() == cred_before)
+other = tv2.sysinfos[0] if tv2.sysinfos else {}
+check_seen('_systemInfo: other identifiers for another pairing',
+           bool(other) and all(info2.get(k) != other.get(k) for k in ('_i', '_idsID', '_pubID')), (info2, other))
+
+# 2. A short event while the session is idle, and one that comes before a command's answer
+n = tv1.sessions
+tv1.push('TVSystemStatus', {'state': 2})
+check('an event between commands is handled', wait_for(lambda: p.logged('event TVSystemStatus')))
+tv1.before_answer = lambda cmd: tv1.push('DuringKey', {'state': 1})
+on_tv1('Select')
+expect(tv1, 'a key with an event before its answer', key(6, 1), key(6, 2))
+tv1.before_answer = None
+check('an event during a command is handled, not dropped', wait_for(lambda: p.logged('event DuringKey')))
+check_seen('the session stays open', tv1.sessions == n, tv1.sessions - n)
+
+# 3. Long events: 3 KB (read), 147 KB (discarded), in pieces, and during a held key
+ART = bytes(146750)
+for name, size, pieces, pause in (('3 KB event', 3000, 1, 0), ('147 KB event', len(ART), 1, 0),
+                                  ('147 KB event in 30 slow pieces', len(ART), 30, 0.05),
+                                  ('3 KB event in 4 slow pieces', 3000, 4, 0.15)):
+    n = tv1.sessions
+    tv1.push('NowPlayingInfo', {'NowPlayingInfoKey': ART[:size]}, pieces, pause)
+    on_tv1('Select')
+    expect(tv1, f'{name}: the next key works', key(6, 1), key(6, 2), timeout=4.0)
+    check_seen(f'{name}: the session stays open', tv1.sessions == n, tv1.sessions - n)
+    drain(tv1)
+
+for name, size in (('3 KB', 3000), ('147 KB', len(ART))):
+    n = tv1.sessions
+    on_tv1('DirectionUp', 'press')
+    expect(tv1, f'held key, {name} event: pressed', key(1, 1))
+    tv1.push('NowPlayingInfo', {'NowPlayingInfoKey': ART[:size]})
+    on_tv1('DirectionUp', 'release')
+    expect(tv1, f'held key, {name} event between: released', key(1, 2))
+    check_seen(f'held key, {name} event between: the session stays open', tv1.sessions == n, tv1.sessions - n)
+    drain(tv1)
+
+    # the event comes before the answer to the press itself
+    tv1.before_answer = lambda cmd: tv1.push('NowPlayingInfo', {'NowPlayingInfoKey': ART[:size]})
+    n = tv1.sessions
+    on_tv1('DirectionUp', 'press')
+    expect(tv1, f'{name} event before the answer to a press: pressed', key(1, 1))
+    tv1.before_answer = None
+    on_tv1('DirectionUp', 'release')
+    expect(tv1, f'{name} event before the answer to a press: released', key(1, 2), timeout=4.0)
+    check_seen(f'{name} event before the answer to a press: the session stays open', tv1.sessions == n, tv1.sessions - n)
+    drain(tv1)
+
+# 4. A long message that never ends does not hold up the other Apple TV, and its session is given up
+threading.Thread(target=tv1.push, args=('NowPlayingInfo', {'NowPlayingInfoKey': ART}, 2, 7.0), daemon=True).start()
+time.sleep(1.0)
+drain(tv2)
+t0 = time.time()
+p.send('Home', action='tap', host='localhost', port=tv2.port)
+expect(tv2, 'a stalled message: the other Apple TV still gets its keys', session, key(7, 1), key(7, 2))
+check_seen('a stalled message: without a delay', time.time() - t0 < 1.5, time.time() - t0)
+check('a stalled message: the session is given up', wait_for(lambda: p.logged('gave up on a message'), 8.0))
+n = tv1.sessions
+on_tv1('Select')
+expect(tv1, 'a stalled message: the next key opens a new session', session, key(6, 1), key(6, 2), timeout=4.0)
+check('daemon exits cleanly', p.stop() == 0)
+
+# 5. An Apple TV that does not know _systemInfo: its keys work all the same
+for mode, limit in (('error', 1.5), ('none', 2.5), ('close', 2.5)):
+    tv1.sysinfo = mode
+    drain(tv1)
+    p = start()
+    t0 = time.time()
+    on_tv1('Select')
+    expect(tv1, f'_systemInfo answered with {mode}: keys work', session, key(6, 1), key(6, 2), timeout=4.0)
+    check_seen(f'_systemInfo answered with {mode}: in {limit} s', time.time() - t0 < limit, time.time() - t0)
+    p.stop()
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')

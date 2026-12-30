@@ -21,6 +21,11 @@
 #define CONNECT_BACKOFF_MS 3000
 #define PAIR_TIMEOUT_MS 120000
 #define RX_TIMEOUT_MS 2500
+#define SYSINFO_TIMEOUT_MS 1000  /* for the answer to _systemInfo, which may never come */
+#define BODY_TIMEOUT_MS 1000     /* for the rest of a message of which the header is in */
+#define RX_FRAME_MAX 4096        /* longest message that is read; a longer one is discarded */
+#define SKIP_FRAME_MAX 1048576   /* longest message that is discarded: beyond it the session closes */
+#define SKIP_TIMEOUT_MS 5000     /* to receive all of a message that is discarded */
 
 static const char *s_data_dir = NULL;
 static int s_debug = 0;
@@ -255,6 +260,8 @@ typedef struct {
     uint8_t rx_key[32];
     uint64_t tx_ctr;
     uint64_t rx_ctr;
+    uint32_t skip_left;    /* bytes still to come of a message that is discarded */
+    uint64_t skip_until_ms;
     atv_hid_cmd_t held_cmd;
     uint64_t held_last_ms;
 } atv_sess_t;
@@ -315,26 +322,69 @@ static int enc_send(atv_sess_t *s, const uint8_t *plain, size_t len) {
     return plg_send_all(s->fd, pkt, 4 + flen);
 }
 
-static int enc_recv(atv_sess_t *s, uint8_t *plain, size_t plain_sz, size_t *out_len, int timeout_ms) {
-    uint8_t hdr[4];
-    if (recv_exact(s->fd, hdr, 4, timeout_ms) != 0) return -1;
-    uint32_t flen = ((uint32_t)hdr[1] << 16) | ((uint32_t)hdr[2] << 8) | hdr[3];
-    if (hdr[0] == ATV_FRAME_NOOP && flen == 0) {
-        *out_len = 0;
-        return 1; /* keepalive noop */
+/* Discards what is in of an oversized message (artwork, the answer to _systemInfo), without waiting:
+ * the main loop calls it again when more arrives. -1: closed, or the rest took too long. */
+static int skip_pending(atv_sess_t *s) {
+    uint8_t junk[1024];
+    while (s->skip_left) {
+        ssize_t n = recv(s->fd, junk, s->skip_left < sizeof(junk) ? s->skip_left : sizeof(junk), MSG_DONTWAIT);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return plg_mono_ms() > s->skip_until_ms ? -1 : 0;
+        if (n <= 0) return -1;
+        s->skip_left -= (uint32_t)n;
     }
-    if (hdr[0] != ATV_FRAME_E_OPACK || flen < 16 || flen - 16 > plain_sz || flen > 4096) return -1;
-    uint8_t rx[4096];
-    if (recv_exact(s->fd, rx, flen, timeout_ms) != 0) return -1;
+    return 0;
+}
+
+enum { RX_FAILED = -1, RX_MESSAGE, RX_NOOP, RX_OVERSIZED };
+
+/* The next message, decrypted in place: rx takes RX_FRAME_MAX bytes. RX_OVERSIZED: a longer one,
+ * discarded as it comes in (skip_pending). Its tag is not checked, as nothing of it is used; it
+ * counts as received, so the next message still proves the whole sequence. */
+static int enc_recv(atv_sess_t *s, uint8_t *rx, size_t *out_len, int timeout_ms) {
+    *out_len = 0;
+    if (s->skip_left) { /* the messages behind it are only in once it is */
+        uint64_t deadline = plg_mono_ms() + (uint64_t)timeout_ms;
+        while (skip_pending(s) == 0 && s->skip_left) {
+            uint64_t now = plg_mono_ms();
+            struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
+            if (now >= deadline) return RX_FAILED;
+            if (poll(&pfd, 1, (int)(deadline - now)) < 0 && errno != EINTR) return RX_FAILED;
+        }
+        return s->skip_left ? RX_FAILED : RX_NOOP;
+    }
+
+    uint8_t hdr[4];
+    if (recv_exact(s->fd, hdr, 4, timeout_ms) != 0) return RX_FAILED;
+    uint32_t flen = ((uint32_t)hdr[1] << 16) | ((uint32_t)hdr[2] << 8) | hdr[3];
+    if (hdr[0] == ATV_FRAME_NOOP && flen == 0) return RX_NOOP; /* keepalive */
+    if (hdr[0] != ATV_FRAME_E_OPACK || flen < 16 || flen > SKIP_FRAME_MAX) return RX_FAILED;
+    if (flen > RX_FRAME_MAX) {
+        s->rx_ctr++;
+        s->skip_left = flen;
+        s->skip_until_ms = plg_mono_ms() + SKIP_TIMEOUT_MS;
+        if (s_debug) printf("[d] %s: discarding a message of %u bytes\n", ID, (unsigned)flen);
+        return skip_pending(s) == 0 ? RX_OVERSIZED : RX_FAILED;
+    }
+    if (recv_exact(s->fd, rx, flen, BODY_TIMEOUT_MS) != 0) return RX_FAILED;
     uint8_t nonce[12];
     nonce_from_u64(nonce, s->rx_ctr++);
     size_t plen = flen - 16;
-    if (atv_aead_open(s->rx_key, nonce, hdr, 4, rx, plen, rx + plen, plain) != 0) {
+    if (atv_aead_open(s->rx_key, nonce, hdr, 4, rx, plen, rx + plen, rx) != 0) {
         printf("[-] %s: E_OPACK authentication failed for %s\n", ID, s->host);
-        return -1;
+        return RX_FAILED;
     }
     *out_len = plen;
-    return 0;
+    return RX_MESSAGE;
+}
+
+/* Every event of the Apple TV, also one that comes in while a command waits for its answer.
+ * Nothing uses them yet. */
+static void on_event(const atv_sess_t *s, const opack_doc_t *doc, int root) {
+    const opack_node_t *tn = opack_dict_get(doc, root, "_t");
+    const opack_node_t *in = opack_dict_get(doc, root, "_i");
+    if (!tn || tn->type != OPACK_INT || tn->ival != COMP_MSG_EVENT || !in || in->type != OPACK_STR) return;
+    if (s_debug) printf("[d] %s: event %.*s from %s\n", ID, (int)(in->len < 40 ? in->len : 40), (const char *)in->ptr, s->host);
 }
 
 static void sess_close(atv_sess_t *s) {
@@ -345,26 +395,35 @@ static void sess_close(atv_sess_t *s) {
     }
     s->held_cmd = HID_UNKNOWN;
     s->combined_sid = 0;
+    s->skip_left = 0;
 }
 
+/* Is this message the answer to request xid? */
+static int is_answer(const opack_doc_t *doc, int root, uint32_t xid) {
+    const opack_node_t *tn = opack_dict_get(doc, root, "_t");
+    const opack_node_t *xn = opack_dict_get(doc, root, "_x");
+    return tn && tn->type == OPACK_INT && tn->ival == COMP_MSG_RESPONSE &&
+           xn && xn->type == OPACK_INT && (uint32_t)xn->ival == xid;
+}
+
+/* rx takes RX_FRAME_MAX bytes: resp_doc points into it */
 static int sess_send_opack_req(atv_sess_t *s, opack_buf_t *op, uint32_t xid,
-                               opack_doc_t *resp_doc, int *resp_root, uint8_t *rx_plain, size_t rx_sz) {
+                               opack_doc_t *resp_doc, int *resp_root, uint8_t *rx) {
     if (enc_send(s, op->buf, op->len) != 0) return -1;
     uint64_t deadline = plg_mono_ms() + RX_TIMEOUT_MS;
-    while (plg_mono_ms() < deadline) {
+    uint64_t now;
+    while ((now = plg_mono_ms()) < deadline) {
         size_t rlen = 0;
-        int rr = enc_recv(s, rx_plain, rx_sz, &rlen, (int)(deadline - plg_mono_ms()));
-        if (rr < 0) return -1;
-        if (rr == 1) continue; /* NoOp */
-        int root = opack_parse(resp_doc, rx_plain, rlen);
+        int rr = enc_recv(s, rx, &rlen, (int)(deadline - now));
+        if (rr == RX_FAILED) return -1;
+        if (rr != RX_MESSAGE) continue;
+        int root = opack_parse(resp_doc, rx, rlen);
         if (root < 0) continue;
-        const opack_node_t *tn = opack_dict_get(resp_doc, root, "_t");
-        const opack_node_t *xn = opack_dict_get(resp_doc, root, "_x");
-        if (tn && tn->type == OPACK_INT && tn->ival == COMP_MSG_RESPONSE &&
-            xn && xn->type == OPACK_INT && (uint32_t)xn->ival == xid) {
+        if (is_answer(resp_doc, root, xid)) {
             if (resp_root) *resp_root = root;
             return 0;
         }
+        on_event(s, resp_doc, root);
     }
     return -1;
 }
@@ -472,6 +531,75 @@ static int sess_pair_verify(atv_sess_t *s, const atv_cred_t *cred) {
     return 0;
 }
 
+/* Tells the Apple TV who this remote is: without it, tvOS closes the session after 30 seconds. The
+ * identifiers come from the pairing's client_id, so they differ per Hub and per pairing and stay the
+ * same after a restart. The answer is not used, and any will do (an error, one too long to read):
+ * an Apple TV that does not know the message gives none, and its keys must work as well.
+ * -1: the session is lost. */
+static int sess_send_system_info(atv_sess_t *s, const char *client_id) {
+    uint8_t h[64];
+    char rp_id[13], pub_id[18];
+    atv_sha512(client_id, strlen(client_id), h);
+    h[0] = (uint8_t)((h[0] | 0x02) & 0xFE); /* formed as a locally administered MAC address */
+    hex_encode(h, 6, rp_id);
+    snprintf(pub_id, sizeof(pub_id), "%02X:%02X:%02X:%02X:%02X:%02X", h[0], h[1], h[2], h[3], h[4], h[5]);
+
+    uint32_t xid = s->next_xid++;
+    opack_buf_t op;
+    opack_init(&op);
+    opack_dict_start(&op, 4);
+    opack_str(&op, "_i");
+    opack_str(&op, "_systemInfo");
+    opack_str(&op, "_t");
+    opack_int(&op, COMP_MSG_REQUEST);
+    opack_str(&op, "_x");
+    opack_int(&op, xid);
+    opack_str(&op, "_c");
+    opack_dict_start(&op, 10);
+    opack_str(&op, "_bf");
+    opack_int(&op, 0);
+    opack_str(&op, "_cf");
+    opack_int(&op, 512);
+    opack_str(&op, "_clFl");
+    opack_int(&op, 128);
+    opack_str(&op, "_i");
+    opack_str(&op, rp_id);
+    opack_str(&op, "_idsID");
+    opack_bytes(&op, client_id, strlen(client_id));
+    opack_str(&op, "_pubID");
+    opack_str(&op, pub_id);
+    opack_str(&op, "_sf");
+    opack_int(&op, 256);
+    opack_str(&op, "_sv");
+    opack_str(&op, "170.18");
+    opack_str(&op, "model");
+    opack_str(&op, "iPhone10,6");
+    opack_str(&op, "name");
+    opack_str(&op, COMPANION_LINK_NAME);
+    if (enc_send(s, op.buf, op.len) != 0) return -1;
+
+    uint64_t deadline = plg_mono_ms() + SYSINFO_TIMEOUT_MS;
+    uint64_t now;
+    while ((now = plg_mono_ms()) < deadline) {
+        struct pollfd pfd = { .fd = s->fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, (int)(deadline - now));
+        if (pr < 0 && errno != EINTR) return -1;
+        if (pr <= 0) continue;
+        opack_doc_t doc;
+        uint8_t rx[RX_FRAME_MAX];
+        size_t rlen = 0;
+        int rr = enc_recv(s, rx, &rlen, BODY_TIMEOUT_MS);
+        if (rr == RX_FAILED) return -1;
+        if (rr == RX_OVERSIZED) return 0;
+        if (rr != RX_MESSAGE) continue;
+        int root = opack_parse(&doc, rx, rlen);
+        if (root < 0 || is_answer(&doc, root, xid)) return 0;
+        on_event(s, &doc, root);
+    }
+    if (s_debug) printf("[d] %s: %s did not answer _systemInfo\n", ID, s->host);
+    return 0;
+}
+
 static int sess_start_companion(atv_sess_t *s) {
     uint8_t rb[4];
     if (plg_random(rb, 4) != 0) memset(rb, 0x11, 4);
@@ -498,8 +626,8 @@ static int sess_start_companion(atv_sess_t *s) {
 
     opack_doc_t doc;
     int root = -1;
-    uint8_t rx_plain[2048];
-    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain, sizeof(rx_plain)) != 0) return -1;
+    uint8_t rx_plain[RX_FRAME_MAX];
+    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain) != 0) return -1;
 
     int c_idx = opack_dict_get_idx(&doc, root, "_c");
     const opack_node_t *rsid = opack_dict_get(&doc, c_idx, "_sid");
@@ -507,6 +635,13 @@ static int sess_start_companion(atv_sess_t *s) {
     uint32_t remote_sid = (uint32_t)rsid->ival;
     s->combined_sid = ((uint64_t)remote_sid << 32) | (uint64_t)s->local_sid;
     return 0;
+}
+
+/* Did the other side close the connection (and not just leave us waiting)? */
+static int peer_closed(int fd) {
+    uint8_t b;
+    ssize_t n = recv(fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+    return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
 static int sess_connect(const char *host, int cfg_port, atv_sess_t **out_sess) {
@@ -538,7 +673,15 @@ static int sess_connect(const char *host, int cfg_port, atv_sess_t **out_sess) {
 
     s->fd = fd;
     s->port = port;
-    if (sess_pair_verify(s, &cred) != 0 || sess_start_companion(s) != 0) {
+    int verified = sess_pair_verify(s, &cred) == 0;
+    int ok = verified && sess_send_system_info(s, cred.client_id) == 0 && sess_start_companion(s) == 0;
+    if (verified && !ok && peer_closed(s->fd)) {
+        /* an Apple TV that closes the session over _systemInfo: once more without it */
+        sess_close(s);
+        s->fd = plg_tcp_connect(host, port, 2000);
+        ok = s->fd >= 0 && sess_pair_verify(s, &cred) == 0 && sess_start_companion(s) == 0;
+    }
+    if (!ok) {
         sess_close(s);
         s->fail_until_ms = plg_mono_ms() + CONNECT_BACKOFF_MS;
         return -1;
@@ -575,8 +718,8 @@ static int send_hid_event(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
     opack_int(&op, (int64_t)s->combined_sid);
 
     opack_doc_t doc;
-    uint8_t rx_plain[1024];
-    if (sess_send_opack_req(s, &op, xid, &doc, NULL, rx_plain, sizeof(rx_plain)) != 0) {
+    uint8_t rx_plain[RX_FRAME_MAX];
+    if (sess_send_opack_req(s, &op, xid, &doc, NULL, rx_plain) != 0) {
         sess_close(s);
         return -1;
     }
@@ -602,8 +745,8 @@ static int send_launch_app(atv_sess_t *s, const char *target, int is_url) {
     opack_int(&op, (int64_t)s->combined_sid);
 
     opack_doc_t doc;
-    uint8_t rx_plain[1024];
-    if (sess_send_opack_req(s, &op, xid, &doc, NULL, rx_plain, sizeof(rx_plain)) != 0) {
+    uint8_t rx_plain[RX_FRAME_MAX];
+    if (sess_send_opack_req(s, &op, xid, &doc, NULL, rx_plain) != 0) {
         sess_close(s);
         return -1;
     }
@@ -635,8 +778,8 @@ static int send_media_cmd(atv_sess_t *s, int mcc, int skip_s) {
 
     opack_doc_t doc;
     int root = -1;
-    uint8_t rx_plain[1024];
-    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain, sizeof(rx_plain)) != 0) {
+    uint8_t rx_plain[RX_FRAME_MAX];
+    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain) != 0) {
         sess_close(s);
         return -1;
     }
@@ -660,8 +803,8 @@ static int fetch_attention_state(atv_sess_t *s) {
 
     opack_doc_t doc;
     int root = -1;
-    uint8_t rx_plain[1024];
-    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain, sizeof(rx_plain)) != 0) {
+    uint8_t rx_plain[RX_FRAME_MAX];
+    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain) != 0) {
         sess_close(s);
         return -1;
     }
@@ -998,13 +1141,18 @@ static int recv_poll_all(int sfd, char *buf, size_t sz, int timeout_ms) {
     for (int k = 1; k < nfds; k++) {
         if (pfds[k].revents & (POLLIN | POLLERR | POLLHUP)) {
             atv_sess_t *s = &s_sessions[sess_map[k]];
-            uint8_t plain[2048];
-            size_t plen = 0;
+            uint8_t rx[RX_FRAME_MAX];
+            size_t rlen = 0;
+            int rr = 0;
             if ((pfds[k].revents & (POLLERR | POLLHUP)) && !(pfds[k].revents & POLLIN)) {
                 sess_close(s);
-            } else if (enc_recv(s, plain, sizeof(plain), &plen, 200) < 0) {
+            } else if ((rr = s->skip_left ? skip_pending(s) : enc_recv(s, rx, &rlen, 200)) < 0) {
                 if (s_debug) printf("[d] %s: session closed by %s\n", ID, s->host);
                 sess_close(s);
+            } else if (rr == RX_MESSAGE && rlen) {
+                opack_doc_t doc;
+                int root = opack_parse(&doc, rx, rlen);
+                if (root >= 0) on_event(s, &doc, root);
             }
         }
     }
@@ -1041,6 +1189,13 @@ int main(int argc, char **argv) {
                 if (s->fd >= 0) send_hid_event(s, cmd, COMP_BTN_UP);
             } else {
                 has_held = 1;
+            }
+        }
+        for (int i = 0; i < MAX_SESSIONS; i++) {
+            atv_sess_t *s = &s_sessions[i];
+            if (s->used && s->fd >= 0 && s->skip_left && now > s->skip_until_ms) {
+                if (s_debug) printf("[d] %s: gave up on a message of %s that stopped halfway\n", ID, s->host);
+                sess_close(s);
             }
         }
         if (s_pair.fd >= 0 && now > s_pair.until_ms) pair_close();
