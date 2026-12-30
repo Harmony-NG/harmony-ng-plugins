@@ -21,10 +21,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 HOST_GROUP=${HOST_GROUP-}
 HOST_GROUPS=${HOST_GROUPS-}
-export PLUGINS="${PLUGINS-all}" # host_groups.sh deals only the tests of these
-for p in $PLUGINS; do
-    [ "$p" = all ] || [ -d "$ROOT/$p" ] || { echo "[!] PLUGINS: there is no plugin $p" >&2; exit 1; }
-done
+PLUGINS=$(sh "$ROOT/scripts/plugin_names.sh" ${PLUGINS-all})
+export PLUGINS # host_groups.sh deals only the tests of these
 case "$HOST_GROUP:$HOST_GROUPS" in
     :|rust:) ;;
     *) sh "$ROOT/scripts/host_groups.sh" "$HOST_GROUPS" "$HOST_GROUP" check ;; # refuses a wrong group
@@ -46,6 +44,7 @@ mine() {
 }
 
 bash "$ROOT/scripts/test_host_groups.sh"
+bash "$ROOT/scripts/test_plugin_names.sh"
 echo "[*] which plugins a change needs"
 python3 "$ROOT/scripts/test_changed_plugins.py"
 echo "[*] device templates (devices/*.json and devices/index.json)"

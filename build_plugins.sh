@@ -16,7 +16,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PLATFORM="${PLATFORM:-v4-time64}"
 # PLUGINS: only these, for example PLUGINS="wol xbox" (CI: the ones a change touches). The Hub build
 # then leaves repository.json as it is. Not set, or "all": every plugin.
-PLUGINS="${PLUGINS-all}"
+PLUGINS=$(sh "$SCRIPT_DIR/scripts/plugin_names.sh" ${PLUGINS-all})
 wants() {
     case " $PLUGINS " in " all "|*" $1 "*) return 0 ;; *) return 1 ;; esac
 }
@@ -83,9 +83,6 @@ fi
 CFLAGS="-Wall -Os -s -ffunction-sections -fdata-sections -Wl,--gc-sections"
 
 PLUGINS_ROOT="$SCRIPT_DIR"
-for p in $PLUGINS; do
-    [ "$p" = all ] || [ -d "$PLUGINS_ROOT/$p" ] || { echo "[!] PLUGINS: there is no plugin $p" >&2; exit 1; }
-done
 # The toolchain's C library / target decides the platform (as harmony-ng build/compile_all.sh reads
 # it): a wrong TOOLCHAIN_BIN must not give plugins that name the other platform.
 if [ "$IS_LINUX" = 1 ]; then
