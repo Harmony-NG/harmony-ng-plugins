@@ -29,7 +29,6 @@
 #define RETURN_TO "http%3A%2F%2F127.0.0.1%3A8898%2F" /* where the browser goes after signing in: nothing is there */
 #define SCOPES "user-read-playback-state%20user-modify-playback-state%20user-read-recently-played%20user-top-read%20" \
                "user-library-read%20user-follow-read%20playlist-read-private"
-#define SCOPE_WAKE "%20streaming" /* only with a speaker's address: see wake_next() */
 #ifndef DAY_MAX
 #define DAY_MAX 4000              /* questions a day that no key asked for; from half of it on they come slowly */
 #endif
@@ -42,11 +41,6 @@
 #define MISSING_MS 10000          /* a speaker that is not in the list may still be starting: ask again, */
 #endif
 #define MISSING_FOR_MS 180000     /* for this long, then as often as POLL_IDLE_MS */
-#ifndef WAKE_LOOK_MS
-#define WAKE_LOOK_MS 1000         /* a speaker that was signed in: is it in the list now? */
-#endif
-#define WAKE_LOOKS 5
-#define WAKE_TRIES 3              /* sign-ins that did not bring it into the list */
 #ifndef SETTLE_MS
 #define SETTLE_MS 700             /* after a command: the first look at what it did, */
 #define SETTLED_MS 2500           /* until then Spotify may still tell the state before it; then a second look */
@@ -106,7 +100,7 @@ typedef struct {
 } now_t;
 
 typedef struct {
-    char id[64], want[128], addr[128];
+    char id[64], want[128];
     int report;
 } dev_t_;
 
@@ -119,8 +113,8 @@ typedef struct {
 } job_t;
 
 /* A question on its way: a hub_fetch */
-enum { F_CMD, F_POLL, F_WAKE, F_ASK, FETCHES = F_ASK + 3 };
-enum { P_CODE, P_TOKEN, P_SPEAKERS, P_NOW, P_COMMAND, P_APP, P_ME, P_INFO, P_ADD };
+enum { F_CMD, F_POLL, F_ASK, FETCHES = F_ASK + 3 };
+enum { P_CODE, P_TOKEN, P_SPEAKERS, P_NOW, P_COMMAND, P_APP };
 typedef struct {
     int fd, what;             /* fd -1: free */
     pid_t pid;
@@ -150,7 +144,6 @@ static uint64_t s_seek_at, s_seek_since; /* since: the press that they began wit
 static char s_client[40];     /* the Client ID in use */
 static char s_refresh[1200], s_access[1200]; /* the sign-in, empty: none; and what it gives for an hour */
 static uint64_t s_access_until;
-static int s_streams;         /* it has the right to sign a speaker in */
 static int s_barred;          /* answers 401 in a row */
 static long s_signed_at;
 static char s_verifier[48];   /* the secret behind the link that was given */
@@ -164,10 +157,6 @@ static int s_retry_ms = RETRY_MS, s_rest_quota, s_rest_n; /* s_rest_n: breaks in
 static uint64_t s_day_at;
 static long s_day_n;
 static uint64_t s_key_until, s_app_until;
-
-static dev_t_ s_waking;       /* the speaker being signed in */
-static int s_wake_due, s_wake_play, s_wake_looks, s_wake_n;
-static char s_wake_why[300];  /* why that failed */
 
 static int s_sock = -1;       /* the plugin's datagram socket, for the answers to commands */
 static int s_state_on, s_dirty;
@@ -296,8 +285,6 @@ static void base64_url(const unsigned char *in, size_t n, char *out, size_t sz) 
 static const char *link_text(void) {
     static char s[1000];
     unsigned char raw[32];
-    int wake = 0;
-    for (int i = 0; i < s_ndev; i++) wake |= s_dev[i].addr[0] != 0;
     char text[100], sum[48];
     if (!s_verifier[0]) {
         if (plg_random(raw, sizeof(raw)) != 0) return "The Hub has no random numbers yet: try again";
@@ -311,9 +298,9 @@ static const char *link_text(void) {
     br_sha256_out(&sha, raw);
     base64_url(raw, sizeof(raw), sum, sizeof(sum));
     snprintf(s, sizeof(s), "%s 1. Open this link in a browser and agree: " ACCOUNTS "/authorize?response_type=code&client_id=%s&redirect_uri=%s"
-             "&code_challenge_method=S256&code_challenge=%s&scope=%s%s 2. The browser ends on a page that does not load. That is right: copy its address. "
-             "3. Put it into \"Address after signing in\", save the device, and press Connect again within 10 minutes.", s_refresh[0] ? "To sign the speaker in, the Hub needs one more right." : "Not signed in yet.",
-             s_client, RETURN_TO, sum, SCOPES, wake ? SCOPE_WAKE : "");
+             "&code_challenge_method=S256&code_challenge=%s&scope=%s 2. The browser ends on a page that does not load. That is right: copy its address. "
+             "3. Put it into \"Address after signing in\", save the device, and press Connect again within 10 minutes.", s_refresh[0] ? "To sign in again:" : "Not signed in yet.",
+             s_client, RETURN_TO, sum, SCOPES);
     return s;
 }
 
@@ -352,7 +339,7 @@ static int fetch_start(int i, int what, const char *method, const char *url, con
     if (plg_write_file(hf, head, 0600) != 0 || (data && plg_write_file(df, data, 0600) != 0) || pipe(p) != 0) return -1;
     static const char *const fixed[] = {HUB_FETCH, "--ca", "/data/harmony/cacert.pem", "--max", "524287", "--no-redirect", "-o", "-"};
     for (size_t k = 0; k < sizeof(fixed) / sizeof(fixed[0]); k++) arg[n++] = (char *)fixed[k];
-    arg[n++] = "-T", arg[n++] = what == P_INFO || what == P_ADD ? "4" : "10";
+    arg[n++] = "-T", arg[n++] = "10";
     arg[n++] = "-X", arg[n++] = (char *)method;
     arg[n++] = "--header-file", arg[n++] = (char *)hf;
     if (data) arg[n++] = "--data-file", arg[n++] = (char *)df;
@@ -482,7 +469,6 @@ static void on_speakers(const char *body) {
     for (const char *o = item(arr, NULL); o && s_nsp < MAX_SPEAKERS; o = item(arr, o)) if (speaker_read(o, &s)) s_sp[s_nsp++] = s;
     s_sp_got = plg_mono_ms();
     s_dirty = 1;
-    s_wake_due = s_fetch[F_WAKE].fd < 0;
 }
 
 /* ---- What plays ---- */
@@ -610,7 +596,7 @@ static const char *refused_text(void) {
 
 /* The answer to a code or to the refresh token: tokens, or why not */
 static void on_token(int what, int code, const char *body) {
-    char access[sizeof(s_access)], refresh[sizeof(s_refresh)], err[40], scope[400];
+    char access[sizeof(s_access)], refresh[sizeof(s_refresh)], err[40];
     str(body, "access_token", access, sizeof(access));
     str(body, "refresh_token", refresh, sizeof(refresh));
     str(body, "error", err, sizeof(err));
@@ -626,8 +612,6 @@ static void on_token(int what, int code, const char *body) {
     if (code == 200 && access[0] && (refresh[0] || what == P_TOKEN)) {
         long left = num(body, "expires_in", 3600);
         snprintf(s_access, sizeof(s_access), "%s", access);
-        str(body, "scope", scope, sizeof(scope));
-        s_streams = strstr(scope, "streaming") != NULL;
         s_access_until = plg_mono_ms() + (uint64_t)(left > 120 ? left - 60 : left / 2) * 1000;
         if (what == P_CODE) {
             s_signed_at = (long)time(NULL);
@@ -738,125 +722,6 @@ static void now_at_end(void) {
     if (end < s_now_due) s_now_due = end;
 }
 
-/* ---- Signing a speaker in ----
- * A speaker that was off may be unknown to Spotify until somebody picks it in Spotify's app. The app then gives it a
- * sign-in over the home's network (Spotify's ZeroConf API), and so does this. It starts no music. */
-
-/* host:port, and maybe a path */
-static int addr_ok(const char *a) {
-    size_t host = strcspn(a, ":/"), port = a[host] == ':' ? strspn(a + host + 1, "0123456789") : 0;
-    const char *path = a + host + 1 + port;
-    return host && port && port < 6 && (!*path || *path == '/') && !a[strspn(a, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ._-:/")];
-}
-
-static void wake_end(const char *why) {
-    if (strcmp(why, s_wake_why) != 0) printf("[-] " ID ": %s is not signed in: %s\n", s_waking.want, why);
-    snprintf(s_wake_why, sizeof(s_wake_why), "%s", why);
-}
-
-/* A field of a form */
-static size_t form_add(char *out, size_t n, size_t sz, const char *key, const char *v) {
-    n += (size_t)snprintf(out + n, sz - n, "%s%s=", n ? "&" : "", key);
-    for (; *v && n + 4 < sz; v++) n += (size_t)snprintf(out + n, sz - n, isalnum((unsigned char)*v) || strchr("-_.", *v) ? "%c" : "%%%02X", (unsigned char)*v);
-    return n;
-}
-
-static void wake_ask(void) {
-    char url[200];
-    snprintf(url, sizeof(url), "http://%s?action=getInfo&version=2.10.0", s_waking.addr);
-    if (fetch_start(F_WAKE, P_INFO, "GET", url, NULL, 0) != 0) wake_end("the Hub cannot start hub_fetch");
-}
-
-/* After each list of speakers without the one that is wanted */
-static void wake_next(void) {
-    if (!s_wake_due) return;
-    s_wake_due = 0;
-    int play = s_qlen && s_q[0].what <= J_TOGGLE;
-    const char *want = play ? s_q[0].want : in_use();
-    const dev_t_ *d = NULL;
-    for (int i = 0; i < s_ndev && !d; i++) {
-        const dev_t_ *e = &s_dev[i];
-        if (e->want[0] && addr_ok(e->addr) && !speaker(e->want) && (s_pair_until || strcasecmp(e->want, want) == 0)) d = e;
-    }
-    if (!d) {
-        s_wake_looks = s_wake_n = 0;
-        return;
-    }
-    if (!s_streams || !have_access() || resting()) return;
-    if (s_wake_looks && strcmp(s_waking.addr, d->addr) == 0) {
-        if (--s_wake_looks) {
-            s_sp_due = plg_mono_ms() + WAKE_LOOK_MS;
-        } else {
-            s_wake_n++;
-            wake_end("it took the sign-in, but Spotify does not list it");
-        }
-        return;
-    }
-    s_wake_looks = 0;
-    if (s_wake_n >= WAKE_TRIES && !play) return;
-    s_waking = *d;
-    s_wake_play = play;
-    if (s_me[0]) wake_ask();
-    else if (api_start(F_WAKE, P_ME, "GET", "/v1/me", NULL) != 0) wake_end("the Hub cannot start hub_fetch");
-}
-
-static void wake_answer(int what, int code, const char *body) {
-    char m[300], v[HUB_MEDIA_TEXT + 1], client[80], user[80], busy[24];
-    static char data[4200];
-    if (what == P_ME) {
-        if (code == 200) str(body, "id", s_me, sizeof(s_me));
-        else common_answer(code, body);
-        if (s_me[0]) wake_ask();
-        else wake_end("Spotify does not tell whose account this is");
-        return;
-    }
-    if (code != 200) {
-        snprintf(m, sizeof(m), code ? "at %s is no Spotify speaker" : "it does not answer at %s", s_waking.addr);
-        wake_end(m);
-        return;
-    }
-    if (what == P_ADD) {
-        if (num(body, "status", 0) != 101) {
-            text_of(body, "statusString", v, sizeof(v));
-            snprintf(m, sizeof(m), "it says %s", v[0] ? v : "no");
-            wake_end(m);
-            return;
-        }
-        printf("[+] " ID ": %s is signed in\n", s_waking.want);
-        s_wake_why[0] = '\0';
-        s_wake_looks = WAKE_LOOKS;
-        s_sp_due = plg_mono_ms() + WAKE_LOOK_MS;
-        return;
-    }
-    text_of(body, "remoteName", v, sizeof(v));
-    if (strcasecmp(v, s_waking.want) != 0) {
-        snprintf(m, sizeof(m), "at %s is '%s'", s_waking.addr, v);
-        wake_end(m);
-        return;
-    }
-    str(body, "tokenType", v, sizeof(v));
-    str(body, "clientID", client, sizeof(client));
-    if (strcmp(v, "accesstoken") != 0 || !id_ok(client)) {
-        wake_end("it takes a sign-in from Spotify's own apps only");
-        return;
-    }
-    str(body, "activeUser", user, sizeof(user));
-    str(body, "availability", busy, sizeof(busy));
-    if (!s_wake_play && strcmp(user, s_me) != 0 && (user[0] || strcmp(busy, "BUSY") == 0)) {
-        wake_end("somebody else uses it. Play takes it over");
-        return;
-    }
-    size_t n = form_add(data, 0, sizeof(data), "action", "addUser");
-    n = form_add(data, n, sizeof(data), "version", "2.10.0");
-    n = form_add(data, n, sizeof(data), "tokenType", "accesstoken");
-    n = form_add(data, n, sizeof(data), "clientKey", client);
-    n = form_add(data, n, sizeof(data), "loginId", s_me);
-    n = form_add(data, n, sizeof(data), "userName", s_me);
-    form_add(data, n, sizeof(data), "blob", s_access);
-    snprintf(m, sizeof(m), "http://%s", s_waking.addr);
-    if (fetch_start(F_WAKE, P_ADD, "POST", m, data, 0) != 0) wake_end("the Hub cannot start hub_fetch");
-}
-
 /* Answers the Connect button, once what it needs is there */
 static void pair_next(void) {
     static char m[1400];
@@ -879,12 +744,6 @@ static void pair_next(void) {
     } else if (s_trouble[0] && !s_access[0]) {
         pair_end(0, s_trouble);
     } else if (speakers_since(s_pair_at)) {
-        for (int i = 0; i < s_ndev; i++) {
-            if (!s_dev[i].addr[0]) continue;
-            if (!addr_ok(s_dev[i].addr)) pair_end(0, "The speaker's address needs its port, such as 192.168.1.20:9590/zc");
-            else if (!s_streams) pair_end(1, link_text());
-            if (!s_pair_until) return;
-        }
         for (int i = 0; i < s_nsp && n + HUB_MEDIA_TEXT + 4 < sizeof(names); i++) n += (size_t)snprintf(names + n, sizeof(names) - n, "%s%s", n ? ", " : "", s_sp[i].name);
         char until[240] = "";
         if (s_signed_at > 1000000000) {
@@ -897,10 +756,7 @@ static void pair_next(void) {
         for (int i = 0; i < s_ndev; i++) {
             const dev_t_ *d = &s_dev[i];
             if (speaker(d->want)) continue;
-            if (d->want[0] && d->addr[0]) {
-                if (!s_wake_why[0]) return; /* it is being signed in */
-                snprintf(m, sizeof(m), "The Hub is signed in, but Spotify does not list '%s', and the Hub could not sign it in: %s. Spotify lists: %s.%s", d->want, s_wake_why, n ? names : "nothing", until);
-            } else if (d->want[0]) snprintf(m, sizeof(m), "Signed in, but Spotify does not list '%s' now. Is it on? If it is, play something on it once from the Spotify app. Spotify lists: %s.%s", d->want, n ? names : "nothing", until);
+            if (d->want[0]) snprintf(m, sizeof(m), "Signed in, but Spotify does not list '%s' now. Is it on? If it is, play something on it once from the Spotify app. Spotify lists: %s.%s", d->want, n ? names : "nothing", until);
             else snprintf(m, sizeof(m), "Signed in. Now set the speaker in the device's settings. Spotify lists: %s.%s", n ? names : "nothing, play something on it once from the Spotify app", until);
             pair_end(0, m);
             return;
@@ -1080,9 +936,6 @@ static void inv_device(const char *dev, const char *cfg) {
     plg_json_str(dev, "id", d->id, sizeof(d->id));
     if (!d->id[0]) return;
     plg_json_str(cfg, "speaker", d->want, sizeof(d->want));
-    char addr[160];
-    plg_json_str(cfg, "address", addr, sizeof(addr));
-    snprintf(d->addr, sizeof(d->addr), "%s", addr + (strncmp(addr, "http://", 7) == 0 ? 7 : 0));
     plg_json_str(dev, "stateSource", v, sizeof(v));
     d->report = strcmp(v, "plugin") == 0;
     s_nfound++;
@@ -1187,9 +1040,6 @@ static void handle(const char *buf) {
     if (plg_streq(m.action, "start_pair")) { /* the Connect button */
         s_pair_at = plg_mono_ms();
         s_pair_until = s_pair_at + PAIR_MS;
-        fetch_close(F_WAKE);
-        s_wake_why[0] = '\0';
-        s_wake_looks = s_wake_n = 0;
         s_pair_check = 1; /* once the device list was read: the settings may be a moment old */
         s_inv.next = 0;
         return;
@@ -1234,10 +1084,6 @@ static int common_answer(int code, const char *body) {
 static void fetch_done(int i, int what, uint64_t at, int code, const char *body, size_t len) {
     if (what == P_CODE || what == P_TOKEN) {
         on_token(what, code, body);
-        return;
-    }
-    if (i == F_WAKE) {
-        wake_answer(what, code, body);
         return;
     }
     if (i >= F_ASK) {
@@ -1345,7 +1191,6 @@ static int work(int fd) {
         snprintf(was_act, sizeof(was_act), "%s", s_act_dev);
         s_sp_due = s_now_due = 0;
         s_missing_at = 0;
-        s_wake_n = 0;
         s_dirty = 1;
     }
     int is_wanted = wanted();
@@ -1356,7 +1201,6 @@ static int work(int fd) {
     }
     pair_next();
     poll_next();
-    wake_next();
     flush_out();
     asks_work();
     poll_next(); /* a command or question may have found out that it needs something */

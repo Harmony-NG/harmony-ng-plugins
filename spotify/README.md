@@ -25,7 +25,6 @@ key goes to Spotify and from there to the speaker, which takes about a second.
 | `client_id` | | The Client ID of your app, 32 letters and digits |
 | `sign_in` | | The address from step 4. It works once; what is in the field later does not matter |
 | `speaker` | | The speaker's name in Spotify (case does not matter for A to Z) |
-| `address` | | Only for a speaker that Spotify forgets while it is off, see below: its address, port and path, such as `192.168.1.20:9590/zc` |
 | `seek_step` | 10 | Seconds per seek: `SeekBack`/`SeekForward`, and each repeat of a held `Rewind`/`FastForward` |
 
 Several devices can share the account, one for each speaker, all with the same Client ID.
@@ -56,8 +55,7 @@ down. Put those keys on the device that sets the level in your room.
 ## How it behaves
 
 - **A speaker that is missing.** Spotify lists a speaker only after it was used, and may forget it while it is off. `Play`
-  waits up to 8 seconds for one that is starting. When it stays missing, pick it once in the Spotify app, or let the Hub
-  sign it in, see [A speaker that Spotify forgets](#a-speaker-that-spotify-forgets).
+  waits up to 8 seconds for one that is starting. When it stays missing, pick it once in the Spotify app.
 - **Unnamed Speaker 1a2b**: Spotify lists some speakers without their name, only with an id. This is its beginning.
 - **How much it asks.** Spotify allows an account a number of questions, for all of your apps together, and
   does not say how many or in what time. So the plugin asks nothing unless an activity with a Spotify Speaker runs, the app on a remote is
@@ -75,26 +73,6 @@ down. Put those keys on the device that sets the level in your room.
 - **Sequences.** The plugin answers every command, so a sequence step with `stopOnError` stops when a setting or
   the sign-in is missing. A command that waits counts as accepted.
 - Log: `/tmp/plugins/spotify.log`.
-
-## A speaker that Spotify forgets
-
-Some speakers sign out of Spotify when they are switched off, and are missing until somebody picks them in the Spotify
-app. The app then gives them a sign-in over your network. With the speaker's **address** in the device the Hub does that
-itself, when an activity with this device runs or `Play` is pressed, and Spotify does not list the speaker. It starts no
-music.
-
-1. Find the address, port and path: speakers announce them as `_spotify-connect._tcp`. `avahi-browse -rt
-   _spotify-connect._tcp` on Linux or any mDNS browser shows them; the path is called `CPath`. Give the speaker a fixed
-   address in your router.
-2. Put it into the device, save, and press **Connect**. This needs one more right in Spotify (`streaming`), so Connect gives a
-   new link the first time: steps 3 and 4 again.
-3. When the Hub and the speaker are in different networks, the firewall has to let the Hub reach that port.
-
-- It works with speakers that answer `"tokenType": "accesstoken"` to `http://<address>?action=getInfo`. Others take only a
-  sign-in from Spotify's own apps, and Connect says so. Tested with an Eversolo DMP-A10 and DMP-A6.
-- A speaker that somebody else uses is left alone, only `Play` takes it over. Nothing is sent when another name answers at the
-  address than the one in the device.
-- As with the Spotify app, the speaker gets a sign-in that is good for an hour, over plain http in your own network.
 
 ## Device state
 
@@ -150,7 +128,7 @@ it: there is no server of theirs, no statistics, no advertising and no cookies.
 - **What it keeps:** the sign-in, in its data folder on the Hub, until you uninstall it. The Client ID and the speaker are in the
   device's settings. Songs and lists are only in memory. A copy of the Hub's whole `/data/harmony` has the sign-in in it.
 - **Who else gets something:** the Hub shows what plays, and passes it to the remotes, apps and home automation that you
-  connected to it. A speaker whose `address` you set gets your user id and a sign-in for an hour.
+  connected to it.
 
 What Spotify itself does with your data is in [its privacy policy](https://www.spotify.com/legal/privacy-policy/).
 

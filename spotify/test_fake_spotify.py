@@ -2,7 +2,7 @@
 """spotify against a fake Spotify and a fake Hub (its API on 127.0.0.1:18090 and its report socket). The plugin is
 built with the flags of scripts/run_host_tests.sh: short waits, and ./hub_fetch as the Hub's program for https.
 That one is a script here: it takes the options of the real one, and brings the question to the fake Spotify.
-Usage: test_fake_spotify.py <bin> <work> [sign|keys|speakers|wake|app|lists|budget|trouble|day|late]"""
+Usage: test_fake_spotify.py <bin> <work> [sign|keys|speakers|app|lists|budget|trouble|day|late]"""
 import base64, hashlib, http.server, json, os, re, shutil, socket, sys, threading, time, urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
@@ -95,9 +95,8 @@ class Spotify:
         self.at, self.t, self.shuffle, self.repeat = 0, time.time(), False, 'off'
         self.code_ok, self.challenge, self.refresh, self.access, self.rotate, self.serial = None, None, None, set(), False, 0
         self.recent = [FEAR[i] for i in (0, 1, 0, 3)]
-        self.scope = 'user-read-playback-state streaming'
-        self.info = {'status': 101, 'statusString': 'OK', 'version': '2.10.0', 'remoteName': 'DMP-A10', 'tokenType': 'accesstoken', 'clientID': 'b5b5', 'scope': 'streaming'}
-        self.adds, self.add_answer, self.joins = [], {'status': 101, 'statusString': 'OK'}, True  # joins: a sign-in brings it into the list
+        self.scope = 'user-read-playback-state'
+        self.others = []                             # questions to anybody but Spotify
         self.fail, self.lag, self.slow = {}, {}, 0   # fail: path -> (code, body, how often)
         self.expires, self.denied = 3600, 0
         spot = self
@@ -181,29 +180,16 @@ class Spotify:
             return f[0], f[1]
         if u.netloc == 'accounts.spotify.com':
             return self.token(dict(urllib.parse.parse_qsl(body.decode()))) if heads.get('Content-Type') == 'application/x-www-form-urlencoded' else (415, None)
-        if u.netloc == '192.0.2.55:9590' and u.path == '/zc':
-            return self.speaker(method, q, heads, body)
         if u.netloc == 'i.scdn.co':
             return (200, JPG) if 'Authorization' not in heads and 'none' not in u.path else (404, None)
         if u.netloc != 'api.spotify.com':
+            self.others.append(url)
             return 500, None
         if heads.get('Authorization', '')[7:] not in self.access:
             self.denied += 1
             return 401, {'error': {'status': 401, 'message': 'The access token expired'}}
         with self.lock:
             return self.api(method, u.path[3:], q, body)
-
-    def speaker(self, method, q, heads, body):
-        """The speaker's own side: what Spotify's app asks it in the home's network"""
-        if 'Authorization' in heads:
-            return 400, None
-        if method == 'GET':
-            return (200, self.info) if q.get('action') == 'getInfo' and self.info else (404, None)
-        f = dict(urllib.parse.parse_qsl(body.decode()))
-        self.adds.append(f)
-        if self.joins and self.add_answer['status'] == 101 and f.get('action') == 'addUser' and f.get('blob') in self.access and A10 not in self.devices:
-            threading.Timer(.5, lambda: self.devices.append(A10)).start()
-        return 200, self.add_answer
 
     def device(self, i):
         return {'id': i, 'is_active': i == self.on, 'is_private_session': False, 'is_restricted': False, 'name': NAMES[i], 'type': 'Speaker', 'volume_percent': 40}
@@ -483,7 +469,7 @@ if PART in ('', 'sign'):
     check('no Client ID yet: it says so', not m.get('ok') and 'Set the Client ID' in m['message'])
     hub.devices = [device('7', '', client='short&x=1')]
     check('a Client ID of another form is none', 'Set the Client ID' in connect()['message'])
-    hub.devices = [device('7', '')]
+    hub.devices = [device('7', '', address='192.0.2.55:9590/zc')]
     m = connect()
     q = link(m)
     check('Connect gives a link', m.get('ok') and q.get('client_id') == CLIENT and q['response_type'] == 'code' and q['redirect_uri'] == 'http://127.0.0.1:8898/' and q['code_challenge_method'] == 'S256' and len(q['code_challenge']) == 43)
@@ -744,98 +730,13 @@ if PART in ('', 'speakers'):
     check('an answer 401: asked again with a new token', hub.shows('7', available=True) and after(lambda: send('Play'), 2)[-1:] == [('', {}, {'device_ids': [A10], 'play': True})])
     sp.access.clear()
     check('a command with an old token: once more, and only once', [g[0] for g in after(lambda: send('Pause'), 2)] in (['pause'], ['pause', 'pause']) and not sp.playing)
-
-if PART in ('', 'wake'):
-    if p:
-        p.stop()
-    ZC = '192.0.2.55:9590/zc'
-    signed_in()
-    hub.activity = '-1'
-    hub.devices = [device('7', 'dmp-a10', address=ZC), device('8', 'DMP-A6')]
     sp.devices = [A6, PHONE]
-    sp.set(on=A6, item=FEAR[0], playing=True, at=10)
-    start('activity_state,config_changed')
-    print('A speaker that Spotify forgot')
-    time.sleep(1)
-    check('without an activity nothing is sent to it', not sp.adds and not sp.calls)
-    activity('1')
-    check('an activity with it: it is signed in, and there', wait_for(lambda: sp.adds, 6) and wait_for(lambda: A10 in sp.devices, 3) and hub.shows('7', available=True, playing='idle', timeout=8) and len(sp.adds) == 1)
-    f = sp.adds[0]
-    check('as a speaker wants it', {k: f.get(k) for k in ('action', 'tokenType', 'clientKey', 'loginId', 'userName')} == {'action': 'addUser', 'tokenType': 'accesstoken', 'clientKey': 'b5b5', 'loginId': 'pat', 'userName': 'pat'} and f['blob'] in sp.access)
-    check('that starts no music, and takes none away', not sp.got() and sp.on == A6 and sp.playing)
-    check('the token is not on a command line, and not in the log', not any('ACCESS' in a for a in sp.args) and not p.logged('ACCESS'))
-    time.sleep(3)
-    check('once is enough', len(sp.adds) == 1)
-    activity('-1')
-    time.sleep(1)
-    sp.devices = [A6, PHONE]
-    time.sleep(1.5)
-    check('Play without an activity: signed in, then it plays', after(lambda: send('Play'), 4)[-1:] == [('', {}, {'device_ids': [A10], 'play': True})] and len(last) <= 2 and len(sp.adds) == 2 and sp.on == A10 and sp.playing)
-
-    print('Not at any price')
-    def forgot(**info):
-        sp.info.update(info)
-        activity('-1')
-        time.sleep(1)
-        sp.devices = [A6, PHONE]
-        sp.set(on=A6, playing=True)
-        n = len(sp.adds)
-        activity('1')
-        return n
-    n = forgot(availability='BUSY')
-    time.sleep(2.5)
-    check('somebody else plays on it: it is left alone', len(sp.adds) == n and p.logged('somebody else uses it'))
-    check('Connect says so', 'somebody else uses it' in connect()['message'] and len(sp.adds) == n)
-    after(lambda: send('Play'), 3)
-    check('Play takes it over', len(sp.adds) == n + 1 and sp.on == A10)
-    n = forgot(availability='', activeUser='somebody')
-    time.sleep(2.5)
-    check('signed in for somebody else: the same', len(sp.adds) == n)
-    n = forgot(activeUser='pat')
-    check('for this account: signed in again', wait_for(lambda: len(sp.adds) == n + 1, 6) and wait_for(lambda: A10 in sp.devices, 3))
-    n = forgot(activeUser='', remoteName='Kitchen')
-    time.sleep(2.5)
-    check('another speaker has the address now: nothing is sent', len(sp.adds) == n)
-    check('and Connect tells which', "at %s is 'Kitchen'" % ZC in connect()['message'])
-    n = forgot(remoteName='DMP-A10', tokenType='default')
-    time.sleep(2.5)
-    check('a speaker for the sign-in of Spotify\'s own apps: nothing is sent', len(sp.adds) == n and "Spotify's own apps only" in connect()['message'])
-    sp.info['tokenType'] = 'accesstoken'
-    sp.add_answer = {'status': 202, 'statusString': 'ERROR-LOGIN-FAILED'}
-    check('it refuses: Connect says what it says', 'it says ERROR-LOGIN-FAILED' in connect()['message'])
-    sp.add_answer, sp.joins = {'status': 101}, False
-    check('it takes it, but does not come', 'Spotify does not list it' in connect()['message'])
-    n = forgot()
-    time.sleep(12)
-    check('that ends after a few times', len(sp.adds) == n + 3)
-    info, sp.info = sp.info, None
-    check('nothing of Spotify at the address', 'is no Spotify speaker' in connect()['message'])
-    hub.devices[0]['config']['address'] = '192.0.2.56:9590/zc'
-    sp.fail['/zc'] = (0, b'', 9)
-    check('nobody at the address', re.search('no Spotify speaker|does not answer', connect()['message']))
-    sp.fail.clear()
-    sp.info, sp.joins = info, True
-    n = len(sp.adds)
-    for a in ('192.0.2.55', '192.0.2.55:9590 /zc', 'a:9590/zc?x=1&y'):
-        hub.devices[0]['config']['address'] = a
-        check('an address of another form: %s' % a, 'needs its port' in connect()['message'] and len(sp.adds) == n)
-    hub.devices[0]['config']['address'] = 'http://' + ZC
-    check('Connect signs it in', (m := connect())['ok'] and 'was found' in m['message'] or 'all speakers' in m['message'])
-
-    print('The right to do so')
-    sp.scope = 'user-read-playback-state'
-    sp.access.clear()
-    n = forgot()
-    time.sleep(3)
-    check('a sign-in without it: nothing is sent', len(sp.adds) == n)
+    sp.set(on=A6, playing=True)
+    hub.devices[0]['config']['address'] = '192.0.2.55:9590/zc'
+    hub.shows('7', available=False, timeout=8)
     m = connect()
-    q = link(m)
-    check('Connect gives a link that asks for it', m['ok'] and 'one more right' in m['message'] and 'streaming' in q['scope'].split() and os.path.getsize(p.status_path) < 4096)
-    check('the old sign-in goes on', isinstance(app('now', seq=-1), dict))
-    sp.challenge, sp.code_ok, sp.scope = q['code_challenge'], 'AQ' + 'c0de' * 60, 'streaming user-read-playback-state'
-    hub.devices[0]['config']['sign_in'] = 'http://127.0.0.1:8898/?code=' + sp.code_ok
-    m = connect()
-    check('and with the new one the speaker is there', m['ok'] and len(sp.adds) == n + 1)
+    after(lambda: send('Play'), 4)
+    check('an address from an older version: the Hub sends nothing there', not sp.others and "does not list 'dmp-a10'" in m['message'])
 
 if PART in ('', 'app'):
     if p:
