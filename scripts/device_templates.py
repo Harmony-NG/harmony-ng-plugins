@@ -19,6 +19,10 @@ FIELD_TYPES = ('string', 'number', 'password')
 BT_SETTING_KEYS = ('vendor_id', 'product_id', 'name')
 MAX_HEADERS = 8
 BODY_MAX = 2048
+MQTT_TOPIC_MAX = 255
+MQTT_PULSE_MIN_MS = 1
+MQTT_PULSE_MAX_MS = 60000
+MQTT_MODES = ('publish', 'pulse')
 TOKEN = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 RESERVED_HEADERS = ('host', 'connection', 'content-length', 'transfer-encoding')
 PLACEHOLDER = re.compile(r'\{\{([a-zA-Z0-9_]+)\}\}')
@@ -180,7 +184,46 @@ def check(path, t, plugin_ids):
                 errs.append(f'{where}: tcpPayload required, at most {BODY_MAX} bytes')
         elif tr == 'plugin' and not str(c.get('keyCode', '')).startswith('PLUGIN:'):
             errs.append(f'{where}: keyCode must be PLUGIN:<id>:<command>')
+        elif tr == 'mqtt':
+            check_mqtt_command(where, c, errs)
     return errs
+
+
+def check_mqtt_command(where, c, errs):
+    """Optional per-command MQTT fields matching harmony-ng payload/source/cmd_mqtt.h."""
+    if 'mqttTopic' in c:
+        t = c['mqttTopic']
+        if not isinstance(t, str) or not t or len(t.encode('utf-8')) > MQTT_TOPIC_MAX:
+            errs.append(f'{where}: mqttTopic must be a string of 1 to {MQTT_TOPIC_MAX} bytes')
+        elif any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in t):
+            errs.append(f'{where}: mqttTopic must not contain control characters')
+        elif '+' in t or '#' in t:
+            errs.append(f'{where}: mqttTopic must not contain MQTT wildcards (+ or #)')
+    for key in ('mqttPayload', 'mqttOffPayload'):
+        if key not in c:
+            continue
+        p = c[key]
+        if not isinstance(p, str) or len(p.encode('utf-8')) > BODY_MAX:
+            errs.append(f'{where}: {key} must be a string of at most {BODY_MAX} bytes')
+        elif any(ord(ch) == 0x7f or (ord(ch) < 0x20 and ch not in '\t\r\n') for ch in p):
+            errs.append(f'{where}: {key} must not contain control characters')
+    if 'mqttMode' in c and c['mqttMode'] not in MQTT_MODES:
+        errs.append(f'{where}: mqttMode must be publish or pulse')
+    if 'mqttPulseMs' in c:
+        v = c['mqttPulseMs']
+        if not (isinstance(v, str) and PLACEHOLDER.fullmatch(v)):
+            if isinstance(v, bool) or not isinstance(v, int) or not (MQTT_PULSE_MIN_MS <= v <= MQTT_PULSE_MAX_MS):
+                errs.append(f'{where}: mqttPulseMs must be an integer between {MQTT_PULSE_MIN_MS} and {MQTT_PULSE_MAX_MS}')
+    if 'mqttQos' in c:
+        v = c['mqttQos']
+        if not (isinstance(v, str) and PLACEHOLDER.fullmatch(v)):
+            if isinstance(v, bool) or not isinstance(v, int) or v not in (0, 1):
+                errs.append(f'{where}: mqttQos must be 0 or 1')
+    if 'mqttRetain' in c:
+        v = c['mqttRetain']
+        if not (isinstance(v, str) and PLACEHOLDER.fullmatch(v)):
+            if not isinstance(v, bool):
+                errs.append(f'{where}: mqttRetain must be a boolean')
 
 
 def index_entry(t):
