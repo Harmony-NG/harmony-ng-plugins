@@ -691,6 +691,45 @@
       }
     },
     {
+      "id": "oppo-bluray",
+      "name": "OPPO / Magnetar Blu-ray IP Control",
+      "version": "1.0.0",
+      "min_harmony_version": "4.0.1",
+      "author": "residualimages",
+      "description": "TCP/IP network control for OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/oppo-bluray",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-v4-time64.tar.gz",
+      "sha256": "c355d7f0d12547a1512aafce8f00db1fd97adeb6ef24d7d3b4486d18e2b05a9c",
+      "platform": "v4-time64",
+      "next": [
+        {
+          "version": "1.0.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-linux-arm64.tar.gz",
+          "sha256": "700060184faf2aad7ef7bc3088097b12a354ac0db1bd08355393d05167f4d7c8",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64"
+        },
+        {
+          "version": "1.0.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-linux-armhf.tar.gz",
+          "sha256": "deed7636e75a4f379cafd308073fc336ab8117cedf9bae689369c7b39f05f797",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf"
+        },
+        {
+          "version": "1.0.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-linux-x86_64.tar.gz",
+          "sha256": "345aa95e50dddba38a4b08a2f04ba4f056266320c95685bcb3d65906a6ae8909",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64"
+        }
+      ],
+      "device_definition": {
+        "device_type": "bluray",
+        "display_name": "OPPO / Magnetar Blu-ray Player"
+      }
+    },
+    {
       "id": "ps3-bd-remote",
       "kind": "remote",
       "name": "PS3 Blu-ray remote",
