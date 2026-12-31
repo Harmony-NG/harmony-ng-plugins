@@ -1568,39 +1568,39 @@
     {
       "id": "spotify",
       "name": "Player for Spotify",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "min_harmony_version": "4.0.1",
       "author": "guyp2k",
       "description": "Control what plays on a Spotify Connect speaker, with your own Spotify Premium account: play, pause, skip, seek, shuffle and repeat. Reports what it plays to the Hub: state, title, artist, album and time. Not made or endorsed by Spotify.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/spotify",
-      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-v4-time64.tar.gz",
-      "sha256": "14b00a50673311c49cc4c6871e098df66ce8cb553a0e6c81443a7cb215ea4df9",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.2/spotify-plugin-v4-time64.tar.gz",
+      "sha256": "bdec3eded64ec17b1e61295f40476caf811d7415cf9017ed5ce0f9527978b230",
       "platform": "v4-time64",
-      "unpacked_bytes": 144020,
+      "unpacked_bytes": 143861,
       "next": [
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-linux-arm64.tar.gz",
-          "sha256": "c68a89f6c098c19767e10d238514e90304c7fe4f3648583a8440686e7a99425e",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.2/spotify-plugin-linux-arm64.tar.gz",
+          "sha256": "8e2da17bb1035141a34f7bdd25e0b5ce9fdd8a41d774d8cd40487116e25e9fa7",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 209720
+          "unpacked_bytes": 205427
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-linux-armhf.tar.gz",
-          "sha256": "89c5574dac808b34dbe81a3061267e2355a9af90a4734361fb3734dc65b096fb",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.2/spotify-plugin-linux-armhf.tar.gz",
+          "sha256": "8e8f6334c4722a5c50ddbe04a5a51fc93555172cecc74753061db8a75d99ce7c",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 192952
+          "unpacked_bytes": 188659
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-linux-x86_64.tar.gz",
-          "sha256": "9e126492e704e09df92fcbd3c61800f88a4d32e24c4ee6da8cdaa6d0ab2a724e",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.2/spotify-plugin-linux-x86_64.tar.gz",
+          "sha256": "17e29053efb3fd0cd166b5829f4e5bf0ae9d259eddcf456130d6c0baa6384d75",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 197473
+          "unpacked_bytes": 189084
         }
       ],
       "device_definition": {
