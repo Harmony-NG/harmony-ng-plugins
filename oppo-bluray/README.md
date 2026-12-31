@@ -21,9 +21,9 @@ TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`
 
 ## Configuration Fields
 
--- `host` (required): Player IPv4 address (for example, `192.168.1.50`)
--- `port` (required): TCP control port (`23`, `48360`, `19999`, or `8102`)
--- `mac` (optional): Player MAC address (`AA:BB:CC:DD:EE:FF`) for Wake-on-LAN; auto-learned after the first successful connection
+- `host` (required): Player IPv4 address (for example, `192.168.1.50`)
+- `port` (required): TCP control port (`23`, `48360`, `19999`, or `8102`)
+- `mac` (optional): Player MAC address (`AA:BB:CC:DD:EE:FF`) for Wake-on-LAN; auto-learned after the first successful connection
 
 ## Live Two-Way Power State (`v1.1.0`)
 
