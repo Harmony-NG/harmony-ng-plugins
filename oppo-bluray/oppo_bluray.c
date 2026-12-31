@@ -672,7 +672,7 @@ static void load_devices_file(void) {
         if (!d) d = dev_add();
         if (!d) continue;
         int changed = !d->from_file || strcmp(d->host, t->host) != 0 || d->port != t->port;
-        snprintf(d->device_id, sizeof(d->device_id), "%s", t->device_id);
+        memcpy(d->device_id, t->device_id, sizeof(d->device_id));
         snprintf(d->host, sizeof(d->host), "%s", t->host);
         d->port = t->port;
         if (t->mac[0]) snprintf(d->mac, sizeof(d->mac), "%s", t->mac);
