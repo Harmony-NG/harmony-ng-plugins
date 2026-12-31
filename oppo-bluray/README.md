@@ -14,9 +14,15 @@ TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`
 
 ## Prerequisites & Connection Notes
 
+- **Static IP / DHCP Reservation:** Assign a static IP address to the player in your router so Harmony-NG can reconnect reliably.
 - **Quick Start / Network Standby:** Enable **Network Control** and **Quick Start** / **Network Standby** in the player's Network Setup menu so the player stays reachable over TCP while powered off.
 - **Magnetar PowerOn & Wake-on-LAN:** Magnetar players drop off the network in standby. The plugin learns the player's MAC address automatically while powered on (or uses the optional `mac` config field), sends a Wake-on-LAN packet on `PowerOn`, and retries `PON` every second for up to 60 seconds. *(Note: Older Magnetar UDP900 units may not support network wake and require infrared for `PowerOn`.)*
 - **Single TCP Connection Limit:** OPPO and Magnetar players only accept one active TCP control client at a time. While this plugin holds its connection open, other apps or integrations (such as Home Assistant or the mobile app) cannot connect simultaneously.
+
+## Configuration Fields
+-- `host` (required): Player IPv4 address (for example, `192.168.1.50`).
+-- `port` (required): TCP control port (`23`, `48360`, `19999`, or `8102`).
+-- `mac` (optional): Player MAC address (`AA:BB:CC:DD:EE:FF`) for Wake-on-LAN; auto-learned after the first successful connection.
 
 ## Live Two-Way Power State (`v1.1.0`)
 
@@ -26,7 +32,7 @@ TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`
 
 ## Supported Commands
 
-Any arbitrary 3-letter uppercase OPPO/Magnetar protocol code (such as `ZOM` or `PUP`) can also be passed directly as a command name.
+Any arbitrary 3-letter uppercase OPPO/Magnetar protocol code (such as `ZOM` or `PUP`) can also be passed directly as a command name (for example, `PLUGIN:oppo-bluray:ZOM`).
 
 | Command Name | Code |  | Command Name | Code |
 | --- | --- | --- | --- | --- |
