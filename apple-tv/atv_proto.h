@@ -323,26 +323,14 @@ static int opack_double(opack_buf_t *o, double v) {
     return opack_put_raw(o, b, 9);
 }
 
+/* The sizes are signed, as an Apple TV reads them: 255 in one byte would be -1, and that is what its
+ * answer would say. So a number takes the smallest size that keeps its sign. */
 static int opack_int(opack_buf_t *o, int64_t v) {
-    if (v >= 0 && v <= 39) return opack_put_byte(o, (uint8_t)(0x08 + v));
-    if (v >= 0 && v <= 0xFF) {
-        uint8_t b[2] = {0x30, (uint8_t)v};
-        return opack_put_raw(o, b, 2);
-    }
-    if (v >= 0 && v <= 0xFFFF) {
-        uint8_t b[3] = {0x31, (uint8_t)v, (uint8_t)(v >> 8)};
-        return opack_put_raw(o, b, 3);
-    }
-    if (v >= -2147483648LL && v <= 0xFFFFFFFFLL) {
-        uint32_t u = (uint32_t)v;
-        uint8_t b[5] = {0x32, (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24)};
-        return opack_put_raw(o, b, 5);
-    }
-    uint64_t u = (uint64_t)v;
-    uint8_t b[9];
-    b[0] = 0x33;
-    for (int i = 0; i < 8; i++) b[1 + i] = (uint8_t)((u >> (8 * i)) & 0xFFU);
-    return opack_put_raw(o, b, 9);
+    if (v >= -1 && v <= 39) return opack_put_byte(o, (uint8_t)(0x08 + v)); /* 0x07 is -1 */
+    int size = v >= INT8_MIN && v <= INT8_MAX ? 0 : v >= INT16_MIN && v <= INT16_MAX ? 1 : v >= INT32_MIN && v <= INT32_MAX ? 2 : 3;
+    uint8_t b[9] = {(uint8_t)(0x30 + size)};
+    for (int i = 0; i < 1 << size; i++) b[1 + i] = (uint8_t)((uint64_t)v >> (8 * i));
+    return opack_put_raw(o, b, 1 + ((size_t)1 << size));
 }
 
 PLG_FN int opack_bool(opack_buf_t *o, int val) {
@@ -366,7 +354,7 @@ typedef struct {
     opack_type_t type;
     int64_t ival;
     const uint8_t *ptr;
-    size_t len;
+    size_t len;       /* for a number: the bytes it took, 0 if it is in the tag */
     int first_child;  /* for dict/array: index of first child node, -1 if empty */
     int next_sibling; /* linked sibling index, -1 if last */
     int key_node;     /* for dict value nodes: index of key node */
@@ -425,16 +413,20 @@ static int opack_parse_val(opack_doc_t *d, const uint8_t *buf, size_t len, size_
         *pos += 8;
         return idx;
     }
-    if (tag >= 0x08 && tag <= 0x2F) {
+    if (tag >= 0x07 && tag <= 0x2F) {
         int idx = opack_alloc_node(d, OPACK_INT, 0);
-        if (idx >= 0) d->nodes[idx].ival = (int64_t)(tag - 0x08);
+        if (idx >= 0) d->nodes[idx].ival = (int64_t)tag - 0x08; /* 0x07 is -1 */
         return idx;
     }
     if (tag >= 0x30 && tag <= 0x33) {
         int n = 1 << (tag - 0x30);
         if (*pos + (size_t)n > len) return -1;
         int idx = opack_alloc_node(d, OPACK_INT, 1);
-        if (idx >= 0) d->nodes[idx].ival = (int64_t)opack_read_le(buf + *pos, n);
+        if (idx >= 0) {
+            int up = 64 - 8 * n; /* signed */
+            d->nodes[idx].ival = (int64_t)(opack_read_le(buf + *pos, n) << up) >> up;
+            d->nodes[idx].len = (size_t)n;
+        }
         *pos += (size_t)n;
         return idx;
     }

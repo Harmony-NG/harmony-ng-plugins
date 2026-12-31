@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Host test of apple-tv with a fake Hub and fake Apple TVs: the power state that it reports.
 
-Usage: test_power.py <apple_tv binary> <work dir>, with PART=states, commands, loss, waits, dead, many, slow, missed or leaks.
+Usage: test_power.py <apple_tv binary> <work dir>, with PART=states, commands, loss, waits, dead, many, slow, missed, numbers<number> or leaks.
 The binary is built with HUB_API_PORT=18089, and with shorter times: RETRY_UNIT_MS=100 (waits of 0.5, 1, 3, 6, 12
-and 30 s), LOST_MS=3000, STEADY_MS=4000 and QUIET_MS=3000 (not for commands); for leaks (CYCLES=300) with RETRY_UNIT_MS=1 and STEADY_MS=0; for missed with only STEADY_MS=1000. The times
-of reports (2 and 25 s) and of a power command (8 s) are the real ones.
+and 30 s), LOST_MS=3000, STEADY_MS=4000 and QUIET_MS=3000 (not for commands); for leaks (CYCLES=300) with RETRY_UNIT_MS=1 and STEADY_MS=0; for missed with only STEADY_MS=1000;
+for numbers with STEADY_MS=1000, LOST_MS=12000, QUIET_MS=6000 and XID_FIRST, 11 below that number. The times of reports (2 and 25 s) and of a power command (8 s) are the real ones.
 """
 import os
 import re
@@ -622,8 +622,74 @@ def missed():
     finish()
 
 
+def numbers():
+    """Each kind of request gets the number in PART once, each with an Apple TV of its own. A session begins with
+    five: _systemInfo, _sessionStart, TVRCSessionStart, FetchAttentionState and _interest; a key takes two."""
+    at = int(PART[7:])
+    # what it is about: the message, taps, reconnections, taps
+    numbers_of({'handshake': ('_sessionStart', 0, 2, 0), 'introduction': ('_systemInfo', 3, 1, 0),
+                'remote session': ('TVRCSessionStart', 2, 1, 0), 'key release': ('_hidC', 0, 1, 1)}, at)
+    numbers_of({'key press': ('_hidC', 0, 0, 4), 'connection check': ('FetchAttentionState', 0, 0, 3),
+                'answer in an unsigned size': ('_hidC', 0, 0, 4), 'state question': ('FetchAttentionState', 0, 0, 0)}, at)
+
+
+def numbers_of(plan, at):
+    last = (1 << 31) - 1       # 1 comes after it
+    turn = at > last
+    # the simulated Apple TV reads a number that was sent in too small a size as negative
+    same = {1} if turn else {at} | {at - (1 << n) for n in (8, 16) if 1 << n - 1 <= at < 1 << n}
+    some = {kind: new_tv(len(tvs) + 1) for kind in plan}
+    for kind, tv in some.items():
+        tv.attention_state, tv.stale, tv.unsigned = 1, True, 'unsigned' in kind
+    start(*(of(tv) for tv in some.values()))
+    check('at the start: all are off', until(lambda: all(shown(tv.host[-1]) == OFF for tv in some.values())))
+    t0 = time.monotonic()
+
+    def tap(which):
+        for i in range(4 if which else 1):
+            count = {kind: drain(some[kind]) for kind in plan if (plan[kind][which] > i if which else kind == 'state question')}
+            for kind in count:
+                command(some[kind], 'Select', SELECT)
+            t = time.monotonic()
+            check_seen(f'key {i + 1} arrives at once: {", ".join(count) or "none here"}', until(lambda: all(drain(some[k]) == n + 1 for k, n in count.items()), 1.0),
+                       round(time.monotonic() - t, 2))
+            pump(0.2)
+
+    tap(1)
+    for i in range(2):
+        old = {kind: some[kind].sessions for kind in plan if plan[kind][2] > i}
+        pump(1.2 if old else 0)  # a session that worked for STEADY_MS: the next attempt comes soon
+        for kind in old:
+            some[kind].close_all()
+        until(lambda: all(some[kind].sessions > n and some[kind].numbers[-1][1] == '_interest' for kind, n in old.items()), 9.0)  # one after the other
+        check_seen(f'reconnection {i + 1} works at the first attempt: {", ".join(old) or "none here"}',
+                   all(some[kind].sessions == n + 1 and some[kind].numbers[-1][1] == '_interest' for kind, n in old.items()), {kind: some[kind].sessions - n for kind, n in old.items()})
+        pump(0.3)
+    tap(3)
+    pump(6.0 + 1.0)            # QUIET_MS and more: the check of a quiet connection
+    if (tv := some.get('state question')):  # that check took one number, a key two, and the next session asks with its fourth
+        tap(None)
+        n = tv.sessions
+        pump(1.2)
+        tv.close_all()
+        tv.set_state(3, tell=False)
+        reported('state question: the answer after a reconnection counts', ON, 4.0, id=tv.host[-1])
+        check_seen('state question: at the first attempt', tv.sessions == n + 1, tv.sessions - n)
+    for kind, tv in some.items():
+        want, _, again, _ = plan[kind]
+        hit = [cmd for _, cmd, x in tv.numbers if x in same]
+        check_seen(f'{kind}: number {at} was that of {want}, once', hit == [want], (hit, tv.numbers))
+        xs = [x for _, _, x in tv.numbers]
+        check_seen(f'{kind}: the numbers go on, also in the next session', all(b == (1 if a == last else a + 1) for a, b in zip(xs, xs[1:])), xs)
+        check_seen(f'{kind}: no other connection than planned', len(tv.conns) == 1 + again + (kind == 'state question'), len(tv.conns))
+        check_seen(f'{kind}: off all the time', all(s == OFF for s in since(t0, tv.host[-1])) or kind == 'state question', since(t0, tv.host[-1]))
+    check_seen('no answer was missed, and no refusal of an older request was taken for one',
+               not logged('no session with|did not answer|declined|not acknowledged|not reached'), logged('no session with|did not answer|declined|not acknowledged|not reached'))
+    finish()
+
+
 serve_list()
-{'states': states, 'commands': commands, 'loss': loss, 'waits': waits, 'dead': dead, 'many': many, 'slow': slow, 'missed': missed, 'leaks': leaks}[PART]()
+{'states': states, 'commands': commands, 'loss': loss, 'waits': waits, 'dead': dead, 'many': many, 'slow': slow, 'missed': missed, 'numbers': numbers, 'leaks': leaks}[PART.rstrip('0123456789')]()
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')

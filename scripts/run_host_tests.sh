@@ -198,6 +198,11 @@ PART=dead build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
 PART=many build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
 PART=slow build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
 PART=missed build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+ATV=(-DHUB_API_PORT=18089 -DRETRY_UNIT_MS=100 -DLOST_MS=12000 -DSTEADY_MS=1000 -DQUIET_MS=6000)
+PART=numbers255 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=244
+PART=numbers65408 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65397
+PART=numbers65535 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65524
+PART=numbers2147483648 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=2147483637
 PART=leaks build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DRETRY_UNIT_MS=1 -DSTEADY_MS=0
 build_tv sony-bravia sony_bravia.c test_fake_bravia.py -DBRAVIA_PORT=18080 -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DBRAVIA_STATE_INTERVAL_MS=1200 -DBRAVIA_OFFLINE_MAX_MS=4000
 build_tv sony-audio sony_audio.c test_fake_sony_audio.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DPOLL_ACTIVE_MS=300 -DPOLL_IDLE_MS=300 -DMIN_REPORT_GAP_MS=250 -DOFFLINE_RETRY_MS=1500

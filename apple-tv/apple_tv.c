@@ -309,6 +309,9 @@ typedef struct {
 enum { SHOW_GONE, SHOW_UNKNOWN, SHOW_OFF, SHOW_ON };
 
 static atv_sess_t s_sessions[MAX_SESSIONS];
+#ifndef XID_FIRST
+#define XID_FIRST 1 /* the number of the first request */
+#endif
 
 static void sess_init_all(void) {
     for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -343,7 +346,7 @@ static atv_sess_t *sess_get_slot(const char *host) {
     s->used = 1;
     s->fd = -1;
     snprintf(s->host, sizeof(s->host), "%s", host);
-    s->next_xid = 1;
+    s->next_xid = XID_FIRST;
     s->power = -1;
     return s;
 }
@@ -424,12 +427,23 @@ static int enc_recv(atv_sess_t *s, uint8_t *rx, size_t *out_len, int timeout_ms)
     return RX_MESSAGE;
 }
 
+/* The number of a request. They go on after a reconnection, and stay positive in 32 bits, as an iPhone's do. */
+static uint32_t new_xid(atv_sess_t *s) {
+    uint32_t xid = s->next_xid;
+    s->next_xid = xid < INT32_MAX ? xid + 1 : 1;
+    return xid;
+}
+
+/* Is n the number of request xid? Also when the Apple TV wrote it in a size that takes it for negative */
+static int is_xid(const opack_node_t *n, uint32_t xid) {
+    if (!n || n->type != OPACK_INT) return 0;
+    return n->ival == (int64_t)xid || (n->len > 0 && n->len < 8 && (n->ival & ((1LL << (8 * n->len)) - 1)) == (int64_t)xid);
+}
+
 /* Is this message the answer to request xid? */
 static int is_answer(const opack_doc_t *doc, int root, uint32_t xid) {
     const opack_node_t *tn = opack_dict_get(doc, root, "_t");
-    const opack_node_t *xn = opack_dict_get(doc, root, "_x");
-    return tn && tn->type == OPACK_INT && tn->ival == COMP_MSG_RESPONSE &&
-           xn && xn->type == OPACK_INT && (uint32_t)xn->ival == xid;
+    return tn && tn->type == OPACK_INT && tn->ival == COMP_MSG_RESPONSE && is_xid(opack_dict_get(doc, root, "_x"), xid);
 }
 
 /* It said what its power is: the "state" in the contents of an event or an answer */
@@ -650,7 +664,7 @@ static int sess_send_system_info(atv_sess_t *s, const char *client_id) {
     hex_encode(h, 6, rp_id);
     snprintf(pub_id, sizeof(pub_id), "%02X:%02X:%02X:%02X:%02X:%02X", h[0], h[1], h[2], h[3], h[4], h[5]);
 
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -667,7 +681,7 @@ static int sess_send_system_info(atv_sess_t *s, const char *client_id) {
     opack_str(&op, "_cf");
     opack_int(&op, 512);
     opack_str(&op, "_clFl");
-    opack_int(&op, 128);
+    opack_int(&op, -128); /* 0x30 0x80: the bytes that tvOS is known to take */
     opack_str(&op, "_i");
     opack_str(&op, rp_id);
     opack_str(&op, "_idsID");
@@ -694,7 +708,7 @@ static int sess_start_companion(atv_sess_t *s) {
                    ((uint32_t)rb[2] << 8) | rb[3];
     if (s->local_sid == 0) s->local_sid = 1;
 
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -727,7 +741,7 @@ static int sess_start_companion(atv_sess_t *s) {
 /* Opens a TV Remote session, after _systemInfo and _sessionStart: until a pairing has done so, tvOS
  * answers no FetchAttentionState and sends no TVSystemStatus. -1: the session is lost. */
 static int sess_start_tvrc(atv_sess_t *s) {
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -853,7 +867,7 @@ static int sess_connect(const char *host, int cfg_port, atv_sess_t **out_sess) {
  * ========================================================================= */
 /* 0: acknowledged, 1: declined, -1: no answer, so it may or may not have arrived; the session is closed */
 static int send_hid_request(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -887,7 +901,7 @@ static int send_hid_event(atv_sess_t *s, atv_hid_cmd_t cmd, int btn_state) {
 }
 
 static int send_launch_app(atv_sess_t *s, const char *target, int is_url) {
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -917,7 +931,7 @@ static int send_launch_app(atv_sess_t *s, const char *target, int is_url) {
  * Apple TV answered with an error (_em: no app playing, say; the session stays), -1 the session
  * failed (closed). */
 static int send_media_cmd(atv_sess_t *s, int mcc, int skip_s) {
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -948,7 +962,7 @@ static int send_media_cmd(atv_sess_t *s, int mcc, int skip_s) {
 
 /* Asks for the power state, without waiting: on_event() takes the answer */
 static int ask_power(atv_sess_t *s) {
-    uint32_t xid = s->next_xid++;
+    uint32_t xid = new_xid(s);
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -974,7 +988,7 @@ static int subscribe_power(atv_sess_t *s) {
     opack_str(&op, "_t");
     opack_int(&op, COMP_MSG_EVENT);
     opack_str(&op, "_x");
-    opack_int(&op, s->next_xid++);
+    opack_int(&op, new_xid(s));
     opack_str(&op, "_c");
     opack_dict_start(&op, 1);
     opack_str(&op, "_regEvents");

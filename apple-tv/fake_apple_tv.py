@@ -268,15 +268,11 @@ def opack_pack(obj):
     if isinstance(obj, bool):
         return b'\x01' if obj else b'\x02'
     if isinstance(obj, int):
-        if 0 <= obj <= 39:
-            return bytes([0x08 + obj])
-        if 0 <= obj <= 0xFF:
-            return bytes([0x30, obj])
-        if 0 <= obj <= 0xFFFF:
-            return b'\x31' + obj.to_bytes(2, 'little')
-        if -2147483648 <= obj <= 0xFFFFFFFF:
-            return b'\x32' + (obj & 0xFFFFFFFF).to_bytes(4, 'little')
-        return b'\x33' + (obj & 0xFFFFFFFFFFFFFFFF).to_bytes(8, 'little')
+        if -1 <= obj <= 39:
+            return bytes([0x08 + obj])  # 0x07 is -1
+        # the sizes are signed: a request with number 255 in one byte gets an answer with number -1
+        size = next(n for n in range(4) if -1 << (8 << n) - 1 <= obj < 1 << (8 << n) - 1)
+        return bytes([0x30 + size]) + obj.to_bytes(1 << size, 'little', signed=True)
     if isinstance(obj, str):
         b = obj.encode()
         if len(b) <= 32:
@@ -314,11 +310,11 @@ def opack_unpack(data):
             return False, pos
         if t == 0x04:
             return None, pos
-        if 0x08 <= t <= 0x2F:
+        if 0x07 <= t <= 0x2F:
             return t - 0x08, pos
         if 0x30 <= t <= 0x33:
             n = 1 << (t - 0x30)
-            v = int.from_bytes(data[pos:pos + n], 'little')
+            v = int.from_bytes(data[pos:pos + n], 'little', signed=True)
             objs.append(v)
             return v, pos + n
         if t == 0x35:
@@ -414,6 +410,9 @@ class FakeAppleTV:
         self.attention_state = 3  # 3 = Awake, 1 = Asleep
         self.mcc_error = False  # answer _mcc with an error (_em), as with no app playing
         self.sysinfo = 'big'  # the answer to _systemInfo: big (6970 bytes, as tvOS 27), error, none or close
+        self.numbers = []  # (session, message, number) of all that came in
+        self.stale = False  # before each answer: a refusal with the number of the request before it
+        self.unsigned = False  # write the number of an answer in the smallest unsigned size
         self.sysinfos = []  # contents of the _systemInfo received (not in events)
         self.tvrc = 'ok'  # the answer to TVRCSessionStart: ok, error, none or close
         self.setup = []  # per session the messages that open it, in order
@@ -495,7 +494,13 @@ class FakeAppleTV:
 
         def send_enc(msg, pieces=1, pause=0.0):
             """Encrypted message, sent in pieces with a pause between them"""
+            if self.stale and msg['_t'] == 3 and '_em' not in msg:
+                send_enc({'_t': 3, '_x': msg['_x'] - 1, '_c': {}, '_em': 'refused'})
             plain = opack_pack(msg)
+            if self.unsigned and msg['_t'] == 3 and msg['_x'] > 39:
+                n = 1 if msg['_x'] < 1 << 8 else 2 if msg['_x'] < 1 << 16 else 4
+                number = bytes([0x30 + n // 2]) + msg['_x'].to_bytes(n, 'little')
+                plain = plain.replace(b'\x42_x' + opack_pack(msg['_x']), b'\x42_x' + number, 1)
             hdr = bytes([8]) + (len(plain) + 16).to_bytes(3, 'big')
             with tx['lock']:
                 pkt = hdr + aead_seal(tx_key, tx['ctr'].to_bytes(12, 'little'), hdr, plain)
@@ -608,6 +613,7 @@ class FakeAppleTV:
                 req = opack_unpack(plain)
                 cmd = req.get('_i')
                 xid = req.get('_x')
+                self.numbers.append((self.sessions, cmd, xid))
                 content = req.get('_c', {})
                 if cmd in ('_systemInfo', '_sessionStart', 'TVRCSessionStart'):
                     self.setup[-1].append(cmd)

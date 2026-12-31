@@ -60,6 +60,10 @@ apple-tv/test_power.py:missed 64
 apple-tv/test_power.py:leaks 49
 apple-tv/test_power.py:loss 48
 apple-tv/test_power.py:states 45
+apple-tv/test_power.py:numbers255 34
+apple-tv/test_power.py:numbers65408 34
+apple-tv/test_power.py:numbers65535 34
+apple-tv/test_power.py:numbers2147483648 34
 apple-tv/test_power.py:dead 34
 apple-tv/test_power.py:many 32
 mantelmount-udp 11
