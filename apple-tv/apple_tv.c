@@ -15,6 +15,7 @@
 #include "atv_crypto.h"
 #include "atv_srp.h"
 #include "atv_proto.h"
+#include <sys/ioctl.h>
 
 #define ID "apple-tv"
 #define COMPANION_LINK_NAME "harmony-ng"
@@ -751,6 +752,18 @@ static int peer_closed(int fd) {
     return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
+/* The connection was there, but no session came of it. Was it the network or the Apple TV? Bytes that it did not
+ * confirm point to the network; when it has them all, its software gave no (good) answer. */
+static void log_no_session(const atv_sess_t *s, const char *step, uint64_t since) {
+    int left = 0;
+    char got[48] = "it confirmed every byte";
+    if (s->fd < 0) snprintf(got, sizeof(got), "no second connection");
+    else if (peer_closed(s->fd)) snprintf(got, sizeof(got), "it closed the connection");
+    else if (ioctl(s->fd, TIOCOUTQ, &left) != 0) snprintf(got, sizeof(got), "not known what it got");
+    else if (left > 0) snprintf(got, sizeof(got), "%d bytes not confirmed by it", left);
+    printf("[-] %s: no session with %s: %s failed after %d ms, %s\n", ID, s->host, step, (int)(plg_mono_ms() - since), got);
+}
+
 /* Opens the session over a new connection, which it takes over. 0, -1, or REFUSED. */
 static int sess_open(atv_sess_t *s, const atv_cred_t *cred, int fd, int port) {
     struct sockaddr_in peer;
@@ -759,16 +772,36 @@ static int sess_open(atv_sess_t *s, const atv_cred_t *cred, int fd, int port) {
     if (getpeername(fd, (struct sockaddr *)&peer, &len) == 0) inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
     s->fd = fd;
     s->port = port;
+    const char *step = "Pair-Verify";
+    uint64_t since = plg_mono_ms();
     int verified = sess_pair_verify(s, cred);
-    int ok = verified == 0 && sess_send_system_info(s, cred->client_id) == 0 &&
-             sess_start_companion(s) == 0 && sess_start_tvrc(s) == 0;
+    int ok = verified == 0;
+    if (ok) {
+        step = "_systemInfo";
+        since = plg_mono_ms();
+        ok = sess_send_system_info(s, cred->client_id) == 0;
+    }
+    if (ok) {
+        step = "_sessionStart";
+        since = plg_mono_ms();
+        ok = sess_start_companion(s) == 0;
+    }
+    if (ok) {
+        step = "TVRCSessionStart";
+        since = plg_mono_ms();
+        ok = sess_start_tvrc(s) == 0;
+    }
     if (verified == 0 && !ok && peer_closed(s->fd)) {
         /* an Apple TV that closes the session over one of the two it may not know: once more without them */
+        if (s_debug) printf("[d] %s: %s closed the connection at %s: once more without it\n", ID, s->host, step);
         sess_close(s);
+        step = "a session with only _sessionStart";
+        since = plg_mono_ms();
         s->fd = plg_tcp_connect(ip, port, io_left(2000));
         ok = s->fd >= 0 && sess_pair_verify(s, cred) == 0 && sess_start_companion(s) == 0;
     }
     if (!ok) {
+        if (verified != REFUSED) log_no_session(s, step, since);
         sess_close(s);
         return verified == REFUSED ? REFUSED : -1;
     }
@@ -1401,9 +1434,10 @@ static uint64_t busy_until(uint64_t now) {
 }
 
 static void live_later(atv_sess_t *s) {
-    static const uint16_t wait_s[] = {5, 30, 60, 120, 300};
+    /* one failed attempt after a loss, and the second is still made before LOST_MS */
+    static const uint16_t wait_s[] = {5, 10, 30, 60, 120, 300};
     s->next_ms = plg_mono_ms() + (uint64_t)wait_s[s->tries] * RETRY_UNIT_MS;
-    if (s->tries < 4) s->tries++;
+    if (s->tries < 5) s->tries++;
 }
 
 static void bg_stop(void) {

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Host test of apple-tv with a fake Hub and fake Apple TVs: the power state that it reports.
 
-Usage: test_power.py <apple_tv binary> <work dir>, with PART=states, commands, loss, waits, dead, many, slow or leaks.
-The binary is built with HUB_API_PORT=18089, and with shorter times: RETRY_UNIT_MS=100 (waits of 0.5, 3, 6, 12 and
-30 s), LOST_MS=3000, STEADY_MS=4000 and QUIET_MS=3000 (not for commands); for leaks (CYCLES=300) with RETRY_UNIT_MS=1 and STEADY_MS=0. The times
+Usage: test_power.py <apple_tv binary> <work dir>, with PART=states, commands, loss, waits, dead, many, slow, missed or leaks.
+The binary is built with HUB_API_PORT=18089, and with shorter times: RETRY_UNIT_MS=100 (waits of 0.5, 1, 3, 6, 12
+and 30 s), LOST_MS=3000, STEADY_MS=4000 and QUIET_MS=3000 (not for commands); for leaks (CYCLES=300) with RETRY_UNIT_MS=1 and STEADY_MS=0; for missed with only STEADY_MS=1000. The times
 of reports (2 and 25 s) and of a power command (8 s) are the real ones.
 """
 import os
@@ -343,7 +343,7 @@ def waits():
     tv.close_all()
     pump(23.5)
     waits = [round((b - a) / UNIT) for a, b in zip([t0] + times, times)]
-    check_seen('waits of 5, 30, 60, 120 between attempts', len(waits) == 4 and all(abs(w - x) <= 2 for w, x in zip(waits, (5, 30, 60, 120))), waits)
+    check_seen('waits of 5, 10, 30, 60, 120 between attempts', len(waits) == 5 and all(abs(w - x) <= 2 for w, x in zip(waits, (5, 10, 30, 60, 120))), waits)
     # a power command starts them again
     n = len(times)
     command(tv, 'PowerOn')
@@ -584,8 +584,46 @@ def leaks():
     finish()
 
 
+def missed():
+    """With the real waits and limits, as only these show whether a new state comes before "unknown" does: one Apple TV
+    does not answer _sessionStart once, another one twice, and a third one goes to sleep while it is not connected"""
+    one, two, three = new_tv(), new_tv(2), new_tv(3)
+    two.attention_state = 1
+    start(of(one), of(two), of(three))
+    check('at the start', until(lambda: shown(1) == ON and shown(2) == OFF and shown(3) == ON, 5))
+    pump(1.5)
+    left = {id(one): 1, id(two): 2, id(three): 1}
+    seen = {k: [] for k in left}
+    for tv in (one, two, three):
+        def fault(cmd, content, k=id(tv)):
+            if cmd != '_sessionStart':
+                return None
+            seen[k].append(time.monotonic() - t0)
+            left[k] -= 1
+            return 'none' if left[k] >= 0 else None
+        tv.fault = fault
+    t0 = time.monotonic()
+    for tv in (one, two, three):
+        tv.close_all()
+    three.set_state(1, tell=False)
+    pump(57)
+    a, b = seen[id(one)], seen[id(two)]
+    check_seen('one missed answer: a session after about 17.5 s', len(a) == 2 and 4.9 < a[0] < 10.8 and 17.3 < a[1] < 24, a)
+    check_seen('two missed answers: a session after about 50 s', len(b) == 3 and b[2] > 49.5, b)
+    states = [[(round(t - t0, 1), r.get(i)) for t, r in reports if t > t0] for i in '123']
+    check_seen('one missed answer: on all the time', states[0] and all(s == ON for _, s in states[0]), states[0])
+    check_seen('went to sleep meanwhile: on, and off once there is a session', [s for i, (_, s) in enumerate(states[2]) if not i or s != states[2][i - 1][1]] in ([ON, OFF], [OFF]) and states[2][-1][1] == OFF
+               and all(t > 17 for t, s in states[2] if s == OFF), states[2])
+    unknown = [t for t, s in states[1] if s != OFF]
+    check_seen('two missed answers: unknown from 30 s until the session, and never on', unknown and 29.8 < unknown[0] < 32.5 and unknown[-1] < 53.5 and shown(2) == OFF
+               and not any(s == ON for _, s in states[1]), states[1])
+    check_seen('each missed answer is in the log, and that nothing was lost on the way',
+               logged(r'no session with .*: _sessionStart failed after 25\d\d ms, it confirmed every byte') == 4, logged('no session with'))
+    finish()
+
+
 serve_list()
-{'states': states, 'commands': commands, 'loss': loss, 'waits': waits, 'dead': dead, 'many': many, 'slow': slow, 'leaks': leaks}[PART]()
+{'states': states, 'commands': commands, 'loss': loss, 'waits': waits, 'dead': dead, 'many': many, 'slow': slow, 'missed': missed, 'leaks': leaks}[PART]()
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')
