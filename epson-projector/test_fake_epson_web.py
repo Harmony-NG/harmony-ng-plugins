@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Web Control of the epson-projector plugin, against fake projectors.
 
-  python3 tests/test_epson_web.py <bin built with -DWEB_PORT=19080> <work dir>
+  python3 test_fake_epson_web.py <bin built with -DWEB_PORT=19080> <work dir>
 """
 import json, os, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host test of the epson-projector plugin against a fake projector, under the Hub's fake (fake_hub.py).
 
-  gcc <flags> src/epson_projector.c -o <bin> && python3 tests/test_epson.py <bin> <work dir>
+  gcc <flags> epson_projector.c -o <bin> && python3 test_fake_epson.py <bin> <work dir>
 """
 import json, os, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer

@@ -2,7 +2,7 @@
 """Names and wire bytes of every command, refused and queued commands, a stalled projector next to a working one,
 Raw: refusals, secrets in the log and the report rate of the epson-projector plugin, against fake projectors.
 
-  python3 tests/test_fake_epson_rules.py <bin> <work dir>
+  python3 test_fake_epson_rules.py <bin> <work dir>
 """
 import json, os, re, socket, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
