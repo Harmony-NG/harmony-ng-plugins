@@ -335,7 +335,7 @@ EPSON=(-DHUB_API_PORT=18089 -DINVENTORY_MS=300 -DPOLL_MS=600 -DBURST_POLL_MS=250
 build_tv epson-projector epson_projector.c test_fake_epson.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
 build_tv epson-projector epson_projector.c test_fake_epson_web.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
 build_tv epson-projector epson_projector.c test_fake_epson_rules.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
-if mine epson-projector/test_fake_epson_review.py; then
+if mine epson-projector:review; then
     echo "[*] epson-projector review points against a fake device"
     gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long"
     rm -rf "$WORK/epson-projector_review"
