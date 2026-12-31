@@ -1101,7 +1101,7 @@
     },
     {
       "id": "roon",
-      "name": "Roon",
+      "name": "Player for Roon",
       "version": "0.3.0",
       "min_harmony_version": "4.0.0",
       "author": "guyp2k",
@@ -1118,12 +1118,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-v4-time64.tar.gz",
-          "sha256": "042a9bc4e961fbf54be04c3d337b27077779f349d583845798f9839d8a374742",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-v4-time64.tar.gz",
+          "sha256": "ffd69373c21ec1783ce3f67b9e5b0f91ab89747e70d2e2815e9a16808de56df1",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 143734
+          "unpacked_bytes": 143745
         },
         {
           "version": "0.3.0",
@@ -1133,12 +1133,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-arm64.tar.gz",
-          "sha256": "0616f773fbf21a8295c61217fb5a3e1d2d52d671117a7d5689a82ab19873f8be",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-arm64.tar.gz",
+          "sha256": "316ca7a82c993bfb1bb1d198e3f85d4cef0f86fdd7d8145e61ee99856936d5a4",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 197168
+          "unpacked_bytes": 197179
         },
         {
           "version": "0.3.0",
@@ -1148,12 +1148,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-armhf.tar.gz",
-          "sha256": "3d82cc739a05d4948f3afcfadf2143642683de1cfdcc7605a983813d886dab9a",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-armhf.tar.gz",
+          "sha256": "b0e3134811dfc68fde63cab97517ac9eaa55defe6d93737f2b50a9b80c36a6f7",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 180400
+          "unpacked_bytes": 180411
         },
         {
           "version": "0.3.0",
@@ -1163,12 +1163,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-x86_64.tar.gz",
-          "sha256": "a78fea07665eef5a04c5e1664f41a38e9079d9392004e61f288426d25fe4fb39",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-x86_64.tar.gz",
+          "sha256": "00f20af00e1de955ae9185ef641143a1cbfb36112505046102a0bd1176fc2f7c",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 184929
+          "unpacked_bytes": 184940
         }
       ],
       "device_definition": {
