@@ -1,10 +1,10 @@
 {
   "id": "xbox",
   "name": "Xbox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
-  "author": "Harmony-NG Community",
+  "author": "alexdelprete",
   "description": "Xbox consoles over the local network, without a Microsoft account: whether the console is on, the running app, and media keys. Power and the controller buttons stay on infrared: a sleeping console takes no command over the network.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/xbox",
   "entrypoint": "bin/xbox",
