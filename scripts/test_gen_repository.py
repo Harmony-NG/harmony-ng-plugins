@@ -122,8 +122,11 @@ def gen(manifests, archives, previous=None):
                 json.dump(dict({'id': pid, 'name': pid, 'version': '1.0.0'}, **extra), f)
         os.makedirs(os.path.join(root, 'dist'))
         for name in archives:
-            with open(os.path.join(root, 'dist', name), 'wb') as f:
-                f.write(name.encode())
+            with tarfile.open(os.path.join(root, 'dist', name), 'w:gz') as tar:
+                data = name.encode()
+                member = tarfile.TarInfo('payload')
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
         with open(os.path.join(root, 'repository.json'), 'w') as f:
             json.dump({'plugins': previous or []}, f)
         argv, sys.argv = sys.argv, ['gen_repository.py', root, os.path.join(root, 'dist')]
@@ -131,7 +134,9 @@ def gen(manifests, archives, previous=None):
             gr.main()
         finally:
             sys.argv = argv
-        return {p['id']: p for p in json.load(open(os.path.join(root, 'repository.json')))['plugins']}
+        plugins = {p['id']: p for p in json.load(open(os.path.join(root, 'repository.json')))['plugins']}
+        plugins['_sha256'] = {name: gr.sha256(os.path.join(root, 'dist', name)) for name in archives}
+        return plugins
 
 
 LIN = ['linux-arm64', 'linux-armhf', 'linux-x86_64']
@@ -145,19 +150,27 @@ def built(pid, platforms=ALL):
 cat = gen([('a', {}), ('lin', {'platforms': LIN}), ('cec', {'platforms': LIN, 'min_harmony_version': '4.1.0'}),
            ('x86', {'platforms': ['linux-x86_64']})],
           built('a') + built('lin', LIN) + built('cec', LIN) + built('x86', ['linux-x86_64']))
+cat_sha = cat.pop('_sha256')
 assert sorted(cat) == ['a', 'cec', 'lin', 'x86'], sorted(cat)
 a = cat['a']
 assert a['platform'] == 'v4-time64' and a['min_harmony_version'] == '4.0.1', a
+assert a['unpacked_bytes'] == len(b'a-plugin-v4-time64.tar.gz'), a
 assert a['download_url'].endswith('/a-v1.0.0/a-plugin-v4-time64.tar.gz') and [n['platform'] for n in a['next']] == LIN, a
+assert [n['unpacked_bytes'] for n in a['next']] == [len(f'a-plugin-{p}.tar.gz'.encode()) for p in LIN], a
 lin = cat['lin']
 assert lin['platform'] == 'linux-arm64' and lin['min_harmony_version'] == '4.0.1', lin
 assert lin['download_url'].endswith('/lin-v1.0.0/lin-plugin-linux-arm64.tar.gz'), lin
-assert lin['sha256'] == hashlib.sha256(b'lin-plugin-linux-arm64.tar.gz').hexdigest(), lin
-assert [(n['platform'], n.get('min_harmony_version')) for n in lin['next']] == [('linux-armhf', '4.0.1'), ('linux-x86_64', '4.0.1')], lin['next']
+assert lin['sha256'] == cat_sha['lin-plugin-linux-arm64.tar.gz'], lin
+assert lin['unpacked_bytes'] == len(b'lin-plugin-linux-arm64.tar.gz'), lin
+assert [(n['platform'], n.get('min_harmony_version'), n['unpacked_bytes']) for n in lin['next']] == [
+    ('linux-armhf', '4.0.1', len(b'lin-plugin-linux-armhf.tar.gz')),
+    ('linux-x86_64', '4.0.1', len(b'lin-plugin-linux-x86_64.tar.gz')),
+], lin['next']
 # a higher minimum of its own stays; one platform only: no next
 assert cat['cec']['min_harmony_version'] == '4.1.0' and all(n['min_harmony_version'] == '4.1.0' for n in cat['cec']['next'])
 x86 = cat['x86']
 assert x86['platform'] == 'linux-x86_64' and 'next' not in x86 and x86['min_harmony_version'] == '4.0.1', x86
+assert x86['unpacked_bytes'] == len(b'x86-plugin-linux-x86_64.tar.gz'), x86
 # regenerated over its own output: unchanged
 assert gen([('lin', {'platforms': LIN})], [f'lin-plugin-{p}.tar.gz' for p in LIN], [lin])['lin'] == lin
 
@@ -178,10 +191,14 @@ for e in (lin, cat['cec'], x86):
 # below it, the top level's platform (linux-arm64) too, and none of them below 4.0.1
 LIN_ARCHIVES = [f'lin-plugin-{p}.tar.gz' for p in LIN]
 lin11 = gen([('lin', {'platforms': LIN, 'version': '1.1.0', 'min_harmony_version': '4.2.0'})], LIN_ARCHIVES, [lin])['lin']
-assert (lin11['version'], lin11['platform'], lin11['min_harmony_version']) == ('1.1.0', 'linux-arm64', '4.2.0'), lin11
-assert sorted((n['platform'], n['version'], n['min_harmony_version']) for n in lin11['next']) == [
-    ('linux-arm64', '1.0.0', '4.0.1'), ('linux-armhf', '1.0.0', '4.0.1'), ('linux-armhf', '1.1.0', '4.2.0'),
-    ('linux-x86_64', '1.0.0', '4.0.1'), ('linux-x86_64', '1.1.0', '4.2.0')], lin11['next']
+assert (lin11['version'], lin11['platform'], lin11['min_harmony_version'], lin11['unpacked_bytes']) == (
+    '1.1.0', 'linux-arm64', '4.2.0', len(b'lin-plugin-linux-arm64.tar.gz')), lin11
+assert sorted((n['platform'], n['version'], n['min_harmony_version'], n['unpacked_bytes']) for n in lin11['next']) == [
+    ('linux-arm64', '1.0.0', '4.0.1', len(b'lin-plugin-linux-arm64.tar.gz')),
+    ('linux-armhf', '1.0.0', '4.0.1', len(b'lin-plugin-linux-armhf.tar.gz')),
+    ('linux-armhf', '1.1.0', '4.2.0', len(b'lin-plugin-linux-armhf.tar.gz')),
+    ('linux-x86_64', '1.0.0', '4.0.1', len(b'lin-plugin-linux-x86_64.tar.gz')),
+    ('linux-x86_64', '1.1.0', '4.2.0', len(b'lin-plugin-linux-x86_64.tar.gz'))], lin11['next']
 assert not below_platform_aware(lin11), lin11
 
 # The v4 platform is no longer built: its last releases stay for the Hubs that run it (Harmony-NG 3.x
@@ -240,10 +257,10 @@ assert hubs(higher) == before[:3] + [('1.8.0', 'v4-time64'), ('2.0.0', 'v4-time6
 assert hubs(a) == [None] * 3 + [('1.0.0', 'v4-time64'), ('1.0.0', 'v4-time64'), ('1.0.0', 'linux-armhf')], hubs(a)
 
 # no archive for any of its platforms (a build for the Hub only): not listed, no error
-assert gen([('a', {}), ('lin', {'platforms': LIN})], built('a', ['v4-time64'])).keys() == {'a'}
+assert gen([('a', {}), ('lin', {'platforms': LIN})], built('a', ['v4-time64'])).keys() == {'a', '_sha256'}
 # a plugin the local build left out is not listed; without SKIPPED_PLUGINS its missing archive is an error
 os.environ['SKIPPED_PLUGINS'] = 'b'
-assert gen([('a', {}), ('b', {})], built('a')).keys() == {'a'}
+assert gen([('a', {}), ('b', {})], built('a')).keys() == {'a', '_sha256'}
 del os.environ['SKIPPED_PLUGINS']
 try:
     gen([('a', {}), ('b', {})], built('a') + built('b', LIN))

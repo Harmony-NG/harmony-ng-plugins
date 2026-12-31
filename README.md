@@ -17,7 +17,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[PlayStation 5 (AVA1)](ps5-ava/README.md)** | `ps5-ava` | Control jailbroken PS5 consoles running `ps5upload` over AVA1 (6-digit CPace pairing, direct PPSA launch, app kill/suspend, Standby/Shutdown). | `ps5` | [@iranl](https://github.com/iranl) |
 | **[Nintendo Switch 2 BT Wake](switch2-wake/README.md)** | `switch2-wake` | Wake a Nintendo Switch 2 from sleep with the Bluetooth LE wake advertisement of a paired Joy-Con 2 / Pro Controller 2. | `switch2` | [@iranl](https://github.com/iranl) |
 | **[Android TV Remote](android-tv/README.md)** | `android-tv` | Send directional, media, and navigation commands to Android TV and Google TV devices over local network. | `androidtv` | [@iranl](https://github.com/iranl) |
-| **[Samsung Smart TV (Tizen)](samsung-tv/README.md)** | `samsung-tv` | Samsung TVs from 2016: every key with holds, apps, text, power state, Wake-on-LAN. Allow-on-TV pairing. | `samsungtv` | [@iranl](https://github.com/iranl) |
+| **[Samsung Smart TV (Tizen)](samsung-tv/README.md)** | `samsung-tv` | Samsung TVs from 2016: every key with holds, apps, text, power state, Wake-on-LAN. Allow-on-TV pairing. | `samsungtv` | [@alexdelprete](https://github.com/alexdelprete), [@iranl](https://github.com/iranl) |
 | **[Samsung Soundbar](samsung-soundbar/README.md)** | `samsung-soundbar` | Samsung Wi-Fi soundbars over the local network: power, volume, inputs, sound modes, equalizer and state, as far as the model offers them. Older models such as the HW-Q90R, and 2024 and later models with IP control (untested). | `samsungsoundbar` | [@alexdelprete](https://github.com/alexdelprete) |
 | **[LG webOS TV](lg-webos/README.md)** | `lg-webos` | LG TVs from 2014: buttons, volume, inputs, apps, text, power, Wake-on-LAN. Accept-on-TV pairing. | `lgwebos` | [@iranl](https://github.com/iranl) |
 | **[Sony Bravia TV](sony-bravia/README.md)** | `sony-bravia` | Sony Bravia TVs from 2013 over IP control with a pre-shared key: IRCC keys, power, inputs, volume. | `sonybravia` | [@iranl](https://github.com/iranl) |
@@ -32,9 +32,8 @@ This repository contains official reference plugins, curated device templates, p
 | **[Apple TV (Companion Link)](apple-tv/README.md)** | `apple-tv` | Apple TV HD & 4K (tvOS 13+): remote keys with holds, apps, power, Wake-on-LAN. 4-digit PIN pairing & mDNS port discovery. | `appletv` | [@iranl](https://github.com/iranl) |
 | **[Sonos (UPnP)](sonos-upnp/README.md)** | `sonos-upnp` | Sonos speakers (S1 and S2) over local UPnP: volume that ramps while the key is held, rooms by name with group routing, My Sonos favourites, line-in and TV, grouping, play modes, sleep timer, sound settings. | `sonos` | [@BTallack](https://github.com/BTallack) |
 | **[Music Assistant](music-assistant/README.md)** | `music-assistant` | Any Music Assistant player: play, pause, skip, seek, volume that ramps while the key is held, and state reports. Play resumes after a long pause. | `musicassistant` | [@BTallack](https://github.com/BTallack) |
-| **[Roon](roon/README.md)** | `roon` | Any Roon zone over the Roon API: play, pause, stop, skip, seek, shuffle, repeat, Roon Radio, and state for the Hub with title, artist, album and time. No volume. | `roon` | [@guyp2k](https://github.com/guyp2k) |
-| **[Lyrion Music Server](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
-| **[Player for Spotify](spotify/README.md)** | `spotify` | What plays on a Spotify Connect speaker, with your own Premium account: play, pause, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `spotify` | [@guyp2k](https://github.com/guyp2k) |
+| **[Player for Roon](roon/README.md)** | `roon` | Any Roon zone over the Roon API: play, pause, stop, skip, seek, shuffle, repeat, Roon Radio, and state for the Hub with title, artist, album and time. No volume. | `roon` | [@guyp2k](https://github.com/guyp2k) |
+| **[Player for LMS](lyrion/README.md)** | `lyrion` | Any player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle, repeat, and state for the Hub with title, artist, album and time. No volume. | `lyrion` | [@guyp2k](https://github.com/guyp2k) |
 | **[Amazon Fire TV Remote](fire-tv/README.md)** | `fire-tv` | Fire TV sticks, cubes and Fire TV Edition sets (Insignia, Toshiba, ...) over the local remote service: 4-digit PIN pairing, navigation, playback, apps, text, wake (experimental; replaces `insignia-fire-tv`, see [`fire-tv/README.md`](fire-tv/README.md) to move). | `firetv` | [@iranl](https://github.com/iranl) |
 | **[Android ADB Remote](android-adb/README.md)** | `android-adb` | Android TV, Google TV, Fire TV and other Android devices over ADB (TCP port 5555): keys, long presses, apps, text, shell, Wake-on-LAN. Allow-on-device pairing (experimental). | `androidadb` | [@iranl](https://github.com/iranl) |
 | **[Sky Q](sky-q/README.md)** | `sky-q` | Sky Q receivers (DE/UK) over the local network: remote keys (TCP 49160) and discrete PowerOn/PowerOff from the box's standby state (port 9006), power state for the Hub. | `sky_q` | [@derFrink](https://github.com/derFrink) |
@@ -45,6 +44,8 @@ This repository contains official reference plugins, curated device templates, p
 | **[HDMI-CEC](hdmi-cec/README.md)** | `hdmi-cec` | TVs, receivers and players over the HDMI port of a Raspberry Pi or other Linux system running harmony-ng (not a Hub): power with real power state, inputs by HDMI address, one-step volume with the receiver's real volume, navigation keys. | `hdmicec` | [@dwglazer](https://github.com/dwglazer) |
 | **[Matter bridge](harmony-matter/README.md)** | `harmony-matter` | The Hub's activities in Apple Home and Google Home as Matter on/off devices, and the smart-home keys of a Companion, Elite or Ultimate Home as Matter buttons, with no cloud (uncertified). | `matter-buttons` | [@avias8](https://github.com/avias8) |
 | **[Weather](weather/README.md)** | `weather` | The weather of a town from [Open-Meteo](https://open-meteo.com) (no account), as device state: now, the next 6 hours, the next 5 days. For the Weather app on the touchscreen remotes. | `weather` | [@guyp2k](https://github.com/guyp2k) |
+| **[WLED](wled/README.md)** | `wled` | WLED lights over their own WebSocket, without Home Assistant: power, brightness (slider and steps), white and colour, presets, effects, and live state. | `wled` | [@aurelmarius](https://github.com/aurelmarius) |
+| **[OPPO / Magnetar Blu-ray IP Control](oppo-bluray/README.md)** | `oppo-bluray` | Control OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players over TCP/IP with Wake-on-LAN support. | `bluray` | [@residualimages](https://github.com/residualimages) |
 
 ---
 
@@ -68,6 +69,7 @@ Ready-made combined device configurations for Harmony-NG ([`devices/index.json`]
 | **Sony Audio Receiver / Soundbar** | `sony-audio` | Two-way network control of Sony Audio Control API receivers, soundbars, and speakers with SSDP auto-discovery, API v1.0 fallback, and Wake-on-LAN. | Plugin, IR | `receiver` |
 | **Sony Bravia TV** | `sony-bravia-ircc` | Sony Bravia TVs over IP control (IRCC remote codes and power with PSK), or with the `sony-bravia` plugin. | Plugin, HTTP, IR | `tv` |
 | **Yamaha MusicCast** | `yamaha-musiccast` | Yamaha MusicCast receivers, soundbars, and speakers with the two-way `yamaha-musiccast` plugin (YXC REST + native UDP push events + WoL), HTTP, or IR. | Plugin, HTTP, IR | `receiver` |
+| **OPPO / Magnetar Blu-ray Player** | `oppo-bluray` | OPPO Digital and Magnetar Blu-ray players over TCP/IP with the `oppo-bluray` plugin (Wake-on-LAN) or infrared. | Plugin, IR | `bluray` |
 
 See [`devices/README.md`](devices/README.md) for template schema specifications, field placeholders, and validation tools.
 
@@ -97,15 +99,16 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── wiim/                        # WiiM / LinkPlay HTTP API plugin, test against a fake WiiM
 ├── eversolo/                    # Eversolo HTTP API plugin, test against a fake Eversolo
 ├── music-assistant/             # Music Assistant plugin source, manifest & test against a fake server
-├── roon/                        # Roon API plugin source, manifest & test against a fake Roon Server
-├── lyrion/                      # Lyrion Music Server plugin source, manifest & test against a fake server
-├── spotify/                     # Player for Spotify plugin source, manifest & test against a fake Spotify
+├── roon/                        # Player for Roon plugin source, manifest & test against a fake Roon Server
+├── lyrion/                      # Player for LMS plugin source, manifest & test against a fake server
 ├── mantelmount-udp/             # MantelMount MM860 UDP plugin, test against a fake mount
 ├── xbox/                        # Xbox state, app and media keys (SmartGlass), self-check and fake console test
 ├── hdmi-cec/                    # HDMI-CEC plugin (Linux only), test against a fake CEC bus
 ├── wol/                         # Wake-on-LAN plugin
 ├── harmony-matter/              # Matter bridge (Rust), test against a fake Hub
 ├── weather/                     # Weather from Open-Meteo for the remotes' Weather app, test against a fake Open-Meteo
+├── wled/                        # WLED WebSocket plugin, test against fake WLED controllers
+├── oppo-bluray/                 # OPPO / Magnetar Blu-ray IP control plugin source, manifest & fake player test
 ├── common/                      # Shared headers: plugin.h, events.h, wol.h, tls.h (Hub BearSSL), ws.h, hub_devices.h, net_up.h,
 │                                #   samsung_ipc.h, upnp_volume.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
@@ -167,7 +170,7 @@ only the plugins that the change needs (`scripts/changed_plugins.py`):
 
 | Changed | Built and tested |
 | --- | --- |
-| files of a plugin, or its own lines in `build_plugins.sh` and `scripts/run_host_tests.sh` | that plugin, and the ones that use its files (`lyrion` and `spotify` use `roon`'s, `samsung-soundbar` uses `samsung-tv`'s) |
+| files of a plugin, or its own lines in `build_plugins.sh` and `scripts/run_host_tests.sh` | that plugin, and the ones that use its files (`lyrion` uses `roon`'s, `samsung-soundbar` uses `samsung-tv`'s) |
 | `devices/`, `scripts/host_test_times.txt` | no plugin, only the checks of the templates and scripts |
 | only Markdown files | nothing |
 | anything else (`common/`, the rest of the scripts, the workflows), or a run by hand | every plugin |

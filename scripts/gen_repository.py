@@ -9,7 +9,7 @@ one): the archives just built (local test), or the assets downloaded from the pu
 download whose SHA-256 differs. Release tags are <id>-v<version>.
 
 An entry has one release at its top level and the others in "next", a list of release blocks
-(version, download_url, sha256, min_harmony_version, platform). A Hub takes the newest release whose
+(version, download_url, sha256, min_harmony_version, platform, unpacked_bytes). A Hub takes the newest release whose
 minimum it meets and whose platform is its own (iranl/harmony-ng#305). Hubs on Harmony-NG 3.0.0 and
 older read only the top level.
 
@@ -41,7 +41,7 @@ import tarfile
 
 BASE = 'https://github.com/Harmony-NG/harmony-ng-plugins'
 RELEASE_KEYS = ('version', 'download_url', 'sha256', 'min_harmony_version')
-PLATFORM_KEYS = RELEASE_KEYS + ('platform',)
+PLATFORM_KEYS = RELEASE_KEYS + ('platform', 'unpacked_bytes')
 # the fields of a release every Hub runs: "platform" is there only as "any"
 HUB_KEYS = RELEASE_KEYS + ('platform', 'unpacked_bytes')
 CATALOG_DD_KEYS = ('device_type', 'display_name')
@@ -56,6 +56,11 @@ PLATFORM_AWARE = '4.0.1'
 def sha256(path):
     with open(path, 'rb') as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+def unpacked_bytes(archive):
+    with tarfile.open(archive) as tar:
+        return sum(member.size for member in tar)
 
 
 def next_blocks(entry):
@@ -213,8 +218,7 @@ def main():
             if not os.path.isfile(archive):
                 sys.exit(f'missing archive {archive}')
             entry.update(download_url=f'{release}/{pid}-plugin.tar.gz', sha256=sha256(archive), platform='any')
-            with tarfile.open(archive) as tar:
-                entry['unpacked_bytes'] = sum(member.size for member in tar)
+            entry['unpacked_bytes'] = unpacked_bytes(archive)
             if dd:
                 entry['device_definition'] = dd
             plugins.append(place_release(entry, prev))
@@ -229,6 +233,7 @@ def main():
                 if 'min_harmony_version' in m:
                     block['min_harmony_version'] = m['min_harmony_version']
                 block['platform'] = plat
+                block['unpacked_bytes'] = unpacked_bytes(archive)
                 blocks.append(block)
             elif plat == HUB and plat in platforms:
                 sys.exit(f'missing archive {archive}')

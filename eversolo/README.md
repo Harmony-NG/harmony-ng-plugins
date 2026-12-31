@@ -4,6 +4,8 @@ Controls Eversolo streamers over their local HTTP API on port 9529, without the 
 cloud. Tested on a DMP-A6 and a DMP-A10 (firmware 1.6.40) and a DMP-A8 Gen 2 (firmware 1.2.15). Other
 models are untested.
 
+An independent, unofficial project: not made or endorsed by Eversolo.
+
 ## Setup
 
 Turn the Eversolo on. Then Device Studio > Add Device > **Eversolo Streamer**, enter its IP address and
