@@ -18,8 +18,9 @@ TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`
 
 ## Live Two-Way Power State (`v1.1.0`)
 
-- When a device has `"stateSource": "plugin"` configured on the Hub, the plugin monitors `#QPW` responses (`@OK ON` / `@OK OFF`) during initial connect, after power commands, on external infrared `command_sent` events, and during the 15-second idle keep-alive poll.
-- Power state (`"on"` / `"off"`) and availability (`true` / `false`) are reported directly to the Hub so remotes and the Web UI stay synchronized even when the player is toggled from its front panel or physical remote.
+- When a device has **State Source** set to **Plugin** (`"stateSource": "plugin"`), the plugin monitors `#QPW` responses (`@OK ON` / `@OK OFF`) during initial connect, after power commands, on external infrared `command_sent` events, and during the 15-second idle keep-alive poll.
+- Power state (`"on"` / `"off"`) and availability (`true` / `"false"`) are reported directly to the Hub so remotes and the Web UI stay synchronized even when the player is toggled from its front panel or physical remote.
+- **Upgrading from `v1.0.0`:** If you already configured an OPPO or Magnetar device under `v1.0.0`, open that device in the Hub Web UI / Device Studio and set its **State Source** to **Plugin** (`"stateSource": "plugin"`) so it begins receiving live power state updates immediately.
 
 ## Supported Commands
 
