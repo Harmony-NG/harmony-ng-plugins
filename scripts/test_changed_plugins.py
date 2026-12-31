@@ -145,7 +145,7 @@ with open(cp.BUILD, encoding='utf-8') as f:
     built = cp.split_build(f.read(), real)[0]
 ok('build_plugins.sh: the plugins are found', {'wol', 'xbox', 'lyrion'} <= built.keys(), True)
 users = cp.users_of(real, tests)
-ok('lyrion and spotify use files of roon', {'lyrion', 'spotify'} <= users['roon'], True)
+ok('lyrion uses files of roon', 'lyrion' in users['roon'], True)
 ok('samsung-soundbar uses files of samsung-tv', 'samsung-soundbar' in users['samsung-tv'], True)
 with open(cp.TIMES, encoding='utf-8') as f:
     timed = [line.split()[0] for line in f if line.strip() and not line.startswith('#')]

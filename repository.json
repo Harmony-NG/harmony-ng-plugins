@@ -1101,7 +1101,7 @@
     },
     {
       "id": "roon",
-      "name": "Roon",
+      "name": "Player for Roon",
       "version": "0.3.0",
       "min_harmony_version": "4.0.0",
       "author": "guyp2k",
@@ -1118,12 +1118,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-v4-time64.tar.gz",
-          "sha256": "042a9bc4e961fbf54be04c3d337b27077779f349d583845798f9839d8a374742",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-v4-time64.tar.gz",
+          "sha256": "ffd69373c21ec1783ce3f67b9e5b0f91ab89747e70d2e2815e9a16808de56df1",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 143734
+          "unpacked_bytes": 143745
         },
         {
           "version": "0.3.0",
@@ -1133,12 +1133,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-arm64.tar.gz",
-          "sha256": "0616f773fbf21a8295c61217fb5a3e1d2d52d671117a7d5689a82ab19873f8be",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-arm64.tar.gz",
+          "sha256": "316ca7a82c993bfb1bb1d198e3f85d4cef0f86fdd7d8145e61ee99856936d5a4",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 197168
+          "unpacked_bytes": 197179
         },
         {
           "version": "0.3.0",
@@ -1148,12 +1148,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-armhf.tar.gz",
-          "sha256": "3d82cc739a05d4948f3afcfadf2143642683de1cfdcc7605a983813d886dab9a",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-armhf.tar.gz",
+          "sha256": "b0e3134811dfc68fde63cab97517ac9eaa55defe6d93737f2b50a9b80c36a6f7",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 180400
+          "unpacked_bytes": 180411
         },
         {
           "version": "0.3.0",
@@ -1163,12 +1163,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "0.3.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.1/roon-plugin-linux-x86_64.tar.gz",
-          "sha256": "a78fea07665eef5a04c5e1664f41a38e9079d9392004e61f288426d25fe4fb39",
+          "version": "0.3.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-x86_64.tar.gz",
+          "sha256": "00f20af00e1de955ae9185ef641143a1cbfb36112505046102a0bd1176fc2f7c",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 184929
+          "unpacked_bytes": 184940
         }
       ],
       "device_definition": {
@@ -1181,7 +1181,7 @@
       "name": "Samsung Soundbar",
       "version": "1.0.1",
       "min_harmony_version": "4.0.0",
-      "author": "Harmony-NG Community",
+      "author": "alexdelprete",
       "description": "Control Samsung soundbars over the local network: power, volume, inputs, sound modes, equalizer and woofer, as far as the model offers them, with the state for the Hub.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/samsung-soundbar",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.1/samsung-soundbar-plugin.tar.gz",
@@ -1195,12 +1195,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "1.0.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.2/samsung-soundbar-plugin-v4-time64.tar.gz",
-          "sha256": "e9d81fbec24f999ff72b1b9bf07d6cc124656d6a99d9135ffe9198882cc3c097",
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-v4-time64.tar.gz",
+          "sha256": "f39080280d7ce8bdd22bc33061e25ef7a65b49777b757706314845fd72b6548a",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 159716
+          "unpacked_bytes": 159708
         },
         {
           "version": "1.0.1",
@@ -1210,12 +1210,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "1.0.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.2/samsung-soundbar-plugin-linux-arm64.tar.gz",
-          "sha256": "44b19a218d6f49388fa99fca2cb20314af7b904e40f87bcd95ece7b275bcb9cd",
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-linux-arm64.tar.gz",
+          "sha256": "ddadc9e8d66bd6e9dc2c4de06aac6f1f0ecd3b3f70cd99425b89fb478285dc16",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 286270
+          "unpacked_bytes": 286262
         },
         {
           "version": "1.0.1",
@@ -1225,12 +1225,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "1.0.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.2/samsung-soundbar-plugin-linux-armhf.tar.gz",
-          "sha256": "a8c0a96d551fbbba6458dc037872424731e44547ea2f9a952081d5c447241bae",
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-linux-armhf.tar.gz",
+          "sha256": "684b531f03bc1300dbbe65328c943fa05532f32c332cecc0ba637f49f8c9a5b9",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 261310
+          "unpacked_bytes": 261302
         },
         {
           "version": "1.0.1",
@@ -1240,12 +1240,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "1.0.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.2/samsung-soundbar-plugin-linux-x86_64.tar.gz",
-          "sha256": "010828a145a296dcc89423bc0e95543a93d84a29b502d1218e8b614521154cc8",
+          "version": "1.0.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-linux-x86_64.tar.gz",
+          "sha256": "02654db7d4a11479e222da903e368567e1cb9bbc04a743115756cdcb32d49f98",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 286359
+          "unpacked_bytes": 286351
         }
       ],
       "device_definition": {
@@ -1257,7 +1257,7 @@
       "id": "samsung-tv",
       "name": "Samsung Smart TV (Tizen)",
       "version": "1.4.0",
-      "author": "Harmony-NG Community",
+      "author": "alexdelprete, iranl",
       "description": "Control Samsung Smart TVs (Tizen, 2016 and later) over the local network: every remote key with holds, apps, text, volume, power state, Wake-on-LAN for PowerOn, and with IP Control direct inputs, picture, sound and speaker.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/samsung-tv",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.4.0/samsung-tv-plugin.tar.gz",
@@ -1284,6 +1284,14 @@
           "unpacked_bytes": 172406
         },
         {
+          "version": "1.6.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.6.1/samsung-tv-plugin-v4-time64.tar.gz",
+          "sha256": "25fe3fc89ce12f43612e1988d264d7ed244b67b73376aca88e2f9fbde16b79e7",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 172405
+        },
+        {
           "version": "1.4.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.4.0/samsung-tv-plugin-linux-arm64.tar.gz",
           "sha256": "5aea30a5c12274585836bfbdccbee268f647b3236a7340d67e8d1b122fbefc5d",
@@ -1296,6 +1304,14 @@
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 298936
+        },
+        {
+          "version": "1.6.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.6.1/samsung-tv-plugin-linux-arm64.tar.gz",
+          "sha256": "5e6793fc190056c660a08da0677b8c15d5123d3021efedb6adc6b60a5e9c6dbd",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 298935
         },
         {
           "version": "1.4.0",
@@ -1312,6 +1328,14 @@
           "unpacked_bytes": 273968
         },
         {
+          "version": "1.6.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.6.1/samsung-tv-plugin-linux-armhf.tar.gz",
+          "sha256": "7f22d3c25b277334fa74a37e7f407cf5ca2eae206213c1f9b84f0379177c4061",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 273967
+        },
+        {
           "version": "1.4.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.4.0/samsung-tv-plugin-linux-x86_64.tar.gz",
           "sha256": "14d1acb587381d7532249e1480b996d451b0df62ea6c6f1240d5b9970561d6ca",
@@ -1324,6 +1348,14 @@
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 299017
+        },
+        {
+          "version": "1.6.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-tv-v1.6.1/samsung-tv-plugin-linux-x86_64.tar.gz",
+          "sha256": "92800d3a4e4ae4b367f497285c9d9dd84fa93e9a4d2f059d78afde0588b5e682",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 299016
         }
       ],
       "device_definition": {
@@ -1568,39 +1600,39 @@
     {
       "id": "spotify",
       "name": "Player for Spotify",
-      "version": "0.1.1",
+      "version": "0.1.3",
       "min_harmony_version": "4.0.1",
       "author": "guyp2k",
       "description": "Control what plays on a Spotify Connect speaker, with your own Spotify Premium account: play, pause, skip, seek, shuffle and repeat. Reports what it plays to the Hub: state, title, artist, album and time. Not made or endorsed by Spotify.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/spotify",
-      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-v4-time64.tar.gz",
-      "sha256": "14b00a50673311c49cc4c6871e098df66ce8cb553a0e6c81443a7cb215ea4df9",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.3/spotify-plugin-v4-time64.tar.gz",
+      "sha256": "8cf8cb65b5b49a7ed339f4eac302f59519bc01cde5e9170676701b9191be0e13",
       "platform": "v4-time64",
-      "unpacked_bytes": 144020,
+      "unpacked_bytes": 143861,
       "next": [
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-linux-arm64.tar.gz",
-          "sha256": "c68a89f6c098c19767e10d238514e90304c7fe4f3648583a8440686e7a99425e",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.3/spotify-plugin-linux-arm64.tar.gz",
+          "sha256": "163d8ed00de34d314c663cdd1824de1857b14fb036b8057e91c7c6c0c1a334f8",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 209720
+          "unpacked_bytes": 205427
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-linux-armhf.tar.gz",
-          "sha256": "89c5574dac808b34dbe81a3061267e2355a9af90a4734361fb3734dc65b096fb",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.3/spotify-plugin-linux-armhf.tar.gz",
+          "sha256": "f6422f524d440d33478bf4341c2c0891730322a91631dc9f6d98a99e6ce8331c",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 192952
+          "unpacked_bytes": 188659
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.1/spotify-plugin-linux-x86_64.tar.gz",
-          "sha256": "9e126492e704e09df92fcbd3c61800f88a4d32e24c4ee6da8cdaa6d0ab2a724e",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.1.3/spotify-plugin-linux-x86_64.tar.gz",
+          "sha256": "e9285cc056d982cce2ffeb77e519a7bc29cd5e490a4177a519e181cd6019e3d1",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 197473
+          "unpacked_bytes": 189084
         }
       ],
       "device_definition": {
@@ -1852,7 +1884,7 @@
       "name": "Xbox",
       "version": "0.1.0",
       "min_harmony_version": "4.0.0",
-      "author": "Harmony-NG Community",
+      "author": "alexdelprete",
       "description": "Xbox consoles over the local network, without a Microsoft account: whether the console is on, the running app, and media keys. Power and the controller buttons stay on infrared: a sleeping console takes no command over the network.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/xbox",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.0/xbox-plugin.tar.gz",
@@ -1867,12 +1899,28 @@
           "unpacked_bytes": 79011
         },
         {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.1/xbox-plugin-v4-time64.tar.gz",
+          "sha256": "554c8972c2d71ef01aae7ca738ac052852fdf925f63e37aa5dbf92724676bb85",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 78781
+        },
+        {
           "version": "0.1.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.0/xbox-plugin-linux-arm64.tar.gz",
           "sha256": "76be5485514eb0d760ef54d32258c04e7a2b5c0d6be6d85073f0e83e49fedf2f",
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 173009
+        },
+        {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.1/xbox-plugin-linux-arm64.tar.gz",
+          "sha256": "624afbc6638516a962f22cdcf61ca0141d7283b79d50d0983f2f43c478937fda",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 173001
         },
         {
           "version": "0.1.0",
@@ -1883,12 +1931,28 @@
           "unpacked_bytes": 164361
         },
         {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.1/xbox-plugin-linux-armhf.tar.gz",
+          "sha256": "679d2fdafe95a58f7f89378822f6885f90a49dd131ba7e7e4c28f65201192986",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 164353
+        },
+        {
           "version": "0.1.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.0/xbox-plugin-linux-x86_64.tar.gz",
           "sha256": "4fca5f149f6ba18d863aca5bdc02f1aae267984b05e65d0817fe4d1cc57fd55e",
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 168970
+        },
+        {
+          "version": "0.1.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/xbox-v0.1.1/xbox-plugin-linux-x86_64.tar.gz",
+          "sha256": "d0cec4d4578b758067590d699d46215ebeb897e3d93779a135e7dc3d701038ab",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 168962
         }
       ],
       "device_definition": {
