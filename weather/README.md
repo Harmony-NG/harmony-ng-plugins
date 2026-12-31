@@ -46,7 +46,8 @@ log says when no town matches.
 
 Open-Meteo is free for non-commercial use, and its data is licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): weather data by
-[Open-Meteo.com](https://open-meteo.com).
+[Open-Meteo.com](https://open-meteo.com), rounded to whole numbers here. Its town search uses GeoNames:
+location data based on [GeoNames](https://www.geonames.org) (CC BY).
 
 ## State
 
