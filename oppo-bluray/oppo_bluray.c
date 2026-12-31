@@ -185,12 +185,12 @@ static void parse_rx_text(oppo_dev_t *d, const char *rx, int *got_er, char *err_
                 memcpy(err_buf, p, cpy);
                 err_buf[cpy] = '\0';
             }
-        } else if (strncmp(p, "@OK ON", 6) == 0 || strncmp(p, "@OK QPW ON", 10) == 0) {
+        } else if (strncmp(p, "@QPW OK ON", 10) == 0 || strncmp(p, "@OK ON", 6) == 0 || strncmp(p, "@OK QPW ON", 10) == 0 || strncmp(p, "@PON OK", 7) == 0) {
             if (d->power != 1) {
                 d->power = 1;
                 if (d->state_plugin) mark_dirty();
             }
-        } else if (strncmp(p, "@OK OFF", 7) == 0 || strncmp(p, "@OK QPW OFF", 11) == 0) {
+        } else if (strncmp(p, "@QPW OK OFF", 11) == 0 || strncmp(p, "@OK OFF", 7) == 0 || strncmp(p, "@OK QPW OFF", 11) == 0 || strncmp(p, "@POF OK", 7) == 0) {
             if (d->power != 0) {
                 d->power = 0;
                 if (d->state_plugin) mark_dirty();
