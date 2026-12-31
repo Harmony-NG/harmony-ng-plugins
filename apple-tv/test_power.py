@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Host test of apple-tv with a fake Hub and fake Apple TVs: the power state that it reports.
 
-Usage: test_power.py <apple_tv binary> <work dir>, with PART=states, commands, loss, waits, dead, many, slow, missed, numbers<number> or leaks.
+Usage: test_power.py <apple_tv binary> <work dir>, with PART=states, commands, loss, waits, dead, many, slow, missed, mute, silent, numbers<number> or leaks.
 The binary is built with HUB_API_PORT=18089, and with shorter times: RETRY_UNIT_MS=100 (waits of 0.5, 1, 3, 6, 12
-and 30 s), LOST_MS=3000, STEADY_MS=4000 and QUIET_MS=3000 (not for commands); for leaks (CYCLES=300) with RETRY_UNIT_MS=1 and STEADY_MS=0; for missed with only STEADY_MS=1000;
+and 30 s), LOST_MS=3000, STEADY_MS=4000 and QUIET_MS=3000 (not for commands); for silent with MUTE_UNIT_MS=100 as well; for leaks (CYCLES=300) with RETRY_UNIT_MS=1 and STEADY_MS=0; for missed and mute with only STEADY_MS=1000;
 for numbers with STEADY_MS=1000, LOST_MS=12000, QUIET_MS=6000 and XID_FIRST, 11 below that number. The times of reports (2 and 25 s) and of a power command (8 s) are the real ones.
 """
 import os
@@ -622,6 +622,92 @@ def missed():
     finish()
 
 
+def mute():
+    """With the real times: an Apple TV that wakes up misses TVRCSessionStart, so it says nothing about its power"""
+    none, late, refuses, deaf = four = [new_tv(n) for n in (1, 2, 3, 4)]
+    for tv in four:
+        tv.attention_state = 1
+        tv.show_delay = 0.5
+    start(*[of(tv) for tv in four])
+    check('at the start', until(lambda: all(shown(n) == OFF for n in (1, 2, 3, 4)), 6))
+    pump(GAP)
+
+    def wakes(tv, how, name):
+        """The connection is lost while it sleeps, and PowerOn makes a new one, which it answers in this way"""
+        tv.tvrc = how
+        n, setups = tv.sessions, len(tv.setup)
+        tv.close_all()
+        pump(0.2)
+        t0 = time.monotonic()
+        command(tv, 'PowerOn', WAKE)
+        until(lambda: len(tv.setup) > setups and len(tv.setup[setups]) >= 3, 5)
+        pump(0.5)
+        tv.tvrc = 'ok'
+        id = tv.host[-1]
+        until(lambda: shown(id) == ON, 15)
+        took = time.monotonic() - t0
+        check_seen(f'{name}: on within 10 s after PowerOn', shown(id) == ON and took < 10, (shown(id), took))
+        check_seen(f'{name}: not unknown before it', [x for x in since(t0, id) if x != OFF] == [ON], since(t0, id))
+        check_seen(f'{name}: connections', tv.sessions - n == (2 if how == 'deaf' else 1), tv.sessions - n)
+        print(f'       (it took {took:.1f} s)')
+        pump(GAP)
+
+    wakes(none, 'none', 'no answer')
+    wakes(late, 'late', 'a late answer')
+    wakes(refuses, 'error', 'a refusal')
+    wakes(deaf, 'deaf', 'silent for the whole connection')
+    pump(GAP + 0.1)
+    n = [tv.sessions for tv in four]
+    for tv in four:
+        tv.set_state(1)
+    check('all follow their own remote', until(lambda: all(shown(i) == OFF for i in (1, 2, 3, 4)), 3))
+    # no result of a command, and no answer: the connection went silent later on
+    none.show_delay, none.forget = None, True
+    command(none, 'PowerOn', WAKE)
+    reported('silent after a command', UNKNOWN, HOLD + 3.5, least=HOLD)
+    reported('silent after a command: asked again', ON, 5.0)
+    pump(GAP + 0.1)
+    none.set_state(1)
+    reported('and it is followed again', OFF, 2.5)
+    check('and no new connection for it', [tv.sessions for tv in four] == n)
+    check_seen('it is in the log', logged('did not answer TVRCSessionStart') == 3 and logged('declined TVRCSessionStart') == 1 and logged('still no power state') == 1
+               and logged('gives its power state again') >= 4, [logged(x) for x in ('did not answer TVRC', 'declined TVRC', 'still no power', 'state again')])
+    finish()
+
+
+def silent():
+    """An Apple TV that never says anything about its power: its keys work, and the attempts get less"""
+    tv, two = new_tv(), new_tv(2)
+    tv.tvrc = 'none'
+    two.attention_state = None
+    start(of(tv), of(two))
+    check_seen('nothing known', until(lambda: reports and shown() and shown()[0] == 'unknown' and shown(2) == UNKNOWN, 5), (shown(), shown(2)))
+    slowest = 0
+    end = time.monotonic() + 3
+    n = tv.sessions
+    while time.monotonic() < end:
+        slowest = max(slowest, key_time(tv))
+        pump(0.3)
+    check_seen('while keys come in: no new connection, and they are fast', tv.sessions == n and slowest < 0.1, (tv.sessions - n, slowest))
+    command(tv, 'Up', 1, action='press')
+    for _ in range(25):
+        pump(0.25)
+        command(tv, 'Up', action='repeat')
+    check('nor while a key is held', tv.sessions == n)
+    command(tv, 'Up', action='release')
+    pump(24)
+    # after 0.6, 1.5 and 6 s; the next one only after 30 s
+    check_seen('then new connections, but few', tv.sessions > n and tv.sessions <= 4, (tv.sessions, n))
+    check_seen('an answer with nothing known: no new connection', two.sessions == 1 and shown(2) == UNKNOWN, (two.sessions, shown(2)))
+    check_seen('asked again a few times only', asked(two) < 25, asked(two))
+    check('one line in the log about it, for each', logged('asking again') == 2)
+    tv.tvrc = 'ok'
+    two.set_state(3)
+    reported('an event tells', ON, 2.5, id=2)
+    reported('it answers after all', ON, 32.0)
+    finish()
+
+
 def numbers():
     """Each kind of request gets the number in PART once, each with an Apple TV of its own. A session begins with
     five: _systemInfo, _sessionStart, TVRCSessionStart, FetchAttentionState and _interest; a key takes two."""
@@ -689,7 +775,7 @@ def numbers_of(plan, at):
 
 
 serve_list()
-{'states': states, 'commands': commands, 'loss': loss, 'waits': waits, 'dead': dead, 'many': many, 'slow': slow, 'missed': missed, 'numbers': numbers, 'leaks': leaks}[PART.rstrip('0123456789')]()
+{'states': states, 'commands': commands, 'loss': loss, 'waits': waits, 'dead': dead, 'many': many, 'slow': slow, 'missed': missed, 'mute': mute, 'silent': silent, 'numbers': numbers, 'leaks': leaks}[PART.rstrip('0123456789')]()
 
 if failures:
     print(f'FAILED ({len(failures)}): {failures}')

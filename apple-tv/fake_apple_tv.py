@@ -414,7 +414,8 @@ class FakeAppleTV:
         self.stale = False  # before each answer: a refusal with the number of the request before it
         self.unsigned = False  # write the number of an answer in the smallest unsigned size
         self.sysinfos = []  # contents of the _systemInfo received (not in events)
-        self.tvrc = 'ok'  # the answer to TVRCSessionStart: ok, error, none or close
+        self.tvrc = 'ok'  # the answer to TVRCSessionStart: ok, error, none, close, late (after 1.5 s), or deaf (none, also later in this session)
+        self.forget = False  # as if the last TVRCSessionStart had never come, once
         self.setup = []  # per session the messages that open it, in order
         self.sessions = 0  # sessions opened with Pair-Verify
         self.push = None  # push(name, content, pieces, pause): an event in the last session
@@ -490,7 +491,7 @@ class FakeAppleTV:
         tx = {'ctr': 0, 'lock': threading.Lock()}
         # tvOS 27 answers FetchAttentionState only once the pairing has sent TVRCSessionStart, and takes
         # that only after _systemInfo. It seems to remember it; here every session has to send it.
-        introduced = tvrc_open = False
+        introduced = tvrc_open = deaf = False
 
         def send_enc(msg, pieces=1, pause=0.0):
             """Encrypted message, sent in pieces with a pause between them"""
@@ -615,12 +616,23 @@ class FakeAppleTV:
                 xid = req.get('_x')
                 self.numbers.append((self.sessions, cmd, xid))
                 content = req.get('_c', {})
+                if self.forget:
+                    self.forget = tvrc_open = False
+                    self.subscribed.clear()
                 if cmd in ('_systemInfo', '_sessionStart', 'TVRCSessionStart'):
                     self.setup[-1].append(cmd)
                 if cmd == 'TVRCSessionStart':
                     if self.tvrc == 'close':
                         return
-                    if self.tvrc == 'none':
+                    deaf = deaf or self.tvrc == 'deaf'
+                    if deaf or self.tvrc == 'none':
+                        continue
+                    if self.tvrc == 'late':
+                        def opens(xid=xid):
+                            nonlocal tvrc_open
+                            tvrc_open = True
+                            send_enc({'_t': 3, '_x': xid, '_c': {'ProtocolVersionKey': '1.2'}})
+                        threading.Timer(1.5, opens).start()
                         continue
                     if self.tvrc == 'error' or not introduced or content != {'ProtocolVersionKey': '1.2'}:
                         send_enc({'_t': 3, '_x': xid, '_c': {}, '_em': 'refused', '_ec': 600, '_ed': 'com.apple.TVRemoteCore.Errors'})

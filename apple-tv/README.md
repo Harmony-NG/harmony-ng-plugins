@@ -41,6 +41,7 @@ Set the **State source** of a device to **Plugin** (API: `"stateSource": "plugin
 - **On** is awake, idle or with the screensaver; **off** is asleep. The state is what the Apple TV says, never a guess from a command: until it says so, or when it cannot be reached, it is "unknown".
 - The plugin keeps one connection to each of these Apple TVs, also while it sleeps, and does not close it at the end of an activity (`Disconnect`). A lost connection is made again after 5, 10, 30, 60, 120 and then every 300 s: one failed attempt is made good before the state would become "unknown". After 30 s without one the state is "unknown".
 - After a `PowerOn`, `PowerOff` or `PowerToggle` the state follows when the Apple TV shows the result, after 8 s at most.
+- An Apple TV that is connected but does not say whether it is on is asked again after 2 and 4 s, and then less often. When it stays silent, the plugin makes a new connection after 6, 15, 60 and then every 300 s, but not while keys are used. The plugin log says so.
 - An Apple TV that loses its power or network without a word can show its last state for almost 6 minutes.
 - Nothing in the background wakes the Apple TV on purpose: no key, no Wake and no Wake-on-LAN.
 

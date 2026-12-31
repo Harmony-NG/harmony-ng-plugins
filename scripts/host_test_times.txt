@@ -59,6 +59,8 @@ apple-tv/test_power.py:waits 56
 apple-tv/test_power.py:slow 65
 apple-tv/test_power.py:missed 64
 apple-tv/test_power.py:leaks 49
+apple-tv/test_power.py:mute 44
+apple-tv/test_power.py:silent 45
 apple-tv/test_power.py:loss 48
 apple-tv/test_power.py:states 45
 apple-tv/test_power.py:numbers255 34

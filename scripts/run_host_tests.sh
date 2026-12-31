@@ -198,6 +198,8 @@ PART=dead build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
 PART=many build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
 PART=slow build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
 PART=missed build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+PART=mute build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+PART=silent build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DMUTE_UNIT_MS=100
 ATV=(-DHUB_API_PORT=18089 -DRETRY_UNIT_MS=100 -DLOST_MS=12000 -DSTEADY_MS=1000 -DQUIET_MS=6000)
 PART=numbers255 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=244
 PART=numbers65408 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65397

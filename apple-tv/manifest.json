@@ -2,7 +2,7 @@
   "id": "apple-tv",
   "name": "Apple TV (Companion Link)",
   "kind": "device",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
   "author": "Harmony-NG Community",

@@ -304,6 +304,10 @@ typedef struct {
     uint64_t up_ms, next_ms; /* connected since; the next attempt */
     uint64_t lost_ms;      /* since when state is from an earlier session, 0: it is not */
     uint64_t check_ms;     /* a liveness check was sent, 0: none */
+    uint64_t mute_ms;      /* connected, but its power is not known: since when, 0: it is known */
+    uint64_t again_ms;     /* when to ask again */
+    uint8_t asks, mutes;   /* asked again so often; new connections made for it */
+    uint8_t mute_said;     /* that is in the log */
     uint64_t hold_ms;      /* reports wait for the result of a power command, at most until then; 0: no */
 } atv_sess_t;
 enum { SHOW_GONE, SHOW_UNKNOWN, SHOW_OFF, SHOW_ON };
@@ -648,8 +652,10 @@ static int await_optional(atv_sess_t *s, uint32_t xid, const char *name) {
     int root;
     int r = await_answer(s, xid, OPTIONAL_TIMEOUT_MS, &doc, &root, rx);
     if (r < 0) return -1;
-    if (s_debug && r > 0) printf("[d] %s: %s did not answer %s\n", ID, s->host, name);
-    if (s_debug && r == 0 && opack_dict_get(&doc, root, "_em")) printf("[d] %s: %s declined %s\n", ID, s->host, name);
+    if (s_debug || s->live) {
+        if (r > 0) printf("[-] %s: %s did not answer %s\n", ID, s->host, name);
+        else if (opack_dict_get(&doc, root, "_em")) printf("[-] %s: %s declined %s\n", ID, s->host, name);
+    }
     return 0;
 }
 
@@ -739,9 +745,8 @@ static int sess_start_companion(atv_sess_t *s) {
 }
 
 /* Opens a TV Remote session, after _systemInfo and _sessionStart: until a pairing has done so, tvOS
- * answers no FetchAttentionState and sends no TVSystemStatus. -1: the session is lost. */
-static int sess_start_tvrc(atv_sess_t *s) {
-    uint32_t xid = new_xid(s);
+ * answers no FetchAttentionState and sends no TVSystemStatus. */
+static int send_tvrc(atv_sess_t *s, uint32_t xid) {
     opack_buf_t op;
     opack_init(&op);
     opack_dict_start(&op, 4);
@@ -755,7 +760,13 @@ static int sess_start_tvrc(atv_sess_t *s) {
     opack_dict_start(&op, 1);
     opack_str(&op, "ProtocolVersionKey");
     opack_str(&op, "1.2");
-    if (enc_send(s, op.buf, op.len) != 0) return -1;
+    return enc_send(s, op.buf, op.len);
+}
+
+/* -1: the session is lost */
+static int sess_start_tvrc(atv_sess_t *s) {
+    uint32_t xid = new_xid(s);
+    if (send_tvrc(s, xid) != 0) return -1;
     return await_optional(s, xid, "TVRCSessionStart");
 }
 
@@ -1407,6 +1418,9 @@ static void do_finish_pair(const char *host, int port, const char *pin) {
 #ifndef RETRY_UNIT_MS
 #define RETRY_UNIT_MS 1000
 #endif
+#ifndef MUTE_UNIT_MS
+#define MUTE_UNIT_MS 1000 /* of the times in live_mute() */
+#endif
 #ifndef HOLD_MS
 #define HOLD_MS 8000 /* for the event that shows the result of a power command */
 #endif
@@ -1691,8 +1705,57 @@ static void live_hold(atv_sess_t *s, uint64_t now) {
         s->hold_ms = 0;
         s->state = 0;
         s->lost_ms = 0;
-        if (s->power > 0) s->power = 0;
+        if (s->power > 0) s->power = -1;
     }
+}
+
+/* Connected, but the Apple TV does not say what its power is. One that is just waking up can miss TVRCSessionStart, and
+ * is silent from then on: ask again, soon and then less often, and when that does not help, in a new connection. */
+static void live_mute(atv_sess_t *s, uint64_t now, uint64_t *at) {
+    static const uint16_t ask_s[] = {2, 2, 25, 30, 120, 300}, connect_s[] = {6, 15, 60, 300};
+    if (!is_up(s)) return;
+    if (s->power > 0) {
+        if (s->mute_said) printf("[*] %s: %s gives its power state again\n", ID, s->host);
+        s->mute_ms = 0;
+        s->mutes = s->mute_said = 0;
+        return;
+    }
+    if (!s->mute_ms) {
+        s->mute_ms = now;
+        s->asks = 0;
+        s->again_ms = now + (uint64_t)ask_s[0] * MUTE_UNIT_MS;
+    }
+    /* one that does answer, with nothing that is known, needs no new connection */
+    uint64_t connect_ms = s->power < 0 ? s->mute_ms + (uint64_t)connect_s[s->mutes] * MUTE_UNIT_MS : NEVER;
+    if (now >= connect_ms) {
+        uint64_t busy = busy_until(now);
+        if (!busy) {
+            printf("[-] %s: still no power state from %s: a new connection\n", ID, s->host);
+            sess_close(s);
+            s->mute_ms = 0;
+            if (s->mutes < 3) s->mutes++;
+            s->was_up = 0;
+            if (!s->lost_ms) s->lost_ms = now;
+            s->next_ms = now;
+            return;
+        }
+        connect_ms = busy;
+    }
+    if (now >= s->again_ms) {
+        if (!s->mute_said) printf("[-] %s: no power state from %s: asking again\n", ID, s->host);
+        s->mute_said = 1;
+        if (s->asks < 5) s->asks++;
+        s->again_ms = now + (uint64_t)ask_s[s->asks] * MUTE_UNIT_MS;
+        int r = s->power < 0 ? send_tvrc(s, new_xid(s)) : 0;
+        if (r == 0) r = ask_power(s);
+        if (r == 0 && s->power < 0) r = subscribe_power(s);
+        if (r != 0) {
+            sess_close(s);
+            return;
+        }
+    }
+    soonest(at, connect_ms);
+    soonest(at, s->again_ms);
 }
 
 static void live_one(atv_sess_t *s, uint64_t now, uint64_t *at) {
@@ -1702,6 +1765,7 @@ static void live_one(atv_sess_t *s, uint64_t now, uint64_t *at) {
         s->was_up = 1;
         s->given_up = 0;
         s->up_ms = now;
+        s->mute_ms = 0;
         if (ask_power(s) != 0 || subscribe_power(s) != 0) sess_close(s);
     }
     if (is_up(s) && s->check_ms) {
@@ -1712,6 +1776,7 @@ static void live_one(atv_sess_t *s, uint64_t now, uint64_t *at) {
         if (ask_power(s) != 0) sess_close(s);
     }
     if (s->hold_ms) live_hold(s, now);
+    live_mute(s, now, at);
     if (!is_up(s) && s->was_up) {
         s->was_up = 0;
         printf("[-] %s: lost the connection to %s\n", ID, s->host);
