@@ -66,7 +66,8 @@ down. Put those keys on the device that sets the level in your room.
   a key that seems to have nothing to do looks first, and so does one that turns something around (`PlayPause`,
   `ShuffleToggle`, `RepeatToggle`) when the last look is older than 5 seconds. That takes one more question.
 - **When Spotify asks for a break** it gets one: 30 seconds, or 15 minutes when its limit is used up, and twice as long with
-  each one in a row, up to 2 hours. Keys are refused
+  each one in a row, up to 2 hours. When Spotify says to wait longer than that, it waits that long, up to a day (Hub software
+  that passes this on). Keys are refused
   meanwhile with a reason; only the pause at the end of an activity waits for up to 30 seconds.
 - **The sign-in** is kept in the plugin's data folder on the Hub, for the system user only. It is never on a command line and
   never in the log. The Hub's own `hub_fetch` talks to Spotify and checks its certificate.
