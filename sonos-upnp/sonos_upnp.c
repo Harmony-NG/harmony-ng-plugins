@@ -74,7 +74,7 @@ enum {
     C_VOLREL, C_SETVOL, C_MUTE_TOGGLE, C_MUTE_ON, C_MUTE_OFF, C_PLAYPAUSE, C_PLAY, C_PAUSE, C_STOP, C_NEXT,
     C_PREV, C_SEEKREL, C_FAV, C_FAV_NAME, C_LINEIN, C_TV, C_JOIN, C_LEAVE, C_GROUPALL, C_SHUFFLE, C_REPEAT,
     C_XFADE, C_SLEEP, C_SLEEP_CYCLE, C_BASS_REL, C_TREBLE_REL, C_SETBASS, C_SETTREBLE, C_LOUDNESS, C_NIGHT,
-    C_SPEECH, C_SUB_REL, C_DISCOVER, C_STATE
+    C_SPEECH, C_SUB_REL, C_DISCOVER, C_BROWSER, C_STATE
 };
 
 /* Remote command name: what it runs, and its fixed argument (VAL: the datagram's value) */
@@ -604,19 +604,28 @@ static inv_t s_inv = {.fd = -1};
 static state_t s_found_st[MAX_STATES]; /* the devices of the list being read */
 static int s_nfound_st;
 
+/* Browsing is on demand. Do not start polling speakers without state reporting. */
+typedef struct { char id[64], host[64]; int port; } player_t;
+static player_t players[MAX_STATES], found_players[MAX_STATES];
+static int nplayers, nfound_players;
+
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
-    if (s_nfound_st == MAX_STATES) return;
-    plg_json_str(dev, "stateSource", v, sizeof(v));
-    if (strcmp(v, "plugin") != 0) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
+    player_t player = {0};
+    plg_json_str(dev, "id", player.id, sizeof player.id);
+    plg_json_str(cfg, "host", player.host, sizeof player.host);
+    if (!player.id[0] || !player.host[0]) return;
+    player.port = (int)plg_json_num(cfg, "port", 1400, 1, 65535);
+    if (nfound_players < MAX_STATES) found_players[nfound_players++] = player;
+    plg_json_str(dev, "stateSource", v, sizeof(v));
+    if (strcmp(v, "plugin") != 0 || s_nfound_st == MAX_STATES) return;
     state_t *d = &s_found_st[s_nfound_st];
     memset(d, 0, sizeof(*d));
-    plg_json_str(dev, "id", d->id, sizeof(d->id));
-    plg_json_str(cfg, "host", d->job.host, sizeof(d->job.host));
-    if (!d->id[0] || !d->job.host[0]) return;
-    d->job.port = (int)plg_json_num(cfg, "port", 1400, 1, 65535);
+    strcpy(d->id, player.id);
+    strcpy(d->job.host, player.host);
+    d->job.port = player.port;
     d->job.group = plg_json_true(cfg, "group_volume");
     d->job.cmd = C_STATE;
     d->elapsed_ms = d->duration_s = -1;
@@ -625,6 +634,8 @@ static void inv_device(const char *dev, const char *cfg) {
 
 /* The list was read: what is known of a device whose settings did not change is kept */
 static void inv_done(void) {
+    nplayers = nfound_players;
+    memcpy(players, found_players, sizeof players);
     int changed = s_nfound_st != s_nst;
     for (int i = 0; i < s_nfound_st; i++) {
         state_t *f = &s_found_st[i], *old = state_find(f->id);
@@ -904,7 +915,9 @@ static int request(const char *ip, int port, int svc, const char *action, const 
 
 static void step(int code, const char *resp, const char *err);
 
+static void browser_failed(void);
 static void job_end(void) {
+    if (s_job.cmd == C_BROWSER) browser_failed();
     s_phase = PH_IDLE;
     if (is_state()) {
         state_done();
@@ -1295,9 +1308,14 @@ static void state_step(int st, int code, const char *resp) {
 }
 
 /* An answer (or none) to the current job's request: code is the HTTP status, -1 none came */
+#include "browser.h"
 static void step(int code, const char *resp, const char *err) {
     job_t *j = &s_job;
     int st = j->step++;
+    if (j->cmd == C_BROWSER) {
+        if (st && code != 200) return job_end();
+        return browse_step(st,resp);
+    }
     if (st > 0 && code != -1) answered(j->host, 1);
     if (is_state()) {
         if (code == -1) job_end(); /* s_read_ok is not set: away */
@@ -1753,6 +1771,15 @@ static void step(int code, const char *resp, const char *err) {
 
 /* The request in flight is over: code is its HTTP status, -1 no answer, -2 too large */
 static void req_done(int code, const char *err) {
+    /* A dropped library read gets one retry within the gateway's five seconds.
+     * Never replay a playback request. */
+    if (s_job.cmd == C_BROWSER && !browser.play && code == -1) {
+        if (browser.retried_read || plg_mono_ms() + 400 >= browser.deadline) return job_end();
+        browser.retried_read = 1;
+        if (s_phase == PH_TOPO && is_ip(s_job.host)) return topo_fetch(s_job.host, s_job.port);
+        if (s_phase == PH_TOPO) return job_end();
+        return browse_step(0, NULL);
+    }
     if (s_phase == PH_TOPO) {
         int ok = code == 200 && parse_topology() == 0;
         if (code == -1 && !is_state()) printf("[-] " ID ": group layout from %s:%d: %s\n", s_req.host, s_req.port, err);
@@ -1926,6 +1953,7 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
 static void handle(const char *buf) {
     plg_msg_t m;
     plg_parse(buf, &m);
+    if (plg_streq(m.command,"app")) return browser_request(buf,&m);
     if (plg_streq(m.action, "start_pair")) { /* the "Find speakers" button */
         job_t d;
         memset(&d, 0, sizeof(d));
@@ -1966,7 +1994,7 @@ static int state_work(int fd) {
         if (s_media == 1) s_dirty = 1;
     }
     if (s_inv.fd < 0 && now >= s_inv.next) {
-        s_nfound_st = 0;
+        nfound_players = s_nfound_st = 0;
         inv_start(&s_inv);
     }
     at = s_inv.fd >= 0 ? s_inv.deadline : s_inv.next;
@@ -2024,7 +2052,7 @@ int main(int argc, char **argv) {
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
     s_sock = fd;
-    char buf[4096];
+    char buf[4352];
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
@@ -2041,6 +2069,8 @@ int main(int argc, char **argv) {
             if (timeout < 0 || left < timeout) timeout = left;
         }
         if (s_req.fd >= 0) {
+            if (s_job.cmd == C_BROWSER && !browser.play && s_req.deadline > browser.deadline)
+                s_req.deadline = browser.deadline;
             p[1].fd = s_req.fd;
             p[1].events = s_req.out_off < s_req.out_len ? POLLOUT : POLLIN;
             int left = s_req.deadline > now ? (int)(s_req.deadline - now) : 0;
