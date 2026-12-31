@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host test for oppo-bluray: fake OPPO/Magnetar TCP servers and Hub datagrams.
 Usage: test_fake_oppo.py <binary> <work dir>"""
-import json, os, queue, socket, sys, threading, time
+import json, os, queue, select, socket, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import Plugin, check, failures  # noqa: E402
 
@@ -34,6 +34,7 @@ class FakePlayer:
         self.connections = 0
         self.reply_delay_s = 0.0
         self.error_on = set()
+        self.power_on = True
         self.enabled = True
         self._stop = False
         self._clients = []
@@ -67,8 +68,14 @@ class FakePlayer:
         if code in self.error_on:
             msg = f"@ER {code} INVALID"
         elif code == "QPW":
-            msg = "@OK ON"
+            msg = "@OK ON" if self.power_on else "@OK OFF"
         else:
+            if code == "PON":
+                self.power_on = True
+            elif code == "POF":
+                self.power_on = False
+            elif code == "POW":
+                self.power_on = not self.power_on
             msg = f"@OK {code}"
         end = "\r\n" if self.framing == "magnetar" else "\r"
         try:
@@ -145,98 +152,225 @@ class FakePlayer:
             pass
 
 
-# Verify manifest.json commands match EXPECTED_CODES (Point 3)
+# Verify manifest.json commands and events match expectations
 manifest = json.load(open(os.path.join(HERE, "manifest.json"), encoding="utf-8"))
 dev_def = manifest["device_definition"]
 manifest_cmds = [c["name"] for c in dev_def.get("default_commands", []) + dev_def.get("optional_commands", [])]
 check("manifest command list matches EXPECTED_CODES", set(manifest_cmds) == set(EXPECTED_CODES.keys()))
 check("manifest includes optional mac config field",
       any(f.get("key") == "mac" for f in dev_def.get("config_fields", [])))
+check("manifest subscribes to config_changed and command_sent events",
+      set(manifest.get("events", [])) >= {"config_changed", "command_sent"})
+
+os.makedirs(WORK, exist_ok=True)
+hub_path = os.path.join(WORK, "hub.sock")
+try:
+    os.unlink(hub_path)
+except OSError:
+    pass
+hub = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+hub.bind(hub_path)
+reports, replies, pending_ids, cond = [], {}, set(), threading.Condition()
+stop_reader = False
+
+
+def hub_reader():
+    while not stop_reader:
+        r, _, _ = select.select([hub], [], [], 0.2)
+        if not r:
+            continue
+        try:
+            msg = json.loads(hub.recv(65536).decode())
+        except (OSError, ValueError):
+            continue
+        with cond:
+            if "reporter" in msg:
+                reports.append(msg)
+            elif "id" in msg and msg["id"] in pending_ids:
+                replies[msg["id"]] = msg
+            cond.notify_all()
+
+
+threading.Thread(target=hub_reader, daemon=True).start()
+
+
+def wait_report(pred, timeout=6.0, since=0):
+    end = time.time() + timeout
+    with cond:
+        while time.time() < end:
+            for r in reports[since:]:
+                if pred(r):
+                    return r
+            cond.wait(max(0.05, end - time.time()))
+    return None
+
+
+def state_of(report, device):
+    for s in report.get("states", []):
+        if s.get("device") == device:
+            return s
+    return None
+
 
 udp20x = FakePlayer(18123, "udp20x")
 bdp = FakePlayer(48360, "bdp")
 magnetar = FakePlayer(8102, "magnetar")
 offline_port = 18199
 
-p = Plugin(BIN, WORK, "oppo-bluray")
+devfile = os.path.join(WORK, "devices.json")
+with open(devfile, "w", encoding="utf-8") as f:
+    json.dump({"devices": [
+        {"id": "10", "name": "OPPO UDP-203", "plugin": "oppo-bluray", "stateSource": "plugin",
+         "config": {"host": "127.0.0.1", "port": 18123}},
+        {"id": "11", "name": "Offline OPPO", "plugin": "oppo-bluray", "stateSource": "plugin",
+         "config": {"host": "127.0.0.1", "port": offline_port}},
+        {"id": "12", "name": "Unreported OPPO", "plugin": "oppo-bluray",
+         "config": {"host": "127.0.0.1", "port": 48360}},
+    ]}, f)
+
+p = Plugin(BIN, WORK, "oppo-bluray",
+           env_extra={"HARMONY_HUB_SOCKET": hub_path, "HARMONY_DEVICES_FILE": devfile})
 cfg_udp = {"host": "127.0.0.1", "port": 18123}
 cfg_bdp = {"host": "127.0.0.1", "port": 48360}
 cfg_mag = {"host": "127.0.0.1", "port": 8102}
 cfg_off = {"host": "127.0.0.1", "port": offline_port, "mac": "AA:BB:CC:DD:EE:FF"}
 
 try:
-    # 1. All 46 manifest commands map to exact OPPO codes (including Yellow -> YLW, Input -> INP)
+    # 1. Startup two-way state reporting via devices.json & QPW
+    r = wait_report(lambda rep: state_of(rep, "10") and state_of(rep, "10").get("power") == "on", 6.0)
+    check("startup state reports power on from #QPW (@OK ON)", r is not None)
+    if r:
+        s11 = state_of(r, "11")
+        check("offline player reported unavailable/unknown",
+              s11 is not None and s11.get("available") is False and s11.get("power") == "unknown")
+        check("device without stateSource=plugin is omitted from reports", state_of(r, "12") is None)
+
+    # 2. PowerOff / PowerOn transitions update reported state
+    with cond:
+        mark = len(reports)
+    p.send("PowerOff", device_id="10", config=cfg_udp)
+    r_off = wait_report(lambda rep: state_of(rep, "10") and state_of(rep, "10").get("power") == "off", 5.0, mark)
+    check("PowerOff updates reported state to power off (@OK OFF)", r_off is not None)
+
+    with cond:
+        mark = len(reports)
+    p.send("PowerOn", device_id="10", config=cfg_udp)
+    r_on = wait_report(lambda rep: state_of(rep, "10") and state_of(rep, "10").get("power") == "on", 5.0, mark)
+    check("PowerOn updates reported state back to power on (@OK ON)", r_on is not None)
+
+    # 3. External infrared command_sent event triggers immediate QPW probe
+    udp20x.power_on = False
+    with cond:
+        mark = len(reports)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ev_sock:
+        ev_sock.sendto(json.dumps({
+            "event": "command_sent",
+            "data": {"device": "10", "command": "PowerOff", "power": "off", "transport": "ir"}
+        }).encode(), p.sock)
+    r_ir = wait_report(lambda rep: state_of(rep, "10") and state_of(rep, "10").get("power") == "off", 5.0, mark)
+    check("external IR command_sent event updates power state to off", r_ir is not None)
+    udp20x.power_on = True
+
+    # 4. config_changed event reloads devices.json immediately
+    with open(devfile) as f:
+        devs = json.load(f)
+    devs["devices"].append({"id": "22", "name": "Magnetar", "plugin": "oppo-bluray", "stateSource": "plugin",
+                            "config": {"host": "127.0.0.1", "port": 8102}})
+    with open(devfile + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(devs, f)
+    os.rename(devfile + ".tmp", devfile)
+    with cond:
+        mark = len(reports)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ev_sock:
+        ev_sock.sendto(json.dumps({"event": "config_changed", "data": {"files": ["devices"]}}).encode(), p.sock)
+    r_cfg = wait_report(lambda rep: state_of(rep, "22") and state_of(rep, "22").get("power") == "on", 5.0, mark)
+    check("config_changed reloads devices.json and reports new Magnetar device", r_cfg is not None)
+
+    # 5. All 46 manifest commands map to exact OPPO codes (including Yellow -> YLW, Input -> INP)
+    udp20x.drain()
     all_ok = True
     for name, code in EXPECTED_CODES.items():
-        p.send(name, config=cfg_udp)
+        p.send(name, device_id="10", config=cfg_udp)
         got = udp20x.next_cmd(1.5)
         if got != f"#{code}\r":
             print(f"[-] mismatch for {name}: expected #{code}\\r, got {got!r}")
             all_ok = False
+        if code in ("PON", "POF", "POW"):
+            # Follow-up QPW query is sent immediately after power commands
+            q = udp20x.next_cmd(1.0)
+            if q != "#QPW\r":
+                print(f"[-] expected follow-up #QPW\\r after {name}, got {q!r}")
+                all_ok = False
     check("all 46 commands send expected #<CODE>\\r on UDP-20X", all_ok)
-    check("single persistent TCP connection reused across all 46 commands", udp20x.connections == 1)
+    check("single persistent TCP connection reused across commands", udp20x.connections == 1)
 
-    # 2. BDP framing: REMOTE <CODE> without line end on port 48360
+    # 6. BDP framing: REMOTE <CODE> without line end on port 48360
     p.send("Eject", config=cfg_bdp)
     check("BDP port 48360 sends REMOTE EJT without line end", bdp.next_cmd(1.5) == "REMOTE EJT")
 
-    # 3. Magnetar framing: #<CODE>\r\n on port 8102
+    # 7. Magnetar framing: #<CODE>\r\n on port 8102
+    magnetar.drain()
     p.send("Play", config=cfg_mag)
     check("Magnetar port 8102 sends #PLA\\r\\n", magnetar.next_cmd(1.5) == "#PLA\r\n")
 
-    # 4. Repeat/release behavior: VolumeUp repeats, release sends nothing extra
+    # 8. Repeat/release behavior: VolumeUp repeats, release sends nothing extra
     udp20x.drain()
     for act in ("press", "repeat", "repeat", "release"):
-        p.send("VolumeUp", act, config=cfg_udp)
+        p.send("VolumeUp", act, device_id="10", config=cfg_udp)
     vups = [udp20x.next_cmd(1.0) for _ in range(3)]
     check("VolumeUp press + 2 repeats -> 3 #VUP\\r and nothing on release",
           vups == ["#VUP\r"] * 3 and udp20x.next_cmd(0.4) is None)
 
-    # 5. Slow player pacing: rapid commands wait for player's response
+    # 9. Slow player pacing: rapid commands wait for player's response
     udp20x.drain()
     udp20x.reply_delay_s = 0.25
     t0 = time.monotonic()
     for cmd in ("DirectionDown", "DirectionDown", "Select"):
-        p.send(cmd, config=cfg_udp)
+        p.send(cmd, device_id="10", config=cfg_udp)
     got_seq = [udp20x.next_cmd(2.0) for _ in range(3)]
     elapsed = time.monotonic() - t0
     udp20x.reply_delay_s = 0.0
     check("rapid commands wait for slow player response",
           got_seq == ["#NDN\r", "#NDN\r", "#SEL\r"] and elapsed >= 0.45)
 
-    # 6. Idle keep-alive (#QPW\r) fires at -DKEEPALIVE_INTERVAL_MS=2000
+    # 10. Idle keep-alive (#QPW\r) fires at -DKEEPALIVE_INTERVAL_MS=2000
     udp20x.drain()
     check("idle keep-alive sends #QPW\\r", udp20x.next_cmd(3.2) == "#QPW\r")
 
-    # 7. Point 5: offline player A does not block online player B
-    p.send("Play", config=cfg_off)
+    # 11. Offline player A does not block online player B
+    p.send("Play", device_id="11", config=cfg_off)
     time.sleep(0.1)
     udp20x.drain()
-    p.send("Pause", config=cfg_udp)
+    p.send("Pause", device_id="10", config=cfg_udp)
     check("offline player A does not block online player B", udp20x.next_cmd(1.5) == "#PAU\r")
 
-    # 8. Point 1: PowerOff cancels active PowerOn WoL retry loop
-    p.send("PowerOn", config=cfg_off)
+    # 12. PowerOff cancels active PowerOn WoL retry loop
+    p.send("PowerOn", device_id="11", config=cfg_off)
     time.sleep(0.2)
-    p.send("PowerOff", config=cfg_off)
+    p.send("PowerOff", device_id="11", config=cfg_off)
     late_player = FakePlayer(offline_port, "udp20x")
     time.sleep(1.3)
     check("PowerOff cancels pending PowerOn WoL retries", late_player.next_cmd(0.4) is None)
     late_player.stop()
 
-    # 9. Point 2: @ER on PowerOn fails immediately without WoL retries
+    # 13. @ER on PowerOn fails immediately without WoL retries
     udp20x.drain()
     udp20x.error_on.add("PON")
-    p.send("PowerOn", config=cfg_udp)
+    p.send("PowerOn", device_id="10", config=cfg_udp)
     first_pon = udp20x.next_cmd(1.5)
     retry_pon = udp20x.next_cmd(1.4)
     udp20x.error_on.clear()
     check("@ER on PowerOn does not retry PON", first_pon == "#PON\r" and retry_pon is None)
 finally:
     rc = p.stop()
+    stop_reader = True
     udp20x.stop()
     bdp.stop()
     magnetar.stop()
+    try:
+        hub.close()
+    except OSError:
+        pass
 
 check("plugin exits cleanly on SIGTERM", rc == 0)
 print("oppo-bluray: %s" % ("all passed" if not failures else "%d FAILED" % len(failures)))

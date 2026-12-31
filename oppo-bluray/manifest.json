@@ -1,16 +1,20 @@
 {
   "id": "oppo-bluray",
   "name": "OPPO / Magnetar Blu-ray IP Control",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.1",
   "author": "residualimages",
-  "description": "TCP/IP network control for OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players.",
+  "description": "TCP/IP network control and two-way power state reporting for OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/oppo-bluray",
   "entrypoint": "bin/oppo_bluray",
   "files": [
     "manifest.json",
     "bin/oppo_bluray"
+  ],
+  "events": [
+    "config_changed",
+    "command_sent"
   ],
   "device_definition": {
     "device_type": "bluray",
