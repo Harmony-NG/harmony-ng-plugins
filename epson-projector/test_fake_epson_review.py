@@ -426,6 +426,49 @@ check('14: the held PowerOn is dropped after its limit (8 s here, 2 minutes in t
 check('14: the held input is dropped after its limit', b_proj.power == ON and b_proj.input == '32')
 stop(hub)
 
+# ------------------------------------------------------------------------------------------------------------ Hub test: four projectors, a Check
+print('15: four projectors in the Hub list fill the plugin, and the Check of another one (the Hub test of db7880b: "The plugin is busy")')
+four = [FakeProjector() for _ in range(4)]
+fifth = FakeProjector()
+inventory[:] = [device(str(41 + i), cfg_of(f)) for i, f in enumerate(four)]
+hub = new_hub('r15', cfg_of(four[0]))
+for i in range(4):
+    check('the projector %d of 4 is read' % (i + 1), wait_state(hub, str(41 + i), available=True))
+st = start_pair(hub, port=fifth.port)
+check('15: Check of a fifth projector (a port that is in no device): Found, not busy (%s)' % (st and st['message']),
+      st and st['ok'] is True and 'QB1000' in st['message'])
+for n in range(3):
+    more = FakeProjector()
+    st = start_pair(hub, port=more.port)
+    check('15: Check of another projector, number %d in a row: Found, its place is free again (%s)' % (n + 1, st and st['message']),
+          st and st['ok'] is True and 'Found' in st['message'])
+st = start_pair(hub, port=four[2].port)
+check('15: Check of one of the four: Found (%s)' % (st and st['message']), st and st['ok'] is True and 'Found' in st['message'])
+r = ask(hub, 'PowerOn', cfg_of(fifth))
+check('15: a command for a fifth projector that is not in the list is sent (%s)' % r, r['ok'] is True and fifth.commands(1.5) == '%1POWR 1')
+sixth, seventh = FakeProjector(), FakeProjector()
+check('15: a command for a sixth projector outside the list is sent', ask(hub, 'PowerOn', cfg_of(sixth))['ok'] is True)
+r = ask(hub, 'PowerOn', cfg_of(seventh))
+check('15: a seventh is refused: only two places outside the list (%s)' % r, r['ok'] is False and 'too many' in r.get('reason', ''))
+stop(hub)
+inventory[:] = [device(str(51 + i), cfg_of(f)) for i, f in enumerate(four + [fifth])]
+hub = new_hub('r15b', cfg_of(four[0]))
+wait_state(hub, '54', available=True)
+pump(hub, 1.0)
+check('15: a fifth projector in the Hub list says in the log that it is not served',
+      'only the first 4 are served' in open(hub.log_path, errors='replace').read())
+check('15: and it is not reported', last_state(hub, '55') is None or not last_state(hub, '55').get('available'))
+stop(hub)
+inventory[:] = [device('61', cfg_of(four[0]))]
+hub = new_hub('r15c', cfg_of(four[0]))
+wait_state(hub, '61', available=True)
+ups = [FakeProjector() for _ in range(3)]
+check('15: two commands for projectors outside the list are sent', all(ask(hub, 'PowerOn', cfg_of(f))['ok'] is True for f in ups[:2]))
+r = ask(hub, 'PowerOn', cfg_of(ups[2]))
+check('15: the third is refused although places are free: they are kept for the projectors of the list (%s)' % r,
+      r['ok'] is False and 'too many' in r.get('reason', ''))
+stop(hub)
+
 if failures:
     print('[-] %d check(s) failed' % len(failures))
     sys.exit(1)

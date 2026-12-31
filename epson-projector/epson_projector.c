@@ -20,9 +20,9 @@
 
 static const char *s_data;
 static int s_hub_fd = -1;
-static ep_dev_t s_dev[MAX_DEVS];
+static ep_dev_t s_dev[MAX_SLOTS];
 static dev_cfg_t s_new[MAX_DEVS];
-static int s_nnew, s_dirty;
+static int s_nnew, s_over, s_over_said, s_dirty;
 static uint64_t s_reported;
 static inv_t s_inv = {.fd = -1};
 
@@ -53,11 +53,14 @@ static void cfg_read(dev_cfg_t *c, const char *json) {
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
     dev_cfg_t *c = &s_new[s_nnew];
-    if (s_nnew == MAX_DEVS) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
     plg_json_str(dev, "stateSource", v, sizeof(v));
     if (strcmp(v, "plugin") != 0) return;
+    if (s_nnew == MAX_DEVS) {
+        s_over++;
+        return;
+    }
     if (!cfg[0]) cfg = dev;
     memset(c, 0, sizeof(*c));
     plg_json_str(dev, "id", c->id, sizeof(c->id));
@@ -122,20 +125,24 @@ static void dev_set(ep_dev_t *d, const dev_cfg_t *c, int inputs) {
 }
 
 static ep_dev_t *dev_find(const char *host, int port) {
-    for (int i = 0; i < MAX_DEVS; i++)
+    for (int i = 0; i < MAX_SLOTS; i++)
         if (s_dev[i].used && strcmp(s_dev[i].c.host, host) == 0 && s_dev[i].c.port == port) return &s_dev[i];
     return NULL;
 }
 
-static ep_dev_t *dev_alloc(void) {
-    for (int i = 0; i < MAX_DEVS; i++)
+/* The projectors of the Hub's list have MAX_DEVS places; a Check or a command for one that is not in the list has MAX_ADHOC more */
+static ep_dev_t *dev_alloc(int listed) {
+    int adhoc = 0;
+    for (int i = 0; i < MAX_SLOTS; i++) adhoc += s_dev[i].used && !s_dev[i].reported;
+    if (!listed && adhoc >= MAX_ADHOC) return NULL;
+    for (int i = 0; i < MAX_SLOTS; i++)
         if (!s_dev[i].used) return &s_dev[i];
     return NULL;
 }
 
 static int n_reported(void) {
     int n = 0;
-    for (int i = 0; i < MAX_DEVS; i++) n += s_dev[i].used && s_dev[i].reported;
+    for (int i = 0; i < MAX_SLOTS; i++) n += s_dev[i].used && s_dev[i].reported;
     return n;
 }
 
@@ -149,7 +156,9 @@ static int same_inputs(const dev_cfg_t *a, const dev_cfg_t *b) {
 /* The whole list was read: the devices of the Hub replace those known until now */
 static void inv_done(void) {
     int changed = 0;
-    for (int i = 0; i < MAX_DEVS; i++) {
+    if (s_over != s_over_said) printf("[!] " ID ": the Hub lists more than %d projectors, only the first %d are served\n", MAX_DEVS, MAX_DEVS);
+    s_over_said = s_over;
+    for (int i = 0; i < MAX_SLOTS; i++) {
         ep_dev_t *d = &s_dev[i];
         int keep = 0;
         for (int k = 0; k < s_nnew && d->used && d->reported; k++) keep |= strcmp(s_new[k].host, d->c.host) == 0 && s_new[k].port == d->c.port;
@@ -160,7 +169,7 @@ static void inv_done(void) {
     }
     for (int k = 0; k < s_nnew; k++) {
         ep_dev_t *d = dev_find(s_new[k].host, s_new[k].port);
-        if (!d && !(d = dev_alloc())) continue;
+        if (!d && !(d = dev_alloc(1))) continue;
         changed |= !d->used || !d->reported || !same_inputs(&d->c, &s_new[k]);
         dev_set(d, &s_new[k], 1);
         d->reported = 1;
@@ -177,10 +186,11 @@ static ep_dev_t *dev_for_cmd(const char *buf, const plg_msg_t *m) {
     snprintf(c.host, sizeof(c.host), "%s", m->host);
     ep_dev_t *d = dev_find(c.host, c.port);
     if (!d) {
-        if (!(d = dev_alloc())) return NULL;
+        if (!(d = dev_alloc(0))) return NULL;
         printf("[*] " ID ": a command for a projector that is not in the Hub's list\n");
     }
     dev_set(d, &c, 0);
+    d->pair_only = 0;
     d->last_cmd = plg_mono_ms();
     return d;
 }
@@ -234,7 +244,7 @@ static int polled(const ep_dev_t *d, uint64_t now) {
 
 static void report(void) {
     errno = 0;
-    for (int i = 0; i < MAX_DEVS; i++) {
+    for (int i = 0; i < MAX_SLOTS; i++) {
         ep_dev_t *d = &s_dev[i];
         if (!d->used || !d->reported) continue;
         int pc = power_class(d);
@@ -257,7 +267,7 @@ static void report(void) {
 static uint64_t report_at(void) {
     if (!s_dirty && !n_reported()) return UINT64_MAX;
     uint64_t at = s_dirty ? 0 : s_reported + HEARTBEAT_MS;
-    for (int i = 0; i < MAX_DEVS; i++) {
+    for (int i = 0; i < MAX_SLOTS; i++) {
         const ep_dev_t *d = &s_dev[i];
         if (!d->used || !d->reported) continue;
         /* the reply of a command comes first; one that stays open (a power command of ESC/VP.net takes up to 40 s) does not hold the report back for long */
@@ -457,7 +467,7 @@ static void hold_input(ep_dev_t *d, int idx, const char *id, uint64_t now) {
 static void dev_go(ep_dev_t *d, uint64_t now) {
     d->waiting = 0;
     if (d->ex.stage) return;
-    if (!d->reported && !d->nq && !pending(d) && now >= d->last_cmd + ADHOC_IDLE_MS) {
+    if (!d->reported && !d->nq && !pending(d) && (d->pair_only || now >= d->last_cmd + ADHOC_IDLE_MS)) {
         dev_free(d);
         return;
     }
@@ -547,7 +557,9 @@ static uint64_t dev_due(const ep_dev_t *d) {
     } else if (d->nq) {
         w = d->q[0].retry_at > now ? d->q[0].retry_at : d->waiting ? UINT64_MAX : 0;
     } else {
-        if (polled(d, now)) {
+        if (!d->reported && d->pair_only && !pending(d)) {
+            w = 0;
+        } else if (polled(d, now)) {
             w = d->next_poll;
         } else if (!d->reported) {
             w = d->last_cmd + ADHOC_IDLE_MS;
@@ -629,15 +641,16 @@ static void command(ep_dev_t *d, const plg_msg_t *m) {
 static ep_dev_t *dev_for_pair(const char *buf, const plg_msg_t *m) {
     int port = (int)plg_json_num(buf, "port", 0, 0, 65535);
     ep_dev_t *d = NULL;
-    for (int i = 0; i < MAX_DEVS && !d; i++)
+    for (int i = 0; i < MAX_SLOTS && !d; i++)
         if (s_dev[i].used && strcmp(s_dev[i].c.host, m->host) == 0 && (!port || s_dev[i].c.port == port)) d = &s_dev[i];
     if (!d) {
         dev_cfg_t c;
-        if (!(d = dev_alloc())) return NULL;
+        if (!(d = dev_alloc(0))) return NULL;
         memset(&c, 0, sizeof(c));
         snprintf(c.host, sizeof(c.host), "%s", m->host);
         c.port = port;
         dev_set(d, &c, 0);
+        d->pair_only = 1;
     }
     d->last_cmd = plg_mono_ms();
     return d;
@@ -664,7 +677,7 @@ static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv.next = now;
     if (strcmp(name, "command_sent") != 0) return;
     plg_json_str(buf, "device", id, sizeof(id));
-    for (int i = 0; i < MAX_DEVS; i++) {
+    for (int i = 0; i < MAX_SLOTS; i++) {
         ep_dev_t *d = &s_dev[i];
         if (!d->used || !d->reported || strcmp(d->c.id, id) != 0) continue;
         d->burst_until = now + BURST_MS;
@@ -703,17 +716,17 @@ int main(int argc, char **argv) {
     s_hub_fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (s_hub_fd < 0) return 1;
     s_data = plg_data_dir(ID);
-    for (int i = 0; i < MAX_DEVS; i++) s_dev[i].ex.fd = s_dev[i].cfd = -1, s_dev[i].in_idx = s_dev[i].warned_idx = -1;
+    for (int i = 0; i < MAX_SLOTS; i++) s_dev[i].ex.fd = s_dev[i].cfd = -1, s_dev[i].in_idx = s_dev[i].warned_idx = -1;
     const char *hub = getenv("HARMONY_HUB_SOCKET");
     int reports = hub && hub[0];
     if (reports) inv_start(&s_inv);
     static char buf[8192];
     while (plg_running) {
-        struct pollfd pfd[2 + 2 * MAX_DEVS];
+        struct pollfd pfd[2 + 2 * MAX_SLOTS];
         uint64_t now = plg_mono_ms(), wake = now + 1000;
         pfd[0] = (struct pollfd){.fd = s_hub_fd, .events = POLLIN};
         pfd[1] = (struct pollfd){.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT};
-        for (int i = 0; i < MAX_DEVS; i++) {
+        for (int i = 0; i < MAX_SLOTS; i++) {
             const ep_dev_t *d = &s_dev[i];
             pfd[2 + 2 * i] = (struct pollfd){.fd = d->used ? d->ex.fd : -1, .events = (short)d->ex.events};
             pfd[3 + 2 * i] = (struct pollfd){.fd = d->used ? lookup_fd(&d->lk) : -1, .events = POLLIN};
@@ -721,11 +734,11 @@ int main(int argc, char **argv) {
         }
         if (reports && report_at() < wake) wake = report_at();
         if (reports && s_inv.fd < 0 && s_inv.next < wake) wake = s_inv.next;
-        int pr = poll(pfd, 2 + 2 * MAX_DEVS, wake > now ? (int)(wake - now) : 0);
+        int pr = poll(pfd, 2 + 2 * MAX_SLOTS, wake > now ? (int)(wake - now) : 0);
         if (pr < 0 && errno != EINTR) break;
-        if (pr <= 0) for (int i = 0; i < 2 + 2 * MAX_DEVS; i++) pfd[i].revents = 0;
+        if (pr <= 0) for (int i = 0; i < 2 + 2 * MAX_SLOTS; i++) pfd[i].revents = 0;
         now = plg_mono_ms();
-        for (int i = 0; i < MAX_DEVS; i++) {
+        for (int i = 0; i < MAX_SLOTS; i++) {
             ep_dev_t *d = &s_dev[i];
             if (!d->used) continue;
             lookup_step(&d->lk, pfd[3 + 2 * i].revents);
@@ -733,18 +746,18 @@ int main(int argc, char **argv) {
         }
         if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[1].revents, inv_device)) inv_done();
         if (reports && s_inv.fd < 0 && now >= s_inv.next) {
-            s_nnew = 0;
+            s_nnew = s_over = 0;
             inv_start(&s_inv);
         }
         int got = (pfd[0].revents & POLLIN) && plg_recv(s_hub_fd, buf, sizeof(buf), 0) > 0;
         if (got) handle(buf);
         now = plg_mono_ms();
-        for (int i = 0; i < MAX_DEVS; i++)
+        for (int i = 0; i < MAX_SLOTS; i++)
             if (s_dev[i].used) dev_go(&s_dev[i], now);
         if (reports && !got && plg_mono_ms() >= report_at()) report();
     }
     if (s_inv.fd >= 0) close(s_inv.fd);
-    for (int i = 0; i < MAX_DEVS; i++) dev_free(&s_dev[i]);
+    for (int i = 0; i < MAX_SLOTS; i++) dev_free(&s_dev[i]);
     close(s_hub_fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");

@@ -17,7 +17,7 @@ The plugin links the Hub's BearSSL only for MD5 (PJLink authentication and Web C
 1. Install the plugin and add a device of the type `projector` with the plugin `epson-projector`.
 2. Enter the projector's IP address or host name, then press **Check**: it reads the model and tells which protocol answered. It never changes anything on the projector.
 3. Add the inputs you use (for example HDMI 1 with the command `InputHdmi1`) to the device's input list.
-4. To see live state in the Hub, set the device's **State source** to **Plugin**. The plugin reports state only for such devices (read from the Hub's device list, every minute and when it changes), and controls every projector either way. Up to 4 projectors.
+4. To see live state in the Hub, set the device's **State source** to **Plugin**. The plugin reports state only for such devices (read from the Hub's device list, every minute and when it changes), and controls every projector either way. Up to 4 projectors: a fifth one in the Hub's list is not served, and the log says so. Check and commands for a projector that is not in the list still work, two at a time.
 
 | Field | Meaning |
 | --- | --- |

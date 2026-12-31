@@ -2,6 +2,8 @@
 #define EP_H
 
 #define MAX_DEVS 4
+#define MAX_ADHOC 2
+#define MAX_SLOTS (MAX_DEVS + MAX_ADHOC)
 #define MAX_IN 16
 #define MAX_Q 4
 
@@ -136,7 +138,7 @@ typedef struct {
     job_t q[MAX_Q];
     int nq, waiting, cfd;
     int cands[3], ncand, cand, locked, tried;
-    int power, reach, fails, muted, mac_learned, auth_logged, in_idx, warned_idx, bad_proto, auth_seen, model_done;
+    int power, reach, fails, muted, mac_learned, auth_logged, in_idx, warned_idx, bad_proto, auth_seen, model_done, pair_only;
     char model[40];
     unsigned w_nc;
     int w_have;
