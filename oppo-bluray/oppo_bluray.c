@@ -862,7 +862,7 @@ static void handle(int ipc_fd, const char *buf) {
         plg_reply(ipc_fd, &m, 1, "");
         if (d->state_plugin &&
             (strcmp(code, "PON") == 0 || strcmp(code, "POF") == 0 || strcmp(code, "POW") == 0)) {
-            dev_query_power(d);
+            d->event_ask_ms = plg_mono_ms() + 1200;
         }
         return;
     }

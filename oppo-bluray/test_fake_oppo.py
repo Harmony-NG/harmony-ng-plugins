@@ -297,7 +297,7 @@ try:
             all_ok = False
         if code in ("PON", "POF", "POW"):
             # Follow-up QPW query is sent immediately after power commands
-            q = udp20x.next_cmd(1.0)
+            q = udp20x.next_cmd(2.0)
             if q != "#QPW\r":
                 print(f"[-] expected follow-up #QPW\\r after {name}, got {q!r}")
                 all_ok = False
@@ -306,7 +306,7 @@ try:
 
     # 6. BDP framing: REMOTE <CODE> without line end on port 48360
     p.send("Eject", config=cfg_bdp)
-    check("BDP port 48360 sends REMOTE EJT without line end", bdp.next_cmd(1.5) == "REMOTE EJT")
+    check("BDP port 48360 sends REMOTE EJT without line end", bdp.next_cmd(2.0) == "REMOTE EJT")
 
     # 7. Magnetar framing: #<CODE>\r\n on port 8102
     magnetar.drain()
