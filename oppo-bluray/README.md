@@ -2,13 +2,15 @@
 
 TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`v4-time64` and Linux) supporting **OPPO Digital** and **Magnetar** Blu-ray players.
 
-## Supported Players & Wire Protocols
+## Supported Players & Protocols
 
-- **OPPO UDP-203 / UDP-205** — TCP port `23` (`#<CODE>\r` framing). Tested on physical hardware (OPPO UDP-203) with **Network Standby** enabled.
-- **OPPO BDP-103 / BDP-103D / BDP-105 / BDP-105D** — TCP port `48360` (`REMOTE <CODE>` framing, no line ending). Untested on physical hardware.
-- **OPPO BDP-93 / BDP-95** — TCP port `48360` (`REMOTE <CODE>` framing, no line ending). Untested on physical hardware.
-- **OPPO BDP-83 / BDP-83SE** — TCP port `19999` (`REMOTE <CODE>` framing, no line ending). Untested on physical hardware.
-- **Magnetar UDP800 / UDP900** — TCP port `8102` (`#<CODE>\r\n` framing + Wake-on-LAN). Untested on physical hardware.
+| Brand / Model Series | TCP Port | Protocol Format | Testing Status |
+| --- | --- | --- | --- |
+| **OPPO UDP-203 / UDP-205** | `23` | `#CODE\r` | Tested on physical hardware (OPPO UDP-203) |
+| **OPPO BDP-103 / BDP-103D / BDP-105 / BDP-105D** | `48360` | `REMOTE CODE` (no line ending) | Untested on physical hardware |
+| **OPPO BDP-93 / BDP-95** | `48360` | `REMOTE CODE` (no line ending) | Untested on physical hardware |
+| **OPPO BDP-83 / BDP-83SE** | `19999` | `REMOTE CODE` (no line ending) | Untested on physical hardware |
+| **Magnetar UDP800 / UDP900** | `8102` | `#CODE\r\n` + Wake-on-LAN | Untested on physical hardware |
 
 ## Prerequisites & Connection Notes
 
@@ -18,10 +20,36 @@ TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`
 
 ## Live Two-Way Power State (`v1.1.0`)
 
-- When a device has **State Source** set to **Plugin** (`"stateSource": "plugin"`), the plugin monitors `#QPW` responses (`@OK ON` / `@OK OFF`) during initial connect, after power commands, on external infrared `command_sent` events, and during the 15-second idle keep-alive poll.
-- Power state (`"on"` / `"off"`) and availability (`true` / `"false"`) are reported directly to the Hub so remotes and the Web UI stay synchronized even when the player is toggled from its front panel or physical remote.
-- **Upgrading from `v1.0.0`:** If you already configured an OPPO or Magnetar device under `v1.0.0`, open that device in the Hub Web UI / Device Studio and set its **State Source** to **Plugin** (`"stateSource": "plugin"`) so it begins receiving live power state updates immediately.
+- **Plugin State Reporting:** When a device has **State Source** set to **Plugin** (`"stateSource": "plugin"`), the plugin monitors `#QPW` responses (`@OK ON` / `@OK OFF`) during initial connect, after power commands, on external infrared `command_sent` events, and during the 15-second idle keep-alive poll.
+- **Real-Time Sync:** Power state (`"on"` / `"off"`) and availability (`true` / `false`) are reported directly to the Hub so remotes and the Web UI stay synchronized even when the player is switched on or off from its front panel or physical remote.
+- **Upgrading Existing `v1.0.0` Devices:** If you already configured an `oppo-bluray` device under `v1.0.0`, open that device in the Hub Web UI / Device Studio and set its **State Source** to **Plugin** to enable live two-way power state reporting.
 
 ## Supported Commands
 
-All 46 standard commands are supported (`PowerOn` -> `PON`, `PowerOff` -> `POF`, `PowerToggle` -> `POW`, `Play` -> `PLA`, `Pause` -> `PAU`, `Stop` -> `STP`, `Next` -> `NXT`, `Previous` -> `PRE`, `FastForward` -> `FWD`, `Rewind` -> `REV`, `Eject` -> `EJT`, `Home` -> `HOM`, `TopMenu` -> `TTL`, `PopUpMenu` -> `MNU`, `Return` -> `RET`, `DirectionUp` -> `NUP`, `DirectionDown` -> `NDN`, `DirectionLeft` -> `NLT`, `DirectionRight` -> `NRT`, `Select` -> `SEL`, `Info` -> `OSD`, `Audio` -> `AUD`, `Subtitle` -> `SUB`, `Setup` -> `SET`, `VolumeUp` -> `VUP`, `VolumeDown` -> `VDN`, `Mute` -> `MUT`, `Input` -> `INP`, `Resolution` -> `HDM`, `HDR` -> `HDR`, `Dimmer` -> `DIM`, `PureAudio` -> `PUR`, `Red` -> `RED`, `Green` -> `GRN`, `Yellow` -> `YLW`, `Blue` -> `BLU`, and `Number0`–`Number9` -> `NU0`–`NU9`). Any arbitrary 3-letter uppercase OPPO/Magnetar protocol code (such as `ZOM` or `PUP`) can also be passed directly as a command name.
+Any arbitrary 3-letter uppercase OPPO/Magnetar protocol code (such as `ZOM` or `PUP`) can also be passed directly as a command name.
+
+| Command Name | Code |  | Command Name | Code |
+| --- | --- | --- | --- | --- |
+| `PowerOn` | `PON` |  | `Setup` | `SET` |
+| `PowerOff` | `POF` |  | `VolumeUp` | `VUP` |
+| `PowerToggle` | `POW` |  | `VolumeDown` | `VDN` |
+| `Play` | `PLA` |  | `Mute` | `MUT` |
+| `Pause` | `PAU` |  | `Input` | `INP` |
+| `Stop` | `STP` |  | `Resolution` | `HDM` |
+| `Next` | `NXT` |  | `HDR` | `HDR` |
+| `Previous` | `PRE` |  | `Dimmer` | `DIM` |
+| `FastForward` | `FWD` |  | `PureAudio` | `PUR` |
+| `Rewind` | `REV` |  | `Red` | `RED` |
+| `Eject` | `EJT` |  | `Green` | `GRN` |
+| `Home` | `HOM` |  | `Yellow` | `YLW` |
+| `TopMenu` | `TTL` |  | `Blue` | `BLU` |
+| `PopUpMenu` | `MNU` |  | `Number0` | `NU0` |
+| `Return` | `RET` |  | `Number1` | `NU1` |
+| `DirectionUp` | `NUP` |  | `Number2` | `NU2` |
+| `DirectionDown` | `NDN` |  | `Number3` | `NU3` |
+| `DirectionLeft` | `NLT` |  | `Number4` | `NU4` |
+| `DirectionRight` | `NRT` |  | `Number5` | `NU5` |
+| `Select` | `SEL` |  | `Number6` | `NU6` |
+| `Info` | `OSD` |  | `Number7` | `NU7` |
+| `Audio` | `AUD` |  | `Number8` | `NU8` |
+| `Subtitle` | `SUB` |  | `Number9` | `NU9` |
