@@ -14,6 +14,9 @@ class FakeProjector:
         self.valid_inputs = {'31', '32', '33', '11'}
         self.refuse = {}          # command name -> error digit, e.g. {'AVMT': '2'}
         self.refuse_set = {}      # the same, for a command that sets and not for a query
+        self.strict_warm = False  # an input is refused (ERR3) while the projector warms up
+        self.odd_set = False      # a command that sets something is answered with a word PJLink does not have
+        self.set_delay = 0.0      # seconds before a command that sets something is answered
         self.log = queue.Queue()  # commands that change something
         self.all = []             # every command received
         self.connections = 0
@@ -81,6 +84,8 @@ class FakeProjector:
                 line = line[32:]
             self.all.append(line)
             reply = self._answer(line)
+            if self.set_delay and not line.endswith('?'):
+                time.sleep(self.set_delay)
             if self.mode == 'mute':
                 return
             c.sendall(reply.encode() + b'\r')
@@ -101,6 +106,8 @@ class FakeProjector:
                 self.log.put(line)
                 if name in self.refuse_set:
                     return head + 'ERR' + self.refuse_set[name]
+                if self.odd_set:
+                    return head + 'WHAT'
             if name == 'POWR':
                 if query:
                     return head + str(self.power)
@@ -118,7 +125,7 @@ class FakeProjector:
                     return head + 'OK'
                 return head + 'ERR2'
             if name == 'INPT':
-                if self.power not in (ON, WARM):
+                if self.power not in (ON, WARM) or (self.strict_warm and self.power == WARM):
                     return head + 'ERR3'
                 if query:
                     return head + self.input
@@ -152,13 +159,25 @@ class FakeProjector:
 
 
 class FakeEsc:
-    """A fake ESC/VP.net projector: the hello, then ESC/VP21 verbs ended by CR, answers ended by ':'."""
+    """A fake ESC/VP.net projector: the hello, then ESC/VP21 verbs ended by CR, answers ended by ':'.
+
+    The hello and the status codes are from the ESC/VP.net specification, section 5
+    (https://support.atlona.com/hc/en-us/article_attachments/360074216753): a 16-byte header (the 10 characters ESC/VP.net, version 0x10,
+    type 0x03 connect, sequence 0, status, number of headers), then per header 18 bytes (identifier 1 = password, attribute 1 = plain
+    text, 16 bytes). Status 0x20 ok, 0x41 password needed, 0x43 wrong password, 0x45 request not allowed, 0x53 busy.
+    A command that takes time (delay['PWR ON'] = seconds) is answered with its ':' only when the time has passed: the guide's
+    section 4.2 (https://www.epson.co.nz/d/pub/epson/techtips/escvp21%20command%20guide.pdf) gives up to 40 s for PWR ON,
+    10 s for PWR OFF, 5 s for SOURCE and 3 s for the others.
+    """
 
     def __init__(self, password=None, mode='ok', port=0, warm_s=0.6, cool_s=1.2):
         self.password = password
         self.mode = mode          # ok, standby (hello status 0x45), idle_drop (closes after each answer)
         self.stale = False        # a stray answer follows every answer
         self.refuse_set = False   # PWR ON is answered with ERR
+        self.delay = {}           # a command line -> seconds before its answer
+        self.hellos = []          # the bytes of every hello received
+        self.overlap = 0          # commands that came while another was not answered yet
         self.warm_s, self.cool_s = warm_s, cool_s
         self.power, self.source, self.mute, self.cmode = OFF, '30', 'OFF', '07'
         self.log = queue.Queue()
@@ -187,29 +206,42 @@ class FakeEsc:
         if self.power in (WARM, COOL) and time.monotonic() >= self.t_end:
             self.power = ON if self.power == WARM else OFF
 
+    @staticmethod
+    def _read(c, n):
+        data = b''
+        while len(data) < n:
+            d = c.recv(n - len(data))
+            if not d:
+                return None
+            data += d
+        return data
+
+    @staticmethod
+    def _password_of(headers):
+        for i in range(0, len(headers) - 17, 18):
+            if headers[i] == 1 and headers[i + 1] == 1:
+                return headers[i + 2:i + 18].rstrip(b'\0')
+        return None
+
     def _serve(self, c):
         with self.lock:
             self.connections += 1
         try:
-            hello = b''
-            while len(hello) < 16:
-                d = c.recv(16 - len(hello))
-                if not d:
-                    return
-                hello += d
-            c.settimeout(0.3)
-            try:
-                hello += c.recv(64)
-            except socket.timeout:
-                pass
-            c.settimeout(None)
+            hello = self._read(c, 16)
+            if hello is None:
+                return
+            headers = self._read(c, 18 * hello[15]) if len(hello) == 16 and hello[15] else b''
+            if headers is None:
+                return
+            self.hellos.append(hello + headers)
             status = 0x20
             if self.mode == 'standby':
                 status = 0x45
+            elif self.mode == 'busy':
+                status = 0x53
             elif self.password is not None:
-                want = b' ' + hashlib.md5(self.password.encode()).hexdigest().encode()
-                if hello[16:] != want:
-                    status = 0x41
+                given = self._password_of(headers)
+                status = 0x41 if given is None else 0x20 if given == self.password.encode() else 0x43
             c.sendall(b'ESC/VP.net\x10\x03\x00\x00' + bytes([status, 0]))
             if status != 0x20:
                 return
@@ -224,7 +256,21 @@ class FakeEsc:
                     line, data = data.split(b'\r', 1)
                     if self.mode == 'half' and served and not line.endswith(b'?'):
                         return
-                    c.sendall(self._answer(line.decode('latin1')))
+                    text = line.decode('latin1')
+                    answer = self._answer(text)
+                    if self.delay.get(text):
+                        busy = time.monotonic() + self.delay[text]
+                        while time.monotonic() < busy:
+                            c.settimeout(0.05)
+                            try:
+                                more = c.recv(256)
+                            except socket.timeout:
+                                continue
+                            if not more:
+                                return
+                            self.overlap += 1
+                        c.settimeout(None)
+                    c.sendall(answer)
                     served += 1
                     if self.stale:
                         time.sleep(0.02)

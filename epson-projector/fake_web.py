@@ -13,6 +13,8 @@ class FakeWeb:
         self.chunk = False        # the answer arrives a few bytes at a time
         self.garbage = False      # a body far larger than any buffer
         self.expire = False       # the next authenticated request gets a 401 with a new nonce
+        self.refuse_directsend = False  # a command that sets something gets status 200 and a "403 Forbidden" page
+        self.drop_n = 0           # the next n authenticated requests are closed without an answer
         self.power, self.source, self.mute, self.cmode = OFF, '30', 'OFF', '07'
         self.nonce = '0118db:0001cafe'
         self.nonce_n = 1
@@ -96,7 +98,16 @@ class FakeWeb:
                     page = b'<html><head><title>403 Forbidden</title></head><body>Could not get return location.</body></html>'
                     c.sendall(b'HTTP/1.0 200 OK\r\nContent-Length: ' + str(len(page)).encode() + b'\r\n\r\n' + page)
                     return
+                if self.drop_n > 0:
+                    self.drop_n -= 1
+                    self.requests.append((path, 0))
+                    return
                 self._settle()
+                if self.refuse_directsend and path.startswith('/cgi-bin/directsend?'):
+                    self.requests.append((path, 403))
+                    page = b'<html><head><title>403 Forbidden</title></head><body>Forbidden</body></html>'
+                    c.sendall(b'HTTP/1.0 200 OK\r\nContent-Length: ' + str(len(page)).encode() + b'\r\n\r\n' + page)
+                    return
                 self.requests.append((path, 200))
                 body = self._handle(path)
             if self.garbage:

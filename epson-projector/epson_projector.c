@@ -2,8 +2,7 @@
  * no threads: each projector has at most one exchange in flight, and nothing here waits for a projector.
  *
  * ep.h: devices, jobs, input table. ep_net.h: the non-blocking connection of an exchange. ep_pjlink.h: PJLink class 1 and 2, one
- * connection per command. ep_escvp.h: ESC/VP.net, one connection kept open. ep_web.h: Web Control over HTTP. ep_model.h: which
- * colour modes a model offers. */
+ * connection per command. ep_escvp.h: ESC/VP.net, one connection kept open. ep_web.h: Web Control over HTTP. */
 #define _GNU_SOURCE
 #define ID "epson-projector"
 #define PRIVATE_LOG
@@ -14,7 +13,6 @@
 #include "lookup.h"
 #include "wol.h"
 #include "ep.h"
-#include "ep_model.h"
 #include "ep_net.h"
 #include "ep_pjlink.h"
 #include "ep_escvp.h"
@@ -82,7 +80,7 @@ static void dev_free(ep_dev_t *d) {
     lookup_stop(&d->lk);
     memset(d, 0, sizeof(*d));
     d->ex.fd = d->cfd = -1;
-    d->in_idx = d->warned_idx = d->mode_idx = d->rep_mode = -1;
+    d->in_idx = d->warned_idx = -1;
 }
 
 static void proto_set(ep_dev_t *d, const char *proto) {
@@ -115,8 +113,6 @@ static void dev_set(ep_dev_t *d, const dev_cfg_t *c, int inputs) {
     proto_set(d, c->proto);
     if (strcmp(old.web_pass, c->web_pass) != 0) {
         esc_drop(d);
-        d->web_off_until = 0;
-        d->web_logged = 0;
     }
     if (!inputs) {
         memcpy(d->c.in, old.in, sizeof(old.in));
@@ -203,10 +199,6 @@ static int power_class(const ep_dev_t *d) {
     return d->power == PW_ON || d->power == PW_WARM ? 2 : d->power == PW_OFF || d->power == PW_COOL ? 1 : 0;
 }
 
-static int mode_shown(const ep_dev_t *d) {
-    return power_class(d) == 2 ? d->mode_idx : -1;
-}
-
 /* The name of the Hub's input list that stands for the projector's input */
 static const char *input_name(ep_dev_t *d) {
     if (power_class(d) != 2 || d->in_idx < 0 || !d->c.n_in) return NULL;
@@ -226,18 +218,18 @@ static void note_state(ep_dev_t *d) {
     const char *in = input_name(d);
     int mute = power_class(d) == 2 ? d->muted : -1;
     if (!d->reported) return;
-    if (d->rep_avail != d->reach || d->rep_power != power_class(d) || d->rep_muted != mute || d->rep_mode != mode_shown(d) ||
-        strcmp(d->rep_in, in ? in : "") != 0)
+    if (d->rep_avail != d->reach || d->rep_power != power_class(d) || d->rep_muted != mute || strcmp(d->rep_in, in ? in : "") != 0)
         s_dirty = 1;
 }
 
-/* The colour mode as the "mode" of the device's entry just added to the report */
-static void state_mode(const char *mode) {
-    char extra[64];
-    int n = snprintf(extra, sizeof(extra), ",\"mode\":\"%s\"}", mode);
-    if (n <= 0 || (size_t)n >= sizeof(extra) || s_states_len - 1 + (size_t)n + 1 > sizeof(s_states)) return;
-    memcpy(s_states + s_states_len - 1, extra, (size_t)n + 1);
-    s_states_len += (size_t)n - 1;
+/* A command that waits for the end of a warm-up or a cool-down */
+static int pending(const ep_dev_t *d) {
+    return d->pend_on || d->pend_in;
+}
+
+/* The device is polled: its state is reported, a command started a burst of polls, or a command waits for a state */
+static int polled(const ep_dev_t *d, uint64_t now) {
+    return d->reported || pending(d) || now < d->burst_until;
 }
 
 static void report(void) {
@@ -250,10 +242,7 @@ static void report(void) {
         h.power = pc == 2 ? "on" : pc == 1 ? "off" : "unknown";
         h.input = input_name(d);
         if (pc == 2) h.muted = d->muted;
-        size_t at = s_states_len;
         hub_state_add(&h);
-        if (s_states_len != at && mode_shown(d) >= 0) state_mode(s_cmodes[mode_shown(d)].name);
-        d->rep_mode = mode_shown(d);
         d->rep_avail = d->reach;
         d->rep_power = pc;
         d->rep_muted = h.muted;
@@ -271,7 +260,8 @@ static uint64_t report_at(void) {
     for (int i = 0; i < MAX_DEVS; i++) {
         const ep_dev_t *d = &s_dev[i];
         if (!d->used || !d->reported) continue;
-        if (d->nq && d->q[0].op != OP_POLL) return UINT64_MAX;
+        /* the reply of a command comes first; one that stays open (a power command of ESC/VP.net takes up to 40 s) does not hold the report back for long */
+        if (d->nq && d->q[0].op != OP_POLL && d->q[0].since + CMD_HOLD_MS > at) at = d->q[0].since + CMD_HOLD_MS;
         if (d->still_at && !s_dirty && d->still_at < at) at = d->still_at;
     }
     return s_reported && at < s_reported + REPORT_GAP_MS ? s_reported + REPORT_GAP_MS : at;
@@ -283,23 +273,12 @@ static const char *input_code(int xp, int idx) {
     return xp == XP_PJLINK ? s_inputs[idx].pj : s_inputs[idx].esc;
 }
 
-/* PJLink cannot read the colour mode: Web Control does, with the password or without one. After a failure it is left alone for a while. */
-static int web_sup(const ep_dev_t *d) {
-    return cur_xp(d) == XP_PJLINK && plg_mono_ms() >= d->web_off_until;
-}
-
-/* The transport of the next exchange of job j: its own, or the Web Control that reads the colour mode beside PJLink */
-static int job_xp(const ep_dev_t *d, const job_t *j) {
-    if (j->xp >= 0) return j->xp;
-    if (j->op == OP_POLL && j->step == 4 && web_sup(d)) return XP_WEB;
-    return cur_xp(d);
-}
-
 /* 1 and the command in ex.cmd, 0 when the job is over; steps a transport has nothing for are skipped */
 static int plan_job(ep_dev_t *d, job_t *j) {
     for (int guard = 0; guard < 8; guard++) {
-        int xp = job_xp(d, j), r;
+        int xp = cur_xp(d), r;
         d->ex.xp = xp;
+        d->ex.exch_ms = 0;
         r = xp == XP_ESCVP ? esc_plan(d, j) : xp == XP_WEB ? web_plan(d, j) : pj_plan(d, j);
         if (r >= 0) return r;
         j->step++;
@@ -325,7 +304,7 @@ static void job_pop(ep_dev_t *d) {
 }
 
 static int job_add(ep_dev_t *d, int op, int arg, const char *text, const char *id, uint64_t now) {
-    if (d->nq && d->q[0].op == OP_POLL) {
+    if (d->nq && d->q[0].op == OP_POLL && !d->q[0].detect) {
         ex_close(&d->ex);
         job_pop(d);
     }
@@ -334,7 +313,7 @@ static int job_add(ep_dev_t *d, int op, int arg, const char *text, const char *i
     memset(j, 0, sizeof(*j));
     j->op = op;
     j->arg = arg;
-    j->xp = -1;
+    j->since = now;
     snprintf(j->text, sizeof(j->text), "%s", text ? text : "");
     snprintf(j->id, sizeof(j->id), "%s", id ? id : "");
     if (op != OP_POLL) {
@@ -349,7 +328,11 @@ static void pair_done(ep_dev_t *d, int err) {
     static const char *const names[] = {"PJLink", "ESC/VP.net", "Web Control"};
     char msg[160], ip[16] = "", mac[18] = "", cfg[48] = "";
     if (err != ER_NONE) {
-        plg_status(ID, 0, "start_pair", "error", err == ER_AUTH ? "The projector refused the password" : "No answer from the projector", "");
+        const char *why = "No answer from the projector";
+        if (err == ER_AUTH)
+            why = d->c.pj_pass[0] || d->c.web_pass[0] ? "The projector refused the password"
+                                                       : "The projector asks for a password. Save the device with it, then press Check again.";
+        plg_status(ID, 0, "start_pair", "error", why, "");
         return;
     }
     if (d->lk.ip.s_addr && inet_ntop(AF_INET, &d->lk.ip, ip, sizeof(ip)) && wol_arp_lookup(ip, mac) == 0)
@@ -359,29 +342,26 @@ static void pair_done(ep_dev_t *d, int err) {
     plg_status(ID, 1, "start_pair", "done", msg, cfg);
 }
 
-/* Why a job failed: for the colour mode beside PJLink, what Web Control needs */
-static const char *job_reason(const ep_dev_t *d, const job_t *j, int err) {
-    if (j->op == OP_CMODE && j->xp == XP_WEB && cur_xp(d) == XP_PJLINK) {
-        if (err == ER_AUTH) return d->c.web_pass[0] ? "password rejected" : "colour mode needs the Web Control password";
-        if (err == ER_CONNECT || err == ER_PROTO) return "Web Control does not answer on the projector";
-    }
-    return pj_reason(err, d->ex.code);
-}
-
 static void job_finish(ep_dev_t *d, int err, uint64_t now) {
     job_t *j = &d->q[0];
     int ok = err == ER_NONE;
     if (j->pair) pair_done(d, err);
-    if (err != ER_SILENT) reply(j->id, ok, ok ? NULL : job_reason(d, j, err));
+    if (err != ER_SILENT) reply(j->id, ok, ok ? NULL : pj_reason(err, d->ex.code));
+    if (!ok && j->prev_power && (j->op == OP_POWER_ON || j->op == OP_POWER_OFF)) d->power = j->prev_power - 1;
     if (j->op == OP_POLL) {
-        int busy = now < d->burst_until || d->power == PW_WARM || d->power == PW_COOL;
+        int busy = now < d->burst_until || d->power == PW_WARM || d->power == PW_COOL || pending(d);
         d->next_poll = now + (busy ? BURST_POLL_MS : POLL_MS);
     } else if (ok && (j->op == OP_POWER_ON || j->op == OP_POWER_OFF || j->op == OP_INPUT)) {
         d->still_at = now + STILL_MS;
     }
+    int detect_failed = j->detect && !ok && err != ER_SILENT;
     job_pop(d);
     note_state(d);
+    /* The poll that was to find the protocol found none: the command that waited for it fails the same way */
+    if (detect_failed && d->nq && d->q[0].detected && !d->q[0].wake) job_finish(d, err, now);
 }
+
+static void cmd_power(ep_dev_t *d, const plg_msg_t *m, int on, uint64_t now);
 
 static void exchange_failed(ep_dev_t *d, uint64_t now) {
     if (d->ex.stale) {
@@ -389,24 +369,26 @@ static void exchange_failed(ep_dev_t *d, uint64_t now) {
         if (xp_begin(d, now) == 0) return;
     }
     int err = d->ex.err;
-    if (d->ex.xp != cur_xp(d)) {
-        d->web_off_until = now + WEB_BACKOFF_MS;
-        if (!d->web_logged) {
-            d->web_logged = 1;
-            printf("[-] " ID ": Web Control of %s is not available (%s), the colour mode is not read\n", d->c.id[0] ? d->c.id : "a projector",
-                   err == ER_AUTH ? "it needs a password" : "no answer");
-        }
-        job_finish(d, err, now);
-        return;
-    }
     if (err == ER_AUTH) d->auth_seen = 1;
     if (!d->locked && !(d->q[0].op != OP_POLL && d->ex.sent) && ++d->tried < d->ncand) {
         d->cand = (d->cand + 1) % d->ncand;
         d->q[0].step = 0;
         return;
     }
+    if (d->q[0].wake && !d->ex.sent && (err == ER_CONNECT || err == ER_BUSY)) {
+        /* The magic packet went out: the projector's network takes a while to start */
+        d->tried = 0;
+        if (now < d->q[0].wake_until) {
+            d->q[0].step = 0;
+            d->q[0].retry_at = now + WAKE_RETRY_MS;
+            return;
+        }
+        err = ER_SILENT;
+    }
     if (d->auth_seen) err = ER_AUTH;
     d->auth_seen = d->tried = 0;
+    /* A command that sets something, went out and got an answer that makes no sense may have worked: no claim either way */
+    if (err == ER_PROTO && d->q[0].op != OP_POLL && d->q[0].op != OP_TOGGLE && d->ex.sent && !strchr(d->ex.cmd, '?')) err = ER_SILENT;
     if (err == ER_AUTH && !d->auth_logged) {
         d->auth_logged = 1;
         printf("[-] " ID ": %s refused the password\n", d->c.id[0] ? d->c.id : "a projector");
@@ -429,28 +411,53 @@ static void exchange_done(ep_dev_t *d, uint64_t now) {
         exchange_failed(d, now);
         return;
     }
-    if (d->ex.xp != cur_xp(d)) {
-        d->web_off_until = 0;
-        d->web_logged = 0;
-    } else {
-        d->fails = d->tried = d->auth_seen = 0;
-        d->locked = 1;
-        d->reach = 1;
-        d->auth_logged = 0;
-        dev_learn(d);
-    }
-    if (err != ER_NONE) {
+    d->fails = d->tried = d->auth_seen = 0;
+    d->locked = 1;
+    d->reach = 1;
+    d->auth_logged = 0;
+    dev_learn(d);
+    /* A refused question ends the poll only when it is the power state: the others are still asked */
+    if (err != ER_NONE && !(err == ER_REFUSED && j->op == OP_POLL && j->step)) {
         job_finish(d, err, now);
+        return;
+    }
+    if (j->op == OP_TOGGLE) {
+        plg_msg_t m;
+        memset(&m, 0, sizeof(m));
+        snprintf(m.id, sizeof(m.id), "%s", j->id);
+        job_pop(d);
+        cmd_power(d, &m, d->power != PW_ON && d->power != PW_WARM, now);
+        note_state(d);
+        return;
+    }
+    if (j->detect && d->locked) {
+        job_finish(d, ER_NONE, now);
         return;
     }
     j->step++;
     note_state(d);
 }
 
+/* Whether the text of a Raw: command is one for this transport */
+static int raw_valid(int xp, const char *text) {
+    char tmp[64];
+    if (xp == XP_PJLINK) return pj_raw_ok(text);
+    return esc_raw_ok(text) && (xp != XP_WEB || web_raw(text, tmp, sizeof(tmp)));
+}
+
+/* An input that waits for the end of a warm-up; the reply is ok now, as for a PowerOn that waits for a cool-down */
+static void hold_input(ep_dev_t *d, int idx, const char *id, uint64_t now) {
+    d->pend_in = 1;
+    d->pend_in_idx = idx;
+    d->pend_in_until = now + COOL_WAIT_MS;
+    d->burst_until = now + BURST_MS;
+    reply(id, 1, NULL);
+}
+
 static void dev_go(ep_dev_t *d, uint64_t now) {
     d->waiting = 0;
     if (d->ex.stage) return;
-    if (!d->reported && !d->nq && now >= d->last_cmd + ADHOC_IDLE_MS) {
+    if (!d->reported && !d->nq && !pending(d) && now >= d->last_cmd + ADHOC_IDLE_MS) {
         dev_free(d);
         return;
     }
@@ -472,9 +479,25 @@ static void dev_go(ep_dev_t *d, uint64_t now) {
             printf("[-] " ID ": the input was not set, the projector did not switch on\n");
         }
     }
-    if (!d->nq && now >= d->next_poll && (d->reported || now < d->burst_until)) job_add(d, OP_POLL, 0, NULL, NULL, now);
+    if (!d->nq && now >= d->next_poll && polled(d, now)) job_add(d, OP_POLL, 0, NULL, NULL, now);
     for (int guard = 0; d->nq && !d->ex.stage && guard < 8; guard++) {
         job_t *j = &d->q[0];
+        if (j->retry_at > now) {
+            d->waiting = 1;
+            return;
+        }
+        j->retry_at = 0;
+        /* Before the first command of a projector whose protocol is not known: a poll finds it, so that the command is checked and sent for it */
+        if (j->op != OP_POLL && !j->detected && !d->locked && d->ncand > 1 && d->nq < MAX_Q) {
+            memmove(&d->q[1], &d->q[0], (size_t)d->nq * sizeof(d->q[0]));
+            d->nq++;
+            d->q[1].detected = 1;
+            j = &d->q[0];
+            memset(j, 0, sizeof(*j));
+            j->op = OP_POLL;
+            j->detect = 1;
+            j->since = now;
+        }
         int r = lookup_ip(&d->lk);
         if (r == 0) {
             d->waiting = 1;
@@ -490,6 +513,18 @@ static void dev_go(ep_dev_t *d, uint64_t now) {
             job_finish(d, ER_REFUSED, now);
             continue;
         }
+        if (j->op == OP_RAW && !raw_valid(cur_xp(d), j->text)) {
+            d->ex.code = cur_xp(d) == XP_WEB && esc_raw_ok(j->text) ? 7 : 6;
+            job_finish(d, ER_REFUSED, now);
+            continue;
+        }
+        /* A projector that warms up refuses an input: it waits for the end of the warm-up, however close to the PowerOn it came */
+        if (j->op == OP_INPUT && d->power == PW_WARM) {
+            hold_input(d, j->arg, j->id, now);
+            job_pop(d);
+            continue;
+        }
+        if ((j->op == OP_POWER_ON || j->op == OP_POWER_OFF) && !j->prev_power) j->prev_power = d->power + 1;
         if (!plan_job(d, j)) {
             job_finish(d, ER_NONE, now);
             continue;
@@ -506,14 +541,17 @@ static void dev_step(ep_dev_t *d, short rev, uint64_t now) {
 }
 
 static uint64_t dev_due(const ep_dev_t *d) {
-    uint64_t w = UINT64_MAX;
-    if (d->ex.stage) w = d->ex.deadline;
-    else if (d->nq && !d->waiting) w = 0;
-    else if (!d->nq) {
-        w = d->next_poll;
-        if (!d->reported && d->burst_until <= w) w = d->last_cmd + ADHOC_IDLE_MS;
-        if (d->pend_on && d->pend_until < w) w = d->pend_until;
-        if (d->pend_in && d->pend_in_until < w) w = d->pend_in_until;
+    uint64_t w = UINT64_MAX, now = plg_mono_ms();
+    if (d->ex.stage) {
+        w = d->ex.deadline;
+    } else if (d->nq) {
+        w = d->q[0].retry_at > now ? d->q[0].retry_at : d->waiting ? UINT64_MAX : 0;
+    } else {
+        if (polled(d, now)) {
+            w = d->next_poll;
+        } else if (!d->reported) {
+            w = d->last_cmd + ADHOC_IDLE_MS;
+        }
     }
     if (lookup_due(&d->lk) < w) w = lookup_due(&d->lk);
     return w;
@@ -522,6 +560,7 @@ static uint64_t dev_due(const ep_dev_t *d) {
 /* ---- Commands ---- */
 
 static void cmd_power(ep_dev_t *d, const plg_msg_t *m, int on, uint64_t now) {
+    int woke = 0;
     d->pend_on = d->pend_in = 0;
     if (!on) {
         if (!job_add(d, OP_POWER_OFF, 0, NULL, m->id, now)) reply(m->id, 0, "busy");
@@ -538,10 +577,17 @@ static void cmd_power(ep_dev_t *d, const plg_msg_t *m, int on, uint64_t now) {
     if (d->power != PW_ON && d->power != PW_WARM) {
         char ip[16] = "";
         if (d->lk.ip.s_addr) inet_ntop(AF_INET, &d->lk.ip, ip, sizeof(ip));
-        if (d->c.mac[0]) wol_wake(s_data, d->c.host, d->c.mac, EP_WOL_BCAST, EP_WOL_PORT);
-        else wol_wake_at(s_data, d->c.host, ip, d->c.mac);
+        char learned[200];
+        wol_mac_path(s_data, d->c.host, learned, sizeof(learned));
+        if (!d->c.mac[0] && access(learned, F_OK) != 0) wol_learn_at(s_data, d->c.host, ip);
+        woke = (d->c.mac[0] || access(learned, F_OK) == 0) && wol_wake(s_data, d->c.host, d->c.mac, EP_WOL_BCAST, EP_WOL_PORT) == 0;
     }
-    if (!job_add(d, OP_POWER_ON, 0, NULL, m->id, now)) reply(m->id, 0, "busy");
+    if (!job_add(d, OP_POWER_ON, 0, NULL, m->id, now)) {
+        reply(m->id, 0, "busy");
+        return;
+    }
+    d->q[d->nq - 1].wake = woke;
+    d->q[d->nq - 1].wake_until = now + WAKE_WAIT_MS;
 }
 
 static int input_known(const ep_dev_t *d, const input_t *in) {
@@ -550,43 +596,51 @@ static int input_known(const ep_dev_t *d, const input_t *in) {
     return 0;
 }
 
-static void cmd_color(ep_dev_t *d, const plg_msg_t *m, const char *opt, uint64_t now) {
-    int mi = cmode_by_name(opt), xp = cur_xp(d) == XP_PJLINK ? (web_sup(d) ? XP_WEB : -1) : cur_xp(d);
-    if (mi < 0) reply(m->id, 0, "unknown colour mode");
-    else if (xp < 0) reply(m->id, 0, d->c.web_pass[0] ? "Web Control does not answer on the projector" : "colour mode needs the Web Control password");
-    else if (d->model_done && !model_offers(d->model_biz, &s_cmodes[mi])) reply(m->id, 0, "mode not offered by this model");
-    else if (!job_add(d, OP_CMODE, mi, NULL, m->id, now)) reply(m->id, 0, "busy");
-    else d->q[d->nq - 1].xp = xp;
-}
-
-static void command(ep_dev_t *d, const plg_msg_t *m, const char *opt) {
+static void command(ep_dev_t *d, const plg_msg_t *m) {
     uint64_t now = plg_mono_ms();
     const char *c = m->command;
     const input_t *in;
     if (plg_streq(c, "PowerOn")) cmd_power(d, m, 1, now);
     else if (plg_streq(c, "PowerOff")) cmd_power(d, m, 0, now);
-    else if (plg_streq(c, "PowerToggle")) cmd_power(d, m, d->power != PW_ON && d->power != PW_WARM, now);
-    else if (plg_streq(c, "AvMuteOn") || plg_streq(c, "AvMuteOff") || plg_streq(c, "AvMuteToggle")) {
+    else if (plg_streq(c, "PowerToggle")) {
+        /* The state of a device that is not polled is the last one known, however old: ask first */
+        if (d->reported) cmd_power(d, m, d->power != PW_ON && d->power != PW_WARM, now);
+        else if (!job_add(d, OP_TOGGLE, 0, NULL, m->id, now)) reply(m->id, 0, "busy");
+    } else if (plg_streq(c, "AvMuteOn") || plg_streq(c, "AvMuteOff") || plg_streq(c, "AvMuteToggle")) {
         int mute = plg_streq(c, "AvMuteOn") || (plg_streq(c, "AvMuteToggle") && d->muted != 1);
         if (!job_add(d, OP_MUTE, mute, NULL, m->id, now)) reply(m->id, 0, "busy");
     } else if ((in = input_by_cmd(c)) != NULL) {
         if (!input_known(d, in)) {
             reply(m->id, 0, "input not available on this connection");
         } else if (d->power == PW_WARM || d->pend_on) {
-            d->pend_in = 1;
-            d->pend_in_idx = (int)(in - s_inputs);
-            d->pend_in_until = now + COOL_WAIT_MS;
-            d->burst_until = now + BURST_MS;
-            reply(m->id, 1, NULL);
+            hold_input(d, (int)(in - s_inputs), m->id, now);
         } else if (!job_add(d, OP_INPUT, (int)(in - s_inputs), NULL, m->id, now)) reply(m->id, 0, "busy");
-    } else if (plg_streq(c, "ColorMode")) {
-        cmd_color(d, m, opt, now);
     } else if (plg_prefix(c, "Raw:")) {
-        if (!(cur_xp(d) == XP_PJLINK ? pj_raw_ok(c + 4) : esc_raw_ok(c + 4))) reply(m->id, 0, "not a command of this projector's protocol");
+        int fits = 0;
+        for (int i = 0; i < d->ncand; i++) fits |= raw_valid(d->cands[i], c + 4);
+        if (!fits) reply(m->id, 0, "not a command of this projector's protocol");
         else if (!job_add(d, OP_RAW, 0, c + 4, m->id, now)) reply(m->id, 0, "busy");
     } else {
         reply(m->id, 0, "unknown command");
     }
+}
+
+/* The device of a Check: the Hub's message has only the host and the port. A device the plugin knows keeps its settings (passwords, protocol). */
+static ep_dev_t *dev_for_pair(const char *buf, const plg_msg_t *m) {
+    int port = (int)plg_json_num(buf, "port", 0, 0, 65535);
+    ep_dev_t *d = NULL;
+    for (int i = 0; i < MAX_DEVS && !d; i++)
+        if (s_dev[i].used && strcmp(s_dev[i].c.host, m->host) == 0 && (!port || s_dev[i].c.port == port)) d = &s_dev[i];
+    if (!d) {
+        dev_cfg_t c;
+        if (!(d = dev_alloc())) return NULL;
+        memset(&c, 0, sizeof(c));
+        snprintf(c.host, sizeof(c.host), "%s", m->host);
+        c.port = port;
+        dev_set(d, &c, 0);
+    }
+    d->last_cmd = plg_mono_ms();
+    return d;
 }
 
 static void pair(const char *buf, const plg_msg_t *m) {
@@ -596,11 +650,11 @@ static void pair(const char *buf, const plg_msg_t *m) {
         plg_status(ID, 0, "start_pair", "error", "Enter the projector's address first", "");
         return;
     }
-    if (!(d = dev_for_cmd(buf, m)) || !job_add(d, OP_POLL, 0, NULL, NULL, now)) {
+    if (!(d = dev_for_pair(buf, m)) || !job_add(d, OP_POLL, 0, NULL, NULL, now)) {
         plg_status(ID, 0, "start_pair", "error", "The plugin is busy, try again", "");
         return;
     }
-    d->model_done = d->locked = d->cand = d->tried = 0;
+    d->model_done = 0;
     d->q[d->nq - 1].pair = 1;
 }
 
@@ -641,9 +695,7 @@ static void handle(const char *buf) {
         reply(m.id, 0, "too many projectors");
         return;
     }
-    char opt[40];
-    plg_json_str(buf, "option", opt, sizeof(opt));
-    command(d, &m, opt);
+    command(d, &m);
 }
 
 int main(int argc, char **argv) {
@@ -651,7 +703,7 @@ int main(int argc, char **argv) {
     s_hub_fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (s_hub_fd < 0) return 1;
     s_data = plg_data_dir(ID);
-    for (int i = 0; i < MAX_DEVS; i++) s_dev[i].ex.fd = s_dev[i].cfd = -1, s_dev[i].in_idx = s_dev[i].warned_idx = s_dev[i].mode_idx = s_dev[i].rep_mode = -1;
+    for (int i = 0; i < MAX_DEVS; i++) s_dev[i].ex.fd = s_dev[i].cfd = -1, s_dev[i].in_idx = s_dev[i].warned_idx = -1;
     const char *hub = getenv("HARMONY_HUB_SOCKET");
     int reports = hub && hub[0];
     if (reports) inv_start(&s_inv);

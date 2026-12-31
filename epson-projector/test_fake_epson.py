@@ -27,7 +27,7 @@ BIN, WORK = sys.argv[1], os.path.abspath(sys.argv[2])
 if len(WORK) + len('/rules/epson-projector.sock') > 100:
     WORK = tempfile.mkdtemp(prefix='hng-')
 MANIFEST = os.path.join(HERE, 'manifest.json') if os.path.exists(os.path.join(HERE, 'manifest.json')) else os.path.join(HERE, '..', 'manifest.json')
-API_PORT = 18089
+API_PORT = int(os.environ.get('EP_API_PORT', '18089'))
 ID = 'epson-projector'
 
 INPUTS = [('Projector HDMI 1', 'InputHdmi1'), ('Cinema', 'InputHdmi2'), ('Lan', 'InputLan')]
@@ -128,10 +128,17 @@ s = wait_state(hub, '7', muted=False)
 check('unmuted is reported', s and s['muted'] is False)
 
 print('an input that is not in the Hub list')
-main.input = '31'
+main.input = '41'
 s = wait_state(hub, '7', input=None, timeout=3)
 check('input left out of the report, not guessed', s and s['input'] is None and s['power'] == 'on')
-check('one log line says so', log_text(hub).count("input HDMI is not in the device's input list") == 1)
+check('one log line says so', log_text(hub).count("input USB is not in the device's input list") == 1)
+main.input = '33'
+wait_state(hub, '7', input='Cinema')
+main.input = '53'
+wait_state(hub, '7', input=None, timeout=4)
+time.sleep(3)
+s = last_state(hub, '7')
+check('PJLink 53 is USB Display (Epson list), not LAN', s and s['input'] is None)
 main.input = '33'
 wait_state(hub, '7', input='Cinema')
 
@@ -140,7 +147,7 @@ main.refuse['INPT'] = '2'
 r = ask(hub, 'InputHdmi1', cfg_of(main))
 check('ERR2: ok false with a reason', r and r['ok'] is False and 'not available' in r.get('reason', ''))
 main.refuse.clear()
-r = ask(hub, 'InputSdi', cfg_of(main))
+r = ask(hub, 'InputSVideo', cfg_of(main))
 check('an input PJLink has no code for: ok false', r and r['ok'] is False)
 r = ask(hub, 'NoSuchCommand', cfg_of(main))
 check('an unknown command: ok false', r and r['ok'] is False)
@@ -195,8 +202,10 @@ for mode in bad:
     bad[mode] = FakeProjector(mode=mode)
 r = ask(hub, 'PowerOn', cfg_of(bad['erra']))
 check('PJLINK ERRA greeting: ok false, password rejected', r and r['ok'] is False and 'password' in r.get('reason', ''))
-r = ask(hub, 'PowerOn', cfg_of(bad['drop']))
+r = ask(hub, 'PowerOn', dict(cfg_of(bad['drop']), protocol='pjlink'))
 check('a connection closed after the command went out: no claim either way', r is None)
+r = ask(hub, 'PowerOn', cfg_of(bad['drop']))
+check('the same on a projector whose protocol is not known: the poll that looks for it fails, nothing was sent, ok false', r and r['ok'] is False)
 t0 = time.monotonic()
 stalled = hub.send('PowerOn', device_id='1', config=cfg_of(bad['stall']))
 other = hub.send('AvMuteOff', device_id='1', config=cfg_of(main))
@@ -204,7 +213,7 @@ ro = hub.reply(other, 3)
 check('a projector that never answers does not hold up another', ro is not None and time.monotonic() - t0 < 1.0)
 rs = hub.reply(stalled, 5)
 check('the stalled one ends: ok false within 2.5 s', rs and rs['ok'] is False and time.monotonic() - t0 < 3.5)
-r = ask(hub, 'AvMuteOn', cfg_of(bad['mute']), timeout=3)
+r = ask(hub, 'AvMuteOn', dict(cfg_of(bad['mute']), protocol='pjlink'), timeout=3)
 check('a command that was sent and not answered: no reply, no claim', r is None)
 check('the plugin still runs', hub.running())
 
@@ -303,7 +312,7 @@ r = ask(hub2, 'InputHdmi2', esc_cfg(esc))
 check('InputHdmi2: SOURCE A0', r and r['ok'] is True and esc.commands() == 'SOURCE A0')
 s = wait_state(hub2, '21', input='Cinema')
 check('input A0 is reported as Cinema', s and s['input'] == 'Cinema')
-r = ask(hub2, 'InputHdmi3', esc_cfg(esc))
+r = ask(hub2, 'InputHdbaset', esc_cfg(esc))
 check('an input with no ESC/VP code: ok false', r and r['ok'] is False)
 r = ask(hub2, 'AvMuteOn', esc_cfg(esc))
 check('AvMuteOn: MUTE ON, reported muted', r and r['ok'] is True and esc.commands() == 'MUTE ON' and wait_state(hub2, '21', muted=True)['muted'] is True)

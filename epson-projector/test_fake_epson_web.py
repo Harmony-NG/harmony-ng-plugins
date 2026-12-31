@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Web Control, the colour mode and the model table of the epson-projector plugin, against fake projectors.
+"""Web Control of the epson-projector plugin, against fake projectors.
 
   python3 tests/test_epson_web.py <bin built with -DWEB_PORT=19080> <work dir>
 """
@@ -31,7 +31,6 @@ if len(WORK) + len('/rules/epson-projector.sock') > 100:
 MANIFEST = os.path.join(HERE, 'manifest.json') if os.path.exists(os.path.join(HERE, 'manifest.json')) else os.path.join(HERE, '..', 'manifest.json')
 ID = 'epson-projector'
 WEB_PORT = 19080
-WEB_BACKOFF_S = 6
 INPUTS = [('Projector HDMI 1', 'InputHdmi1'), ('Cinema', 'InputHdmi2')]
 inventory = []
 
@@ -55,7 +54,7 @@ class Inv(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-srv = HTTPServer(('127.0.0.1', 18089), Inv)
+srv = HTTPServer(('127.0.0.1', int(os.environ.get('EP_API_PORT', '18089'))), Inv)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 
@@ -91,10 +90,7 @@ def log_text(hub):
 
 web = FakeWeb(password='pw')
 web_nq = FakeWeb(password='pw2', qop=False)
-sup_web = FakeWeb(password='pw3', port=WEB_PORT)
-sup_pj = FakeProjector()
-inventory[:] = [device('31', web.port, 'webcontrol', 'pw'), device('32', web_nq.port, 'webcontrol', 'pw2'),
-                device('33', sup_pj.port, 'pjlink', 'pw3')]
+inventory[:] = [device('31', web.port, 'webcontrol', 'pw'), device('32', web_nq.port, 'webcontrol', 'pw2')]
 os.makedirs(os.path.join(WORK, 'web'), exist_ok=True)
 hub = Hub(BIN, os.path.join(WORK, 'web'), MANIFEST, cfg_of(web, 'webcontrol', 'pw'))
 check('starts', hub.started)
@@ -114,19 +110,6 @@ r = ask(hub, 'AvMuteOn', cfg_of(web, 'webcontrol', 'pw'))
 check('AvMuteOn: MUTE=ON', r and r['ok'] is True and web.commands() == 'MUTE=ON')
 s = wait_state(hub, '31', input='Cinema', muted=True)
 check('input and mute reported', s and s['input'] == 'Cinema' and s['muted'] is True)
-s = wait_state(hub, '31', mode='Natural')
-check('the colour mode is reported in "mode" (CMODE 07)', s and s.get('mode') == 'Natural')
-
-print('colour mode')
-r = ask(hub, 'ColorMode', cfg_of(web, 'webcontrol', 'pw'), option='Cinema')
-check('ColorMode Cinema: CMODE=15', r and r['ok'] is True and web.commands() == 'CMODE=15')
-s = wait_state(hub, '31', mode='Cinema')
-check('and it is reported', s and s.get('mode') == 'Cinema')
-r = ask(hub, 'ColorMode', cfg_of(web, 'webcontrol', 'pw'), option='Sepia')
-check('an unknown mode: ok false', r and r['ok'] is False and 'unknown' in r.get('reason', ''))
-r = ask(hub, 'ColorMode', cfg_of(web, 'webcontrol', 'pw'), option='B&W Cinema')
-check('a mode with a special character is sent', r and r['ok'] is True and web.commands() == 'CMODE=20')
-web.drain()
 
 print('a server without qop, a stale nonce, a wrong password')
 s = wait_state(hub, '32', available=True, power='off')
@@ -158,75 +141,6 @@ web.garbage = False
 s = wait_state(hub, '31', available=True, timeout=8)
 check('it recovers', s and s['available'] is True)
 
-print('colour mode beside PJLink')
-s = wait_state(hub, '33', available=True, power='off')
-check('PJLink with a web password: standby read', s and s['available'] and s['power'] == 'off')
-r = ask(hub, 'PowerOn', cfg_of(sup_pj, 'pjlink', 'pw3'))
-check('PowerOn over PJLink', r and r['ok'] is True and sup_pj.commands() == '%1POWR 1')
-wait_for(lambda: sup_pj.power == ON, 3)
-sup_web.power = ON
-s = wait_state(hub, '33', mode='Natural', timeout=6)
-check('the mode is read from Web Control while on', s and s.get('mode') == 'Natural' and s['power'] == 'on')
-r = ask(hub, 'ColorMode', cfg_of(sup_pj, 'pjlink', 'pw3'), option='Vivid')
-check('ColorMode goes over Web Control', r and r['ok'] is True and sup_web.commands() == 'CMODE=23' and not sup_pj.commands(0.3))
-s = wait_state(hub, '33', mode='Vivid')
-check('and is reported', s and s.get('mode') == 'Vivid')
-r = ask(hub, 'ColorMode', cfg_of(sup_pj, 'pjlink', 'pw3'), option='THX')
-check('the QB1000 offers THX', r and r['ok'] is True and sup_web.commands() == 'CMODE=13')
-sup_pj.inf2 = 'EPSON EB-L200F'
-hub.stop()
-sup_web.drain()
-sup_pj.drain()
-
-print('a model without the home cinema modes, a projector without a web password')
-inventory[:] = [device('33', sup_pj.port, 'pjlink', 'pw3')]
-hub = Hub(BIN, os.path.join(WORK, 'web2'), MANIFEST, cfg_of(sup_pj, 'pjlink', 'pw3'))
-sup_pj.power = ON
-sup_web.power = ON
-wait_state(hub, '33', available=True, power='on')
-time.sleep(1.5)
-r = ask(hub, 'ColorMode', cfg_of(sup_pj, 'pjlink', 'pw3'), option='THX')
-check('EB-L200F has no THX: ok false, "mode not offered"', r and r['ok'] is False and 'not offered' in r.get('reason', ''))
-r = ask(hub, 'ColorMode', cfg_of(sup_pj, 'pjlink', 'pw3'), option='Presentation')
-check('but Presentation is fine', r and r['ok'] is True and sup_web.commands() == 'CMODE=11')
-plain = FakeProjector()
-r = ask(hub, 'ColorMode', cfg_of(plain, 'pjlink'), option='Cinema')
-check('no web password on PJLink: tried once, ok false, says what is needed', r and r['ok'] is False and 'Web Control password' in r.get('reason', ''))
-tried = len(sup_web.requests)
-check('it did ask Web Control with the empty password', tried >= 2)
-r = ask(hub, 'ColorMode', cfg_of(plain, 'pjlink'), option='Cinema')
-check('again within the back-off: the same answer without asking Web Control', r and r['ok'] is False and len(sup_web.requests) == tried)
-check('the failure is logged once', log_text(hub).count('Web Control of a projector is not available') == 1)
-sup_web.password = None
-time.sleep(WEB_BACKOFF_S + 0.4)
-r = ask(hub, 'ColorMode', cfg_of(plain, 'pjlink'), option='Cinema')
-check('after the back-off it tries again, and works on a unit with an empty password', r and r['ok'] is True and sup_web.commands() == 'CMODE=15')
-sup_web.password = 'pw3'
-sup_web.drain()
-
-print('a new web password ends the back-off')
-plain2 = FakeProjector()
-plain2.power = ON
-plain2.t_end = 0
-sup_web.power = ON
-sup_web.cmode = '07'
-inventory[:] = [device('33', sup_pj.port, 'pjlink', 'pw3'), device('36', plain2.port, 'pjlink', '')]
-wait_for(lambda: 'Web Control of 36 is not available' in log_text(hub), 8)
-check('an empty password is refused by Web Control: not available, logged once', log_text(hub).count('Web Control of 36 is not available') == 1)
-inventory[:] = [device('33', sup_pj.port, 'pjlink', 'pw3'), device('36', plain2.port, 'pjlink', 'pw3')]
-s = wait_state(hub, '36', mode='Natural', timeout=3)
-check('a changed password is tried at once, not after the back-off', s and s.get('mode') == 'Natural')
-
-print('colour mode over ESC/VP.net')
-esc = FakeEsc()
-esc.power = ON
-esc.t_end = 0
-inventory[:] = [device('34', esc.port, 'escvpnet')]
-wait_state(hub, '34', available=True, power='on', mode='Natural', timeout=6)
-r = ask(hub, 'ColorMode', cfg_of(esc, 'escvpnet'), option='Game')
-check('ColorMode over ESC/VP.net: CMODE 0D', r and r['ok'] is True and esc.commands() == 'CMODE 0D')
-s = wait_state(hub, '34', mode='Game')
-check('and the mode is reported', s and s.get('mode') == 'Game')
 code = hub.stop()
 check('stops cleanly', code >= 0 or code == -15)
 for a in hub.wrong_answers():

@@ -24,6 +24,7 @@ if len(WORK) + len('/rules/epson-projector.sock') > 100:
 MANIFEST = os.path.join(HERE, 'manifest.json') if os.path.exists(os.path.join(HERE, 'manifest.json')) else os.path.join(HERE, '..', 'manifest.json')
 SRC = HERE if os.path.exists(os.path.join(HERE, 'ep.h')) else os.path.join(HERE, '..', 'src')
 ID = 'epson-projector'
+MIN_VERSION = '4.1.0'
 GAP_S = 0.12        # REPORT_GAP_MS of the test build is 150
 BEAT_S = 3.2        # HEARTBEAT_MS of the test build is 2500
 INPUTS = [('Projector HDMI 1', 'InputHdmi1'), ('Cinema', 'InputHdmi2'), ('Lan', 'InputLan')]
@@ -37,17 +38,19 @@ def check(name, cond):
         sys.exit(1)
 
 
-# What the specifications give for each command, written down here and not read from the plugin
-PJ_IN = {'InputHdmi1': '32', 'InputHdmi2': '33', 'InputHdmi3': '34', 'InputHdmi4': '35', 'InputHdmi': '31', 'InputComputer1': '11',
-         'InputComputer2': '12', 'InputComputer': '13', 'InputVideo': '21', 'InputSVideo': '22', 'InputComponent': '23', 'InputUsb': '41',
-         'InputLan': '51', 'InputScreenMirroring': '52', 'InputHdbaset': '80'}
-ESC_IN = {'InputHdmi1': '30', 'InputHdmi2': 'A0', 'InputComputer1': '10', 'InputComputer2': '20', 'InputVideo': '40', 'InputSVideo': '41',
-          'InputComponent': '42', 'InputUsb': '52', 'InputLan': '53', 'InputScreenMirroring': '56', 'InputHdbaset': '80',
-          'InputSdi': 'B0', 'InputWirelessHd': 'D0'}
-MODES = {'Auto': '00', 'Natural': '07', 'Cinema': '15', 'Theatre': '05', 'Theatre Black 1': '09', 'Theatre Black 2': '0A',
-         'Bright Cinema': '0C', 'Dynamic': '06', 'Vivid': '23', 'Game': '0D', 'Photo': '01', 'Presentation': '11', 'THX': '13',
-         'Digital Cinema': '22', 'Stage': '16', 'B&W Cinema': '20'}
-
+# What Epson publishes for each command, written down here from the documents and not read from the plugin.
+# PJLink input numbers, "Input ports and corresponding input source number" of the L895E, 994F and W56S+:
+#   https://files.support.epson.com/docid/cpd6/cpd65465/EN/Monitoring/Concepts/pjlink.html
+#   https://files.support.epson.com/docid/cpd6/cpd65864/EN/Monitoring/Concepts/pjlink.html
+#   https://files.support.epson.com/docid/cpd6/cpd65395/EN/Monitoring/Concepts/pjlink.html
+PJ_IN = {'InputHdmi1': '32', 'InputHdmi2': '33', 'InputComputer1': '11', 'InputComputer2': '12', 'InputVideo': '21', 'InputUsb': '41',
+         'InputLan': '52', 'InputScreenMirroring': '57', 'InputHdbaset': '56'}
+# ESC/VP21 SOURCE codes: the command list of the 994F
+#   https://files.support.epson.com/docid/cpd6/cpd65864/EN/Monitoring/Reference/esc_vp21_command_list.html
+# and for S-Video (42; 41 is Video, 40 steps through the video inputs) the home projector guide
+#   https://www.epson.com.au/d/pub/epson/drivers/h_escvp21_e_h.pdf
+ESC_IN = {'InputHdmi1': '30', 'InputHdmi2': 'A0', 'InputComputer1': '10', 'InputComputer2': '20', 'InputVideo': '41', 'InputSVideo': '42',
+          'InputUsb': '52', 'InputLan': '53', 'InputScreenMirroring': '56'}
 
 def wire(proto, cmd, state_on=True):
     if cmd == 'PowerOn':
@@ -86,7 +89,7 @@ class Inv(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-threading.Thread(target=HTTPServer(('127.0.0.1', 18089), Inv).serve_forever, daemon=True).start()
+threading.Thread(target=HTTPServer(('127.0.0.1', int(os.environ.get('EP_API_PORT', '18089'))), Inv).serve_forever, daemon=True).start()
 
 
 def last_state(hub, dev):
@@ -129,18 +132,13 @@ dd = manifest['device_definition']
 commands = {c['name']: c for c in dd['default_commands'] + dd['optional_commands']}
 ep_h = open(os.path.join(SRC, 'ep.h')).read()
 code_inputs = set(re.findall(r'\{"(Input\w+)", "[^"]+", (?:"\w+"|NULL), (?:"\w+"|NULL)\}', ep_h))
-code_modes = re.findall(r'\{"([^"]+)", "(\w+)", [01]\}', ep_h)
 manifest_inputs = {n for n in commands if n.startswith('Input')}
 print('the manifest and the code')
-check('every input command of the manifest is in the code, and the other way round', manifest_inputs == code_inputs and len(code_inputs) == 17)
-check('the other commands are the power, mute and colour commands', set(commands) - manifest_inputs == {'PowerOn', 'PowerOff', 'PowerToggle', 'AvMuteOn', 'AvMuteOff', 'AvMuteToggle', 'ColorMode'})
+check('every input command of the manifest is in the code, and the other way round', manifest_inputs == code_inputs and len(code_inputs) == 10)
+check('the other commands are the power, mute and colour commands', set(commands) - manifest_inputs == {'PowerOn', 'PowerOff', 'PowerToggle', 'AvMuteOn', 'AvMuteOff', 'AvMuteToggle'})
 check('no command name twice, every keyCode is PLUGIN:<id>:<name>', len(commands) == len(dd['default_commands']) + len(dd['optional_commands'])
       and all(c['keyCode'] == 'PLUGIN:%s:%s' % (ID, n) for n, c in commands.items()))
-select = commands['ColorMode']
-check('ColorMode is a select with the 16 modes of the code table', select['kind'] == 'select' and select['stateField'] == 'mode'
-      and select['options'] == [n for n, _ in code_modes] and len(select['options']) == 16)
-check('and each option has the code of the specification', dict(code_modes) == MODES)
-check('manifest: the first Hub with command_sent events, the Hub platform', manifest['min_harmony_version'] == '4.1.0' and manifest['platform'] == 'v4-time64')
+check('manifest: the first Hub with command_sent events, the Hub platform', manifest['min_harmony_version'] == MIN_VERSION and manifest['platform'] == 'v4-time64')
 check('the report gap and the heartbeat of the defaults', int(re.search(r'#define REPORT_GAP_MS (\d+)', ep_h).group(1)) >= 1000
       and int(re.search(r'#define HEARTBEAT_MS (\d+)', ep_h).group(1)) <= 30000)
 
@@ -208,12 +206,6 @@ for dev_id, (proto, fake) in PROTOS.items():
     check('%s AvMuteToggle from unmuted -> mute on' % proto, r and r['ok'] is True and fake.commands(1.5) == wire(proto, 'AvMuteOn'))
     r = ask(hub, 'AvMuteToggle', c)
     check('%s AvMuteToggle from muted -> mute off' % proto, r and r['ok'] is True and fake.commands(1.5) == wire(proto, 'AvMuteOff'))
-    if proto != 'pj':
-        for mode, code in MODES.items():
-            r = ask(hub, 'ColorMode', c, option=mode)
-            check('%s ColorMode %s -> %s' % (proto, mode, code), r and r['ok'] is True and fake.commands(1.5) == ('CMODE %s' % code if proto == 'esc' else 'CMODE=%s' % code))
-    r = ask(hub, 'ColorMode', c, option='Sepia')
-    check('%s ColorMode with an option that is not one: refused' % proto, r and r['ok'] is False and fake.commands(0.2) is None)
     r = ask(hub, 'PowerToggle', c)
     check('%s PowerToggle of an on projector -> off' % proto, r and r['ok'] is True and fake.commands(1.5) == wire(proto, 'PowerOff'))
     reset_on(dev_id)

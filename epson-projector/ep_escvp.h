@@ -6,8 +6,10 @@
 #endif
 #define ESC_STANDBY "STANDBY"
 
-/* ESC/VP.net: a 16-byte hello, then ESC/VP21 verbs ended by CR. Each answer ends with ":". The connection stays open between
- * exchanges. A reply status of 0x45 to the hello is a projector in standby that has no command channel. */
+/* ESC/VP.net (specification: https://support.atlona.com/hc/en-us/article_attachments/360074216753): a 16-byte hello, then ESC/VP21
+ * verbs ended by CR. Each answer ends with ":", and the next command waits for it. The connection stays open between exchanges.
+ * Status of the reply to the hello: 0x20 ok, 0x41 a password is needed, 0x43 wrong password, 0x53 busy, 0x45 not allowed (a projector
+ * in standby that has no command channel). */
 static void esc_drop(ep_dev_t *d) {
     if (d->cfd >= 0) close(d->cfd);
     d->cfd = -1;
@@ -71,17 +73,20 @@ static int esc_step(ep_dev_t *d, short rev, uint64_t now) {
         socklen_t l = sizeof(e);
         if (!(rev & (POLLOUT | POLLERR | POLLHUP))) return 0;
         if (getsockopt(x->fd, SOL_SOCKET, SO_ERROR, &e, &l) != 0 || e) return ex_fail(x, ER_CONNECT);
+        /* ESC/VP.net specification, section 5: the 16-byte header (ESC/VP.net, version 0x10, type 0x03 connect, sequence 0, status 0,
+         * number of headers), then 18 bytes per header: identifier 1 (password), attribute 1 (plain text), the password in 16 bytes */
         static const unsigned char hello[16] = {'E', 'S', 'C', '/', 'V', 'P', '.', 'n', 'e', 't', 0x10, 0x03, 0, 0, 0, 0};
+        size_t plen = strlen(d->c.web_pass);
+        if (plen > 16) return ex_fail(x, ER_AUTH);
         memcpy(x->tx, hello, sizeof(hello));
         x->tx_len = sizeof(hello);
-        if (d->c.web_pass[0]) {
-            br_md5_context c;
-            unsigned char h[16];
-            br_md5_init(&c);
-            br_md5_update(&c, d->c.web_pass, strlen(d->c.web_pass));
-            br_md5_out(&c, h);
-            x->tx[x->tx_len++] = 32;
-            for (int i = 0; i < 16; i++) x->tx_len += (size_t)snprintf(x->tx + x->tx_len, 3, "%02x", h[i]);
+        if (plen) {
+            x->tx[15] = 1;
+            x->tx[16] = 1;
+            x->tx[17] = 1;
+            memset(x->tx + 18, 0, 16);
+            memcpy(x->tx + 18, d->c.web_pass, plen);
+            x->tx_len = 34;
         }
         x->tx_off = 0;
         return ex_send(x, XS_GREET, now);
@@ -100,7 +105,8 @@ static int esc_step(ep_dev_t *d, short rev, uint64_t now) {
         if (x->rx_len < 16) return 0;
         if (memcmp(x->rx, "ESC/VP.net", 10) != 0) return ex_fail(x, ER_PROTO);
         unsigned char status = (unsigned char)x->rx[14];
-        if (status == 0x41) return ex_fail(x, ER_AUTH);
+        if (status == 0x41 || status == 0x43) return ex_fail(x, ER_AUTH);
+        if (status == 0x53) return ex_fail(x, ER_BUSY);
         if (status == 0x45) {
             ex_close(x);
             snprintf(x->rx, sizeof(x->rx), ESC_STANDBY);
@@ -121,29 +127,36 @@ static int esc_plan(ep_dev_t *d, const job_t *j) {
     char *c = d->ex.cmd;
     size_t n = sizeof(d->ex.cmd);
     int on = d->power == PW_ON || d->power == PW_WARM;
+    d->ex.exch_ms = ESC_OTHER_MS;
     switch (j->op) {
+    case OP_TOGGLE:
+        if (j->step) return 0;
+        snprintf(c, n, "PWR?");
+        return 1;
     case OP_POLL:
         if (j->step == 0) snprintf(c, n, "PWR?");
-        else if (j->step > 3) return 0;
+        else if (j->step > 2) return 0;
         else if (!on) return -1;
-        else snprintf(c, n, j->step == 1 ? "SOURCE?" : j->step == 2 ? "MUTE?" : "CMODE?");
+        else snprintf(c, n, j->step == 1 ? "SOURCE?" : "MUTE?");
         return 1;
     case OP_POWER_ON:
     case OP_POWER_OFF:
         if (j->step) return 0;
         snprintf(c, n, "PWR %s", j->op == OP_POWER_ON ? "ON" : "OFF");
+        d->ex.exch_ms = j->op == OP_POWER_ON ? ESC_PWR_ON_MS : ESC_PWR_OFF_MS;
+        /* The projector answers when it is done: until then it is warming up or cooling down */
+        if (j->op == OP_POWER_ON && d->power != PW_ON && d->power != PW_WARM) power_seen(d, PW_WARM);
+        if (j->op == OP_POWER_OFF && d->power != PW_OFF && d->power != PW_COOL) power_seen(d, PW_COOL);
+        note_state(d);
         return 1;
     case OP_INPUT:
         if (j->step || !s_inputs[j->arg].esc) return 0;
         snprintf(c, n, "SOURCE %s", s_inputs[j->arg].esc);
+        d->ex.exch_ms = ESC_SOURCE_MS;
         return 1;
     case OP_MUTE:
         if (j->step) return 0;
         snprintf(c, n, "MUTE %s", j->arg ? "ON" : "OFF");
-        return 1;
-    case OP_CMODE:
-        if (j->step) return 0;
-        snprintf(c, n, "CMODE %s", s_cmodes[j->arg].code);
         return 1;
     case OP_RAW:
         if (j->step) return 0;

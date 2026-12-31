@@ -101,6 +101,10 @@ static int pj_plan(ep_dev_t *d, const job_t *j) {
     size_t n = sizeof(d->ex.cmd);
     int on = d->power == PW_ON || d->power == PW_WARM;
     switch (j->op) {
+    case OP_TOGGLE:
+        if (j->step) return 0;
+        snprintf(c, n, "%%1POWR ?");
+        return 1;
     case OP_POLL:
         if (j->step == 0) snprintf(c, n, "%%1POWR ?");
         else if (j->step == 1 || j->step == 2) {
@@ -149,11 +153,14 @@ static const char *pj_reason(int err, int code) {
     if (err == ER_AUTH) return "password rejected";
     if (err == ER_CONNECT) return "no answer from the projector";
     if (err == ER_PROTO) return "unexpected answer";
+    if (err == ER_BUSY) return "the projector is busy";
     if (err == ER_REFUSED) {
         if (code == 1) return "command not supported";
         if (code == 2) return "not available on this projector";
         if (code == 3) return "not possible in this state";
         if (code == 5) return "refused by the projector";
+        if (code == 6) return "not a command of this projector's protocol";
+        if (code == 7) return "the argument is too long for Web Control";
         return "projector failure";
     }
     return "failed";
@@ -169,7 +176,6 @@ static int pj_apply(ep_dev_t *d, const job_t *j, const char *reply) {
         d->model_done = 1;
         if (strncmp(v, "ERR", 3) != 0) {
             snprintf(d->model, sizeof(d->model), "%s", v);
-            d->model_biz = model_is_business(d->model);
         }
         return ER_NONE;
     }

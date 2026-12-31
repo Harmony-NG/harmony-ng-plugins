@@ -1,11 +1,11 @@
 {
   "id": "epson-projector",
   "name": "Epson Projector",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "Meir Miyara",
-  "description": "Control Epson projectors over the network (PJLink, ESC/VP.net, Web Control): power, inputs, AV mute, colour mode and Wake-on-LAN, with live power, input, mute and colour-mode state.",
+  "description": "Control Epson projectors over the network (PJLink, ESC/VP.net, Web Control): power, inputs, AV mute and Wake-on-LAN, with live power, input and mute state.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/epson-projector",
   "entrypoint": "bin/epson_projector",
   "requires_libs": [
@@ -100,41 +100,9 @@
       {
         "name": "AvMuteToggle",
         "keyCode": "PLUGIN:epson-projector:AvMuteToggle"
-      },
-      {
-        "name": "ColorMode",
-        "keyCode": "PLUGIN:epson-projector:ColorMode",
-        "kind": "select",
-        "stateField": "mode",
-        "options": [
-          "Auto",
-          "Natural",
-          "Cinema",
-          "Theatre",
-          "Theatre Black 1",
-          "Theatre Black 2",
-          "Bright Cinema",
-          "Dynamic",
-          "Vivid",
-          "Game",
-          "Photo",
-          "Presentation",
-          "THX",
-          "Digital Cinema",
-          "Stage",
-          "B&W Cinema"
-        ]
       }
     ],
     "optional_commands": [
-      {
-        "name": "InputHdmi3",
-        "keyCode": "PLUGIN:epson-projector:InputHdmi3"
-      },
-      {
-        "name": "InputHdmi4",
-        "keyCode": "PLUGIN:epson-projector:InputHdmi4"
-      },
       {
         "name": "InputComputer1",
         "keyCode": "PLUGIN:epson-projector:InputComputer1"
@@ -146,10 +114,6 @@
       {
         "name": "InputVideo",
         "keyCode": "PLUGIN:epson-projector:InputVideo"
-      },
-      {
-        "name": "InputComponent",
-        "keyCode": "PLUGIN:epson-projector:InputComponent"
       },
       {
         "name": "InputUsb",
@@ -166,22 +130,6 @@
       {
         "name": "InputHdbaset",
         "keyCode": "PLUGIN:epson-projector:InputHdbaset"
-      },
-      {
-        "name": "InputHdmi",
-        "keyCode": "PLUGIN:epson-projector:InputHdmi"
-      },
-      {
-        "name": "InputComputer",
-        "keyCode": "PLUGIN:epson-projector:InputComputer"
-      },
-      {
-        "name": "InputSdi",
-        "keyCode": "PLUGIN:epson-projector:InputSdi"
-      },
-      {
-        "name": "InputWirelessHd",
-        "keyCode": "PLUGIN:epson-projector:InputWirelessHd"
       },
       {
         "name": "InputSVideo",

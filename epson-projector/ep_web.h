@@ -113,13 +113,22 @@ static int web_begin(ep_dev_t *d, uint64_t now) {
     return ex_connect(d, web_port(d), now);
 }
 
+/* The status of "HTTP/1.x NNN": 0 when the line has no three digits */
+static int web_status(const ex_t *x) {
+    if (x->rx_len < 12 || !isdigit((unsigned char)x->rx[9]) || !isdigit((unsigned char)x->rx[10]) || !isdigit((unsigned char)x->rx[11])) return 0;
+    return (x->rx[9] - '0') * 100 + (x->rx[10] - '0') * 10 + (x->rx[11] - '0');
+}
+
 /* Whether the answer in rx is whole: its headers, and for a read the body that goes with them */
 static int web_complete(const ex_t *x, const char *he, int eof) {
     const char *cl = strcasestr(x->rx, "\nContent-Length:");
     const char *body = he + 4;
-    int status = atoi(x->rx + 9);
-    if (eof || x->rx_len >= sizeof(x->rx) - 1 || status != 200 || x->cmd[strlen(x->cmd) - 1] != '?') return 1;
-    if (cl && cl < he) return (long)(x->rx_len - (size_t)(body - x->rx)) >= atol(cl + 16);
+    if (eof || x->rx_len >= sizeof(x->rx) - 1 || web_status(x) != 200 || x->cmd[strlen(x->cmd) - 1] != '?') return 1;
+    if (cl && cl < he) {
+        char *end;
+        unsigned long want = strtoul(cl + 16, &end, 10);
+        return end == cl + 16 || want > sizeof(x->rx) || x->rx_len - (size_t)(body - x->rx) >= want;
+    }
     return strstr(body, "\"reply\"") && strchr(strstr(body, "\"reply\""), '}');
 }
 
@@ -150,7 +159,7 @@ static int web_step(ep_dev_t *d, short rev, uint64_t now) {
     }
     if (!web_complete(x, he, eof)) return 0;
     if (strncmp(x->rx, "HTTP/1.", 7) != 0) return ex_fail(x, ER_PROTO);
-    int status = atoi(x->rx + 9);
+    int status = web_status(x);
     if (status == 401) {
         if (x->tries++ >= 1 || !web_challenge(d)) {
             d->w_have = 0;
@@ -164,34 +173,44 @@ static int web_step(ep_dev_t *d, short rev, uint64_t now) {
     return 1;
 }
 
-/* "VERB arg" of a raw command as the query string "VERB=arg", the argument percent-encoded */
-static void web_raw(const char *raw, char *out, size_t sz) {
+/* "VERB arg" of a raw command as the query string "VERB=arg", the argument percent-encoded. 0 when it does not fit in sz. */
+static int web_raw(const char *raw, char *out, size_t sz) {
     size_t o = 0, v = strcspn(raw, " ");
-    if (v >= sz) v = sz - 1;
+    if (v >= sz) return 0;
     memcpy(out, raw, v);
     o = v;
-    if (raw[v] == ' ' && o + 1 < sz) {
+    if (raw[v] == ' ') {
+        if (o + 1 >= sz) return 0;
         out[o++] = '=';
-        for (const char *p = raw + v + 1; *p && o + 4 < sz; p++) {
-            if (isalnum((unsigned char)*p) || *p == '_' || *p == '-' || *p == '.') out[o++] = *p;
-            else o += (size_t)snprintf(out + o, 4, "%%%02X", (unsigned char)*p);
+        for (const char *p = raw + v + 1; *p; p++) {
+            if (isalnum((unsigned char)*p) || *p == '_' || *p == '-' || *p == '.') {
+                if (o + 1 >= sz) return 0;
+                out[o++] = *p;
+            } else {
+                if (o + 3 >= sz) return 0;
+                o += (size_t)snprintf(out + o, 4, "%%%02X", (unsigned char)*p);
+            }
         }
     }
     out[o] = '\0';
+    return 1;
 }
 
 static int web_plan(ep_dev_t *d, const job_t *j) {
     char *c = d->ex.cmd;
     size_t n = sizeof(d->ex.cmd);
-    int on = d->power == PW_ON || d->power == PW_WARM, primary = cur_xp(d) == XP_WEB;
+    int on = d->power == PW_ON || d->power == PW_WARM;
     switch (j->op) {
+    case OP_TOGGLE:
+        if (j->step) return 0;
+        snprintf(c, n, "PWR?");
+        return 1;
     case OP_POLL:
         if (j->step == 0) snprintf(c, n, "PWR?");
-        else if (j->step > 4 || (j->step == 4 && primary)) return 0;
+        else if (j->step > 2) return 0;
         else if (!on) return -1;
         else if (j->step == 1) snprintf(c, n, "SOURCE?");
-        else if (j->step == 2) snprintf(c, n, "MUTE?");
-        else snprintf(c, n, "CMODE?");
+        else snprintf(c, n, "MUTE?");
         return 1;
     case OP_POWER_ON:
     case OP_POWER_OFF:
@@ -206,13 +225,8 @@ static int web_plan(ep_dev_t *d, const job_t *j) {
         if (j->step) return 0;
         snprintf(c, n, "MUTE=%s", j->arg ? "ON" : "OFF");
         return 1;
-    case OP_CMODE:
-        if (j->step) return 0;
-        snprintf(c, n, "CMODE=%s", s_cmodes[j->arg].code);
-        return 1;
     case OP_RAW:
-        if (j->step) return 0;
-        web_raw(j->text, c, n);
+        if (j->step || !web_raw(j->text, c, n)) return 0;
         return 1;
     }
     return 0;
@@ -223,6 +237,11 @@ static int web_apply(ep_dev_t *d, const job_t *j) {
     char key[24], val[16] = "";
     size_t n = strcspn(cmd, "?=");
     if (cmd[n] != '?') {
+        /* The projector refuses with status 200 and a page "403 Forbidden" */
+        if (body && strstr(body, "403 Forbidden")) {
+            d->ex.code = 5;
+            return ER_REFUSED;
+        }
         apply_set(d, j);
         return ER_NONE;
     }

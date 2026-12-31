@@ -59,18 +59,18 @@ static int ex_send(ex_t *x, int after, uint64_t now) {
     x->stage = after;
     x->events = POLLIN;
     x->rx_len = 0;
-    x->deadline = now + EXCHANGE_MS;
+    x->deadline = now + (after == XS_REPLY && x->exch_ms ? (uint64_t)x->exch_ms : (uint64_t)EXCHANGE_MS);
     return 0;
 }
 
 static void power_seen(ep_dev_t *d, int power);
+static void note_state(ep_dev_t *d);
 
 static void apply_set(ep_dev_t *d, const job_t *j) {
     if (j->op == OP_POWER_ON && d->power != PW_ON) power_seen(d, PW_WARM);
     if (j->op == OP_POWER_OFF && d->power != PW_OFF) power_seen(d, PW_COOL);
     if (j->op == OP_INPUT) d->in_idx = j->arg;
     if (j->op == OP_MUTE) d->muted = j->arg;
-    if (j->op == OP_CMODE) d->mode_idx = j->arg;
 }
 
 static void power_seen(ep_dev_t *d, int power) {
@@ -78,11 +78,10 @@ static void power_seen(ep_dev_t *d, int power) {
     if (power == PW_OFF || power == PW_COOL) {
         d->in_idx = -1;
         d->muted = -1;
-        d->mode_idx = -1;
     }
 }
 
-/* The answer to PWR?, SOURCE?, MUTE? or CMODE? of ESC/VP.net and Web Control. ER_NONE, or ER_PROTO for a value it does not know. */
+/* The answer to PWR?, SOURCE? or MUTE? of ESC/VP.net and Web Control. ER_NONE, or ER_PROTO for a value it does not know. */
 static int apply_query(ep_dev_t *d, const char *key, const char *val) {
     if (strcmp(key, "PWR") == 0) {
         int p = !strcmp(val, "01") ? PW_ON : !strcmp(val, "02") ? PW_WARM : !strcmp(val, "03") ? PW_COOL :
@@ -93,8 +92,6 @@ static int apply_query(ep_dev_t *d, const char *key, const char *val) {
         d->in_idx = input_by_esc(val);
     } else if (strcmp(key, "MUTE") == 0) {
         d->muted = !strcasecmp(val, "ON");
-    } else if (strcmp(key, "CMODE") == 0) {
-        d->mode_idx = cmode_by_code(val);
     }
     return ER_NONE;
 }
