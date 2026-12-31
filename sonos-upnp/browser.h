@@ -1,4 +1,11 @@
-/* One short-lived page shared by all clients. A new browse invalidates old selections. */
+/* Questions from sonos-browser (Hub supplies app and slot). Player and row start at zero.
+ *   now(player): cached room, players, t0 (status), t1 (title), t2 (artist).
+ *   browse(player, page, section, digits): page 0..100 of Favourites or Playlists,
+ *     or Search with 1..6 keypad digits. Returns room, players, t0..t3, more,
+ *     mask (bit per playable row) and token. A new browse replaces the shared page.
+ *   play(token, row): same slot, one use within two minutes. Returns playing=1
+ *     after Play succeeds. A slow play can continue after the reply deadline.
+ */
 struct selection {
     char uri[sizeof s_fav_uri], md[sizeof s_fav_md], title[52];
 };
@@ -15,6 +22,7 @@ static struct {
 } browser;
 
 static void finish_browser(const char *data) {
+    if (!browser.request.id[0]) return job_end(); /* already answered */
     char response[512];
     snprintf(response, sizeof response, "{\"id\":\"%s\",\"ok\":true,\"data\":{%s}}",
              browser.request.id, data);
@@ -81,7 +89,6 @@ static void display_title(char *out, const char *input) {
 }
 
 static void browse_step(int st, const char *resp) {
-    if (plg_mono_ms() >= browser.deadline) return job_end();
     if (browser.play) {
         if (st == 0) {
             if (!s_topo_at || !*browser.uuid || strcmp(browser.uuid,s_cur.puuid)) return browser_refuse("Check speaker");
@@ -172,7 +179,7 @@ static void browser_request(const char *buf, plg_msg_t *m) {
         plg_hub_sendto(s_sock,response);
         return;
     }
-    if (s_phase!=PH_IDLE || s_qlen || s_scan.active) {
+    if ((s_phase != PH_IDLE && !is_state()) || s_qlen || s_vol.arg || s_seek.arg || s_scan.active) {
         plg_reply(s_sock,m,0,"busy");
         return;
     }
@@ -206,6 +213,10 @@ static void browser_request(const char *buf, plg_msg_t *m) {
         browser.token=0;
         s_topo_at=0;
     } else goto refuse;
+    if (s_phase != PH_IDLE) { /* interrupt a state read just as a key does */
+        req_close();
+        s_phase = PH_IDLE;
+    }
     browser.request=*m;
     browser.deadline=plg_mono_ms()+4600;
     job_t job={.cmd=C_BROWSER,.port=browser.port};
@@ -221,4 +232,16 @@ static void browser_failed(void) {
         !browser.play ? "Library read failed. Retry" :
         !s_job.step ? "Cannot check speaker" : "Check queue before retry");
     browser.request.id[0]=0;
+}
+
+/* The gateway waits five seconds. Stop reads at the deadline, but once a play
+ * has started, let its SOAP requests finish under their own timeouts. */
+static void browser_timeout(void) {
+    if (browser.play && s_job.step) {
+        plg_reply(s_sock, &browser.request, 0, "Still starting. Check queue before retry");
+        browser.request.id[0] = 0;
+    } else {
+        req_close();
+        job_end();
+    }
 }

@@ -13,6 +13,11 @@ class Speaker(BaseHTTPRequestHandler):
         action = self.headers["SOAPACTION"].strip('"').split("#")[-1]
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         self.server.calls.append((action,body))
+        if action == "Play":
+            self.server.played.set()
+        if action == self.server.pause:
+            self.server.paused.set()
+            self.server.resume.wait(8)
         if action == self.server.drop:
             self.server.drop = None
             self.close_connection = True
@@ -34,7 +39,11 @@ class Speaker(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except BrokenPipeError:
+            if action != self.server.pause:
+                raise
 
 
 class Gateway:
@@ -71,13 +80,24 @@ class Gateway:
 
 
 class Fixture(unittest.TestCase):
+    room = False
+
     def setUp(self):
         srv = HTTPServer(("127.0.0.1",0),Speaker)
         srv.calls = []
         srv.group = False
+        srv.drop = srv.pause = None
+        srv.paused = threading.Event()
+        srv.resume = threading.Event()
+        srv.played = threading.Event()
+        self.ssdp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.ssdp.bind(("127.0.0.1", 0))
+        self.ssdp.settimeout(2)
+        self.addCleanup(self.ssdp.close)
         threading.Thread(target=srv.serve_forever,daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.resume.set)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         folder = tmp.name
@@ -96,18 +116,69 @@ int main(int argc, char **argv) {
     inv_done();
     if (s_nst != 1 || nplayers != 2) return 2;
     s_st[0].due=plg_mono_ms()+60000;
+    if (%d) {
+        strcpy(players[1].host, "Studio");
+        s_nm = 1;
+        strcpy(s_m[0].ip, "127.0.0.1");
+        s_m[0].port = %d;
+    }
     return sonos_main(argc,argv);
 }
-""" % (srv.server_port, srv.server_port))
+""" % (srv.server_port, srv.server_port, self.room, srv.server_port))
         root=Path(__file__).resolve().parent
         subprocess.run(["cc","-Os","-I"+str(root.parent/"common"),"-I"+str(root),
+                        '-DSSDP_ADDR="127.0.0.1"', f"-DSSDP_PORT={self.ssdp.getsockname()[1]}",
                         "-DHUB_API_PORT=1",str(wrapper),"-o",exe],check=True)
         gateway = Gateway(exe)
         self.addCleanup(gateway.close)
         self.gateway = gateway
 
 
+    def ask(self, action, **params):
+        return self.gateway(dict(id=1, args=dict(action=action, params=params)))
+
+
+class RoomTest(Fixture):
+    room = True
+
+    def test_rediscover_on_lost_layout(self):
+        self.srv.drop = "GetZoneGroupState"
+        def discover():
+            _, addr = self.ssdp.recvfrom(2048)
+            self.ssdp.sendto(f"ZonePlayer\r\nLOCATION: http://127.0.0.1:{self.srv.server_port}/x\r\n".encode(), addr)
+        listener = threading.Thread(target=discover)
+        listener.start()
+        self.addCleanup(listener.join)
+        page = self.ask("browse", section="Playlists", page=0, player=1)
+        self.assertTrue(page["ok"], page)
+        self.assertEqual(page["result"]["room"], "Studio")
+        self.assertEqual([a for a, _ in self.srv.calls], ["GetZoneGroupState", "GetZoneGroupState", "Browse"])
+
+
 class GatewayTest(Fixture):
+    def test_slow_add_continues_after_reply(self):
+        self.srv.pause = "AddURIToQueue"
+        page = self.ask("browse", section="Playlists", page=0)["result"]
+        start = time.monotonic()
+        result = self.ask("play", row=0, token=page["token"])
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIn("Still starting", result["error"])
+        self.assertEqual(self.ask("browse", section="Playlists", page=0)["error"], "busy")
+        self.srv.resume.set()
+        self.assertTrue(self.srv.played.wait(2))
+        self.assertEqual([a for a, _ in self.srv.calls][-4:],
+                         ["AddURIToQueue", "SetAVTransportURI", "Seek", "Play"])
+        self.assertEqual(sum(a == "AddURIToQueue" for a, _ in self.srv.calls), 1)
+
+    def test_browse_interrupts_state_read(self):
+        self.srv.pause = "GetTransportInfo"
+        self.assertTrue(self.ask("browse", section="Playlists", page=0)["ok"])
+        self.assertTrue(self.srv.paused.wait(3))
+        threading.Timer(0.4, self.srv.resume.set).start()
+        result = self.ask("browse", section="Favourites", page=0)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["result"]["t0"], "Jazz")
+
     def test_slot_limits(self):
         req = dict(id=1, args=dict(action="now", params={}))
         for slot in (0, 1, 4, 5, 6, 7):

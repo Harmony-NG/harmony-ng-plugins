@@ -1307,8 +1307,9 @@ static void state_step(int st, int code, const char *resp) {
     job_end();
 }
 
-/* An answer (or none) to the current job's request: code is the HTTP status, -1 none came */
 #include "browser.h"
+
+/* An answer (or none) to the current job's request: code is the HTTP status, -1 none came */
 static void step(int code, const char *resp, const char *err) {
     job_t *j = &s_job;
     int st = j->step++;
@@ -1773,11 +1774,11 @@ static void step(int code, const char *resp, const char *err) {
 static void req_done(int code, const char *err) {
     /* A dropped library read gets one retry within the gateway's five seconds.
      * Never replay a playback request. */
-    if (s_job.cmd == C_BROWSER && !browser.play && code == -1) {
+    if (s_job.cmd == C_BROWSER && !browser.play && code == -1 &&
+        (s_phase != PH_TOPO || is_ip(s_job.host))) { /* room names need discovery via topo_done */
         if (browser.retried_read || plg_mono_ms() + 400 >= browser.deadline) return job_end();
         browser.retried_read = 1;
-        if (s_phase == PH_TOPO && is_ip(s_job.host)) return topo_fetch(s_job.host, s_job.port);
-        if (s_phase == PH_TOPO) return job_end();
+        if (s_phase == PH_TOPO) return topo_fetch(s_job.host, s_job.port);
         return browse_step(0, NULL);
     }
     if (s_phase == PH_TOPO) {
@@ -2068,9 +2069,11 @@ int main(int argc, char **argv) {
             int left = s_held[0].at + HELD_MS > now ? (int)(s_held[0].at + HELD_MS - now) : 0;
             if (timeout < 0 || left < timeout) timeout = left;
         }
+        if (browser.request.id[0]) {
+            int left = browser.deadline > now ? (int)(browser.deadline - now) : 0;
+            if (timeout < 0 || left < timeout) timeout = left;
+        }
         if (s_req.fd >= 0) {
-            if (s_job.cmd == C_BROWSER && !browser.play && s_req.deadline > browser.deadline)
-                s_req.deadline = browser.deadline;
             p[1].fd = s_req.fd;
             p[1].events = s_req.out_off < s_req.out_len ? POLLOUT : POLLIN;
             int left = s_req.deadline > now ? (int)(s_req.deadline - now) : 0;
@@ -2092,6 +2095,8 @@ int main(int argc, char **argv) {
             perror("poll");
             break;
         }
+        if (browser.request.id[0] && plg_mono_ms() >= browser.deadline)
+            browser_timeout();
         if (p[0].revents & POLLIN) {
             ssize_t n;
             while ((n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
