@@ -20,9 +20,10 @@ TCP/IP network control and live two-way power state plugin for **Harmony-NG** (`
 - **Single TCP Connection Limit:** OPPO and Magnetar players only accept one active TCP control client at a time. While this plugin holds its connection open, other apps or integrations (such as Home Assistant or the mobile app) cannot connect simultaneously.
 
 ## Configuration Fields
--- `host` (required): Player IPv4 address (for example, `192.168.1.50`).
--- `port` (required): TCP control port (`23`, `48360`, `19999`, or `8102`).
--- `mac` (optional): Player MAC address (`AA:BB:CC:DD:EE:FF`) for Wake-on-LAN; auto-learned after the first successful connection.
+
+-- `host` (required): Player IPv4 address (for example, `192.168.1.50`)
+-- `port` (required): TCP control port (`23`, `48360`, `19999`, or `8102`)
+-- `mac` (optional): Player MAC address (`AA:BB:CC:DD:EE:FF`) for Wake-on-LAN; auto-learned after the first successful connection
 
 ## Live Two-Way Power State (`v1.1.0`)
 
