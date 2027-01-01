@@ -2,7 +2,8 @@
  * PlayStation 5 / PlayStation 4 Bluetooth Wake Plugin Daemon for Harmony-NG
  *
  * Supports:
- * - Cold wake from complete power-off via DualSense MAC spoofing helper
+ * - Cold wake from complete power-off as the DualSense: by hub_btstack where it has the Hub's
+ *   Bluetooth chip itself (hub_sup), else via the MAC spoofing helper
  * - Rest-mode wake via generic bt_page request to hub_btstack IPC
  */
 #define _GNU_SOURCE
@@ -20,6 +21,12 @@
 
 #ifndef HUB_BTSTACK_SOCK /* a host test sets its own */
 #define HUB_BTSTACK_SOCK "/tmp/hub_btstack.sock"
+#endif
+
+/* There when hub_btstack has the Hub's Bluetooth chip itself, without hci0: its bt_page then pages
+ * from another address too, and the helper has no hci0 to work with */
+#ifndef HARMONY_SUP
+#define HARMONY_SUP "/tmp/harmony_sup"
 #endif
 
 static volatile int s_running = 1;
@@ -44,7 +51,7 @@ static int valid_mac(const char *s) {
 }
 
 static void trigger_ps5_btstack_wake(const char *host_mac, const char *ctrl_mac) {
-    if (ctrl_mac[0]) {
+    if (ctrl_mac[0] && access(HARMONY_SUP, F_OK) != 0) {
         char cmd[512];
         const char *helper = "./bin/ps5_wake_helper.sh";
         if (access(helper, X_OK) != 0) {
@@ -62,7 +69,7 @@ static void trigger_ps5_btstack_wake(const char *host_mac, const char *ctrl_mac)
     }
 
     char cmd[128];
-    snprintf(cmd, sizeof(cmd), "bt_page %s\n", host_mac);
+    snprintf(cmd, sizeof(cmd), ctrl_mac[0] ? "bt_page %s %s\n" : "bt_page %s\n", host_mac, ctrl_mac);
 
     int s = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (s >= 0) {

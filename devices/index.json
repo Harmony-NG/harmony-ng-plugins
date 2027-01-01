@@ -235,6 +235,20 @@
       "plugin": "sony-bravia"
     },
     {
+      "id": "steam-machine",
+      "name": "Steam Machine",
+      "manufacturer": "Valve",
+      "model": "Steam Machine / SteamOS PC",
+      "category": "console",
+      "description": "Wake a SteamOS system over Ethernet and suspend it over MQTT using Decky MQTT Status.",
+      "transports": [
+        "plugin",
+        "mqtt"
+      ],
+      "file": "devices/steam-machine.json",
+      "plugin": "wol"
+    },
+    {
       "id": "yamaha-musiccast",
       "name": "Yamaha MusicCast",
       "manufacturer": "Yamaha",

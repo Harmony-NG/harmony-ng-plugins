@@ -10,6 +10,7 @@ would, with an event. Every request is in .calls as (time, method, {parameter: v
   modes    the sound modes that the SOUND MODE key of its remote goes through: key()
   wifi_is  the name of the Wi-Fi input when it tells its input
   same_silent  SetFunc with the input it is on already gets no answer (seen on a HW-Q900T)
+  jump     1: the next press moves two modes, 2: the one after it
   asleep   so many presses only wake the display; held: an app on the TV holds the sound mode"""
 import re, socket, threading, time, urllib.parse
 
@@ -29,7 +30,7 @@ class FakeWam:
         self.other = None            # a message of another client, sent before the answer to a command
         self.delay, self.calls, self.events, self.open, self.conns, self.srv = 0, [], [], [], 0, None
         self.heads, self.tv_wait = [], 0.5
-        self.modes, self.asleep, self.held, self.pressed, self.slow = ['standard', 'surround', 'game', 'adaptive sound'], 0, False, 0, 0
+        self.modes, self.asleep, self.held, self.pressed, self.slow, self.jump = ['standard', 'surround', 'game', 'adaptive sound'], 0, False, 0, 0, 0
         self.start()
 
     # --- the network
@@ -154,8 +155,10 @@ class FakeWam:
         if self.asleep:
             self.asleep -= 1
         elif not self.held:
+            steps = 2 if self.jump == 1 else 1
+            self.jump = max(self.jump - 1, 0)
             time.sleep(self.slow)
-            self.set('soundMode', self.modes[(self.modes.index(self.soundMode) + 1) % len(self.modes)], 'SoundMode')
+            self.set('soundMode', self.modes[(self.modes.index(self.soundMode) + steps) % len(self.modes)], 'SoundMode')
 
     def answer(self, s, method, p):
         if method in self.silent:

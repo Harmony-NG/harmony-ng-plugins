@@ -1026,10 +1026,26 @@
           "unpacked_bytes": 146042
         },
         {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-v4-time64.tar.gz",
+          "sha256": "c54525602af7bbb50ee45ec182086c139dab1a8444faa373259b38066a42bc88",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 31105
+        },
+        {
           "version": "1.5.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.0/ps5-wake-plugin-linux-arm64.tar.gz",
           "sha256": "78fd93831718693e61c32669a821f5ad9b0d9a0c21613080e07554aa15064e27",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 133872
+        },
+        {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-linux-arm64.tar.gz",
+          "sha256": "aec7247100988df035ecd822448dd61127d1d6a1e655927ffe05f60c1975d48f",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
           "unpacked_bytes": 133872
         },
@@ -1042,10 +1058,26 @@
           "unpacked_bytes": 108580
         },
         {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-linux-armhf.tar.gz",
+          "sha256": "874c1af3a7ae7fc15d708dbb28957c173eae4b4b5c0d485c810656b1bc11db16",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 108580
+        },
+        {
           "version": "1.5.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.0/ps5-wake-plugin-linux-x86_64.tar.gz",
           "sha256": "de8441f54a362bae323f8fa8f32bbbf6d8c0c11039c2da83ee15be5b063109bd",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 121689
+        },
+        {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-linux-x86_64.tar.gz",
+          "sha256": "757d2cb3c6411536b141e337a9d82074568b59aae1f7a8c04e7cf577202c9a75",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
           "unpacked_bytes": 121689
         }
@@ -1195,12 +1227,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "1.0.3",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-v4-time64.tar.gz",
-          "sha256": "f39080280d7ce8bdd22bc33061e25ef7a65b49777b757706314845fd72b6548a",
+          "version": "1.0.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-v4-time64.tar.gz",
+          "sha256": "47d6a504f39bf35adfe9ef0238e1b3fe7f63a14af87c8a897336e9b29e019d6a",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 159708
+          "unpacked_bytes": 122692
         },
         {
           "version": "1.0.1",
@@ -1210,9 +1242,9 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "1.0.3",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-linux-arm64.tar.gz",
-          "sha256": "ddadc9e8d66bd6e9dc2c4de06aac6f1f0ecd3b3f70cd99425b89fb478285dc16",
+          "version": "1.0.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-linux-arm64.tar.gz",
+          "sha256": "bb66560cde2bdb903cd482370c140328636dd80d19f4cb789369b1d42beb6bbc",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
           "unpacked_bytes": 286262
@@ -1225,9 +1257,9 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "1.0.3",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-linux-armhf.tar.gz",
-          "sha256": "684b531f03bc1300dbbe65328c943fa05532f32c332cecc0ba637f49f8c9a5b9",
+          "version": "1.0.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-linux-armhf.tar.gz",
+          "sha256": "5acb4b481a1099c140c466cb6a12a6ae69bdf17778991472e2e81b0e6c037f1b",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
           "unpacked_bytes": 261302
@@ -1240,9 +1272,9 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "1.0.3",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.3/samsung-soundbar-plugin-linux-x86_64.tar.gz",
-          "sha256": "02654db7d4a11479e222da903e368567e1cb9bbc04a743115756cdcb32d49f98",
+          "version": "1.0.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-linux-x86_64.tar.gz",
+          "sha256": "99de49e943e03c247c630b0af689bb1430100dc46ab5c2122e0e3588a5a09f50",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
           "unpacked_bytes": 286351
@@ -1432,12 +1464,28 @@
           "unpacked_bytes": 83160
         },
         {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-v4-time64.tar.gz",
+          "sha256": "6e379df5acab19c67c4b750d0519a573015b74423c910ea20c9c2a75b8fa518a",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 81498
+        },
+        {
           "version": "0.2.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.2.0/sonos-upnp-plugin-linux-arm64.tar.gz",
           "sha256": "0de39df2482e7cb92b91777f7a3ee5281c09fd80d9aaf111d6c3f0b7f74bc55b",
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 168978
+        },
+        {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-arm64.tar.gz",
+          "sha256": "bcad236cc7f96cc2204ad386a6678b9ba88333c13d01e575e48bf4a06b4c9809",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 177186
         },
         {
           "version": "0.2.0",
@@ -1448,12 +1496,28 @@
           "unpacked_bytes": 148114
         },
         {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-armhf.tar.gz",
+          "sha256": "344090148434f4a50cbffc34c93045655fb28f183c4ad0221f8f5efce3ee00a3",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 156322
+        },
+        {
           "version": "0.2.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.2.0/sonos-upnp-plugin-linux-x86_64.tar.gz",
           "sha256": "2b07d65842e5797e6a4b215e81aae67f152bf53e777f26f45c70c812b3b3c1ce",
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 160859
+        },
+        {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-x86_64.tar.gz",
+          "sha256": "221146e6897d28e4c012347df52bc01c144733e3dca5fff99d00d593280789c4",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 164971
         }
       ],
       "device_definition": {

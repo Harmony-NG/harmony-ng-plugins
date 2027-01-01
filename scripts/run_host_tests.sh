@@ -122,7 +122,7 @@ if mine ps5-wake; then
     sh -n "$ROOT/ps5-wake/ps5_wake_helper.sh"
     echo "[*] ps5-wake on-demand fake hub_btstack"
     mkdir -p "$WORK/ps5_e2e"
-    gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"
+    gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" -DHARMONY_SUP="\"$WORK/ps5_e2e/harmony_sup\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"
     timeout 60 python3 "$ROOT/ps5-wake/test_ps5_wake_ondemand.py" "$WORK/ps5_wake" "$WORK/ps5_e2e" || {
         echo "--- plugin log ---"; cat "$WORK/ps5_e2e/plugin.log"; exit 1; }
 fi
@@ -254,6 +254,7 @@ if mine sonos-upnp:self-check; then
     echo "[*] sonos-upnp self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/sonos-upnp/test_sonos_upnp.c" -o "$WORK/sonos_upnp_selfcheck"
     "$WORK/sonos_upnp_selfcheck"
+    (cd "$ROOT/sonos-upnp" && python3 -B -m unittest test_browser)
 fi
 build_tv sonos-upnp sonos_upnp.c test_fake_sonos.py -DSONOS_TIMEOUT_MS=1000 '-DSSDP_ADDR="127.0.0.1"' \
     -DSSDP_PORT=19900 -DSSDP_WAIT_MS=600 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
