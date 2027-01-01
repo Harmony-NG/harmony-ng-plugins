@@ -6,7 +6,7 @@
  *   - OPPO BDP-83 / BDP-83SE                   (TCP port 19999, "REMOTE <CODE>")
  *   - Magnetar UDP800 / UDP900                 (TCP port 8102,  "#<CODE>\r\n" + Wake-on-LAN)
  *
- * Reports live two-way power state ("on" / "off" from @OK ON / @OK OFF replies to QPW)
+ * Reports live two-way power state ("on" / "off" from QPW/PON/POF/POW replies)
  * to the Hub for devices configured with "stateSource": "plugin".
  */
 #include "plugin.h"
@@ -14,7 +14,8 @@
 #include "hub_devices.h"
 #include "wol.h"
 #include <ctype.h>
-#include <stdarg.h>
+#include <fcntl.h>
+#include <netdb.h>
 
 #define ID "oppo-bluray"
 #define DEFAULT_PORT 23
@@ -27,11 +28,25 @@
 #define WOL_RETRY_MAX_MS 60000
 #define REPORT_INTERVAL_MS 25000
 #define REPORT_MIN_GAP_MS 500
-#define RELOAD_MS 60000
-#define EVENT_ASK_MS 1000
 
 #ifndef KEEPALIVE_INTERVAL_MS
 #define KEEPALIVE_INTERVAL_MS 15000
+#endif
+
+#ifndef PROBE_RETRY_MS
+#define PROBE_RETRY_MS 2000
+#endif
+
+#ifndef PROBE_RETRY_MAX_MS
+#define PROBE_RETRY_MAX_MS 15000
+#endif
+
+#ifndef EVENT_ASK_MS
+#define EVENT_ASK_MS 1000
+#endif
+
+#ifndef EVENT_REPORT_MS
+#define EVENT_REPORT_MS 2500
 #endif
 
 typedef struct {
@@ -93,27 +108,32 @@ typedef struct {
     char host[128];
     int port;
     char mac[32];
-    int from_file;
-    int seen_in_file;
+    int from_inv;
+    int seen_in_inv;
     int state_plugin;
     int tcp_fd;
+    int conn_fd;
+    uint64_t conn_deadline_ms;
     int power; /* -1 unknown, 0 off, 1 on */
+    char last_cmd[4];
     uint64_t last_tx_ms;
     uint64_t fail_until_ms;
     int wol_pending;
     uint64_t wol_next_ms;
     uint64_t wol_end_ms;
     uint64_t event_ask_ms;
+    uint64_t event_ask2_ms;
+    uint64_t force_report_ms;
     uint64_t next_probe_ms;
+    int probe_backoff_ms;
 } oppo_dev_t;
 
 static const char *s_data;
-static int s_hub_fd = -1;
 static oppo_dev_t s_devs[MAX_DEVS];
 static int s_ndevs;
+static inv_t s_inv;
 static int s_report_dirty;
 static uint64_t s_last_report_ms;
-static uint64_t s_last_reload_ms;
 static uint64_t s_session;
 static uint64_t s_seq;
 
@@ -121,14 +141,35 @@ static void mark_dirty(void) {
     s_report_dirty = 1;
 }
 
+static void dev_cancel_connect(oppo_dev_t *d) {
+    if (d->conn_fd >= 0) {
+        close(d->conn_fd);
+        d->conn_fd = -1;
+        d->conn_deadline_ms = 0;
+    }
+}
+
+static void dev_schedule_probe(oppo_dev_t *d, uint64_t now) {
+    if (!d->state_plugin || !d->host[0]) {
+        d->next_probe_ms = 0;
+        return;
+    }
+    if (d->probe_backoff_ms <= 0) d->probe_backoff_ms = PROBE_RETRY_MS;
+    d->next_probe_ms = now + (uint64_t)d->probe_backoff_ms;
+    int next = d->probe_backoff_ms * 2;
+    d->probe_backoff_ms = next > PROBE_RETRY_MAX_MS ? PROBE_RETRY_MAX_MS : next;
+}
+
 static void dev_tcp_close(oppo_dev_t *d, int report) {
+    dev_cancel_connect(d);
     if (d->tcp_fd >= 0) {
         close(d->tcp_fd);
         d->tcp_fd = -1;
-        if (d->power != -1) {
-            d->power = -1;
+        d->power = -1;
+        if (report && d->state_plugin) {
+            mark_dirty();
+            dev_schedule_probe(d, plg_mono_ms());
         }
-        if (report && d->state_plugin) mark_dirty();
     }
 }
 
@@ -157,6 +198,11 @@ static int is_repeating(const char *cmd) {
            plg_streq(cmd, "FastForward") || plg_streq(cmd, "Rewind");
 }
 
+static int is_power_code(const char *code) {
+    return strcmp(code, "QPW") == 0 || strcmp(code, "PON") == 0 ||
+           strcmp(code, "POF") == 0 || strcmp(code, "POW") == 0;
+}
+
 static int wire_format(char *out, size_t size, int port, const char *code) {
     if (port == 48360 || port == 19999) {
         return snprintf(out, size, "REMOTE %s", code);
@@ -172,8 +218,17 @@ static void sleep_ms(int ms) {
     nanosleep(&ts, NULL);
 }
 
+static void set_last_cmd(oppo_dev_t *d, const char *code) {
+    if (!code) {
+        d->last_cmd[0] = '\0';
+        return;
+    }
+    snprintf(d->last_cmd, sizeof(d->last_cmd), "%s", code);
+}
+
 static void parse_rx_text(oppo_dev_t *d, const char *rx, int *got_er, char *err_buf, size_t err_size) {
     const char *p = rx;
+    int allow_bare = is_power_code(d->last_cmd);
     while (*p) {
         while (*p == '\r' || *p == '\n') p++;
         if (!*p) break;
@@ -185,12 +240,18 @@ static void parse_rx_text(oppo_dev_t *d, const char *rx, int *got_er, char *err_
                 memcpy(err_buf, p, cpy);
                 err_buf[cpy] = '\0';
             }
-        } else if (strncmp(p, "@QPW OK ON", 10) == 0 || strncmp(p, "@OK ON", 6) == 0 || strncmp(p, "@OK QPW ON", 10) == 0 || strncmp(p, "@PON OK", 7) == 0) {
+        } else if (strncmp(p, "@QPW OK ON", 10) == 0 ||
+                   strncmp(p, "@OK QPW ON", 10) == 0 ||
+                   strncmp(p, "@PON OK", 7) == 0 ||
+                   (allow_bare && strncmp(p, "@OK ON", 6) == 0)) {
             if (d->power != 1) {
                 d->power = 1;
                 if (d->state_plugin) mark_dirty();
             }
-        } else if (strncmp(p, "@QPW OK OFF", 11) == 0 || strncmp(p, "@OK OFF", 7) == 0 || strncmp(p, "@OK QPW OFF", 11) == 0 || strncmp(p, "@POF OK", 7) == 0) {
+        } else if (strncmp(p, "@QPW OK OFF", 11) == 0 ||
+                   strncmp(p, "@OK QPW OFF", 11) == 0 ||
+                   strncmp(p, "@POF OK", 7) == 0 ||
+                   (allow_bare && strncmp(p, "@OK OFF", 7) == 0)) {
             if (d->power != 0) {
                 d->power = 0;
                 if (d->state_plugin) mark_dirty();
@@ -231,6 +292,19 @@ static int tcp_wait_answer(oppo_dev_t *d, char *err_buf, size_t err_size) {
     return 0;
 }
 
+static void dev_on_connected(oppo_dev_t *d, int fd, int blocking_settle) {
+    dev_cancel_connect(d);
+    d->tcp_fd = fd;
+    d->last_tx_ms = plg_mono_ms();
+    d->fail_until_ms = 0;
+    d->next_probe_ms = 0;
+    d->probe_backoff_ms = PROBE_RETRY_MS;
+    if (s_data) wol_learn(s_data, d->host);
+    if (blocking_settle) sleep_ms(INITIAL_SETTLE_MS);
+    tcp_drain_and_check_err(d, NULL, 0);
+    if (d->state_plugin) mark_dirty();
+}
+
 static int tcp_ensure_connected(oppo_dev_t *d) {
     if (!d->host[0]) return -1;
     int port = d->port > 0 && d->port <= 65535 ? d->port : DEFAULT_PORT;
@@ -241,13 +315,92 @@ static int tcp_ensure_connected(oppo_dev_t *d) {
     dev_tcp_close(d, 0);
     int fd = plg_tcp_connect(d->host, port, TCP_CONNECT_TIMEOUT_MS);
     if (fd < 0) return -1;
-    d->tcp_fd = fd;
-    d->last_tx_ms = plg_mono_ms();
-    if (s_data) wol_learn(s_data, d->host);
-    sleep_ms(INITIAL_SETTLE_MS);
-    tcp_drain_and_check_err(d, NULL, 0);
-    if (d->state_plugin) mark_dirty();
+    dev_on_connected(d, fd, 1);
     return 0;
+}
+
+static int dev_send_qpw_nonblocking(oppo_dev_t *d) {
+    if (d->tcp_fd < 0) return -1;
+    int port = d->port > 0 && d->port <= 65535 ? d->port : DEFAULT_PORT;
+    char wire[16];
+    int len = wire_format(wire, sizeof(wire), port, "QPW");
+    if (len <= 0 || (size_t)len >= sizeof(wire)) return -1;
+    set_last_cmd(d, "QPW");
+    if (plg_send_all(d->tcp_fd, wire, (size_t)len) != 0) {
+        dev_tcp_close(d, 1);
+        return -1;
+    }
+    d->last_tx_ms = plg_mono_ms();
+    return 0;
+}
+
+static void dev_start_nonblocking_connect(oppo_dev_t *d, uint64_t now) {
+    if (d->tcp_fd >= 0 || d->conn_fd >= 0 || !d->host[0]) return;
+    int port = d->port > 0 && d->port <= 65535 ? d->port : DEFAULT_PORT;
+    char port_s[16];
+    snprintf(port_s, sizeof(port_s), "%d", port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_family = AF_UNSPEC;
+
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(d->host, port_s, &hints, &res) != 0 || !res) {
+        dev_schedule_probe(d, now);
+        return;
+    }
+
+    int fd = -1;
+    int connected = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        int rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
+        if (rc == 0) {
+            connected = 1;
+            break;
+        }
+        if (errno == EINPROGRESS) {
+            d->conn_fd = fd;
+            d->conn_deadline_ms = now + TCP_CONNECT_TIMEOUT_MS;
+            d->next_probe_ms = 0;
+            fd = -1;
+            break;
+        }
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+
+    if (connected && fd >= 0) {
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) (void)fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+        dev_on_connected(d, fd, 0);
+        dev_send_qpw_nonblocking(d);
+    } else if (d->conn_fd < 0) {
+        dev_schedule_probe(d, now);
+    }
+}
+
+static void dev_finish_nonblocking_connect(oppo_dev_t *d, uint64_t now) {
+    if (d->conn_fd < 0) return;
+    int err = 0;
+    socklen_t len = sizeof(err);
+    if (getsockopt(d->conn_fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) {
+        dev_cancel_connect(d);
+        dev_schedule_probe(d, now);
+        return;
+    }
+    int fd = d->conn_fd;
+    d->conn_fd = -1;
+    d->conn_deadline_ms = 0;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    dev_on_connected(d, fd, 0);
+    dev_send_qpw_nonblocking(d);
 }
 
 /* Returns:
@@ -262,9 +415,11 @@ static int tcp_send_cmd(oppo_dev_t *d, const char *code, char *err_buf, size_t e
     int len = wire_format(wire, sizeof(wire), port, code);
     if (len <= 0 || (size_t)len >= sizeof(wire)) return -1;
 
+    set_last_cmd(d, code);
     if (plg_send_all(d->tcp_fd, wire, (size_t)len) != 0) {
         dev_tcp_close(d, 1);
         if (tcp_ensure_connected(d) != 0) return -1;
+        set_last_cmd(d, code);
         if (plg_send_all(d->tcp_fd, wire, (size_t)len) != 0) {
             dev_tcp_close(d, 1);
             return -1;
@@ -278,302 +433,18 @@ static int tcp_send_cmd(oppo_dev_t *d, const char *code, char *err_buf, size_t e
 }
 
 static void dev_query_power(oppo_dev_t *d) {
-    if (tcp_ensure_connected(d) != 0) return;
-    int port = d->port > 0 && d->port <= 65535 ? d->port : DEFAULT_PORT;
-    char wire[16];
-    int len = wire_format(wire, sizeof(wire), port, "QPW");
-    if (len <= 0 || (size_t)len >= sizeof(wire)) return;
-    if (plg_send_all(d->tcp_fd, wire, (size_t)len) != 0) {
-        dev_tcp_close(d, 1);
+    if (d->tcp_fd < 0) {
+        if (d->state_plugin && d->conn_fd < 0) {
+            dev_start_nonblocking_connect(d, plg_mono_ms());
+        }
         return;
     }
-    d->last_tx_ms = plg_mono_ms();
-    tcp_wait_answer(d, NULL, 0);
-}
-
-/* ---------------------------------------------------------------- devices.json */
-
-typedef struct { const char *p; } jcur;
-
-static void j_ws(jcur *j) {
-    while (*j->p == ' ' || *j->p == '\t' || *j->p == '\r' || *j->p == '\n') j->p++;
-}
-
-static void j_put(char *out, size_t out_sz, size_t *o, unsigned char c) {
-    if (out && *o + 1 < out_sz) out[(*o)++] = (char)c;
-}
-
-static int j_str(jcur *j, char *out, size_t out_sz) {
-    j_ws(j);
-    if (*j->p != '"') return -1;
-    j->p++;
-    size_t o = 0;
-    while (*j->p && *j->p != '"') {
-        unsigned char c = (unsigned char)*j->p++;
-        if (c == '\\' && *j->p) {
-            char esc = *j->p++;
-            switch (esc) {
-                case 'n': c = '\n'; break;
-                case 'r': c = '\r'; break;
-                case 't': c = '\t'; break;
-                case 'b': c = '\b'; break;
-                case 'f': c = '\f'; break;
-                case 'u': {
-                    unsigned cp = 0;
-                    for (int k = 0; k < 4; k++) {
-                        char h = *j->p;
-                        int v = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 :
-                                h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
-                        if (v < 0) break;
-                        cp = cp * 16 + (unsigned)v;
-                        j->p++;
-                    }
-                    if (cp < 0x80) j_put(out, out_sz, &o, (unsigned char)cp);
-                    else if (cp < 0x800) {
-                        j_put(out, out_sz, &o, (unsigned char)(0xc0 | (cp >> 6)));
-                        j_put(out, out_sz, &o, (unsigned char)(0x80 | (cp & 0x3f)));
-                    } else {
-                        j_put(out, out_sz, &o, (unsigned char)(0xe0 | (cp >> 12)));
-                        j_put(out, out_sz, &o, (unsigned char)(0x80 | ((cp >> 6) & 0x3f)));
-                        j_put(out, out_sz, &o, (unsigned char)(0x80 | (cp & 0x3f)));
-                    }
-                    continue;
-                }
-                default: c = (unsigned char)esc; break;
-            }
-        }
-        j_put(out, out_sz, &o, c);
-    }
-    if (*j->p != '"') return -1;
-    j->p++;
-    if (out && out_sz) out[o] = '\0';
-    return 0;
-}
-
-static int j_skip_value(jcur *j);
-
-static int j_skip_composite(jcur *j, char open, char close) {
-    j->p++;
-    j_ws(j);
-    if (*j->p == close) {
-        j->p++;
-        return 0;
-    }
-    for (;;) {
-        if (open == '{') {
-            if (j_str(j, NULL, 0) != 0) return -1;
-            j_ws(j);
-            if (*j->p != ':') return -1;
-            j->p++;
-        }
-        if (j_skip_value(j) != 0) return -1;
-        j_ws(j);
-        if (*j->p == ',') {
-            j->p++;
-            continue;
-        }
-        if (*j->p == close) {
-            j->p++;
-            return 0;
-        }
-        return -1;
+    if (dev_send_qpw_nonblocking(d) == 0) {
+        tcp_wait_answer(d, NULL, 0);
     }
 }
 
-static int j_skip_value(jcur *j) {
-    j_ws(j);
-    char c = *j->p;
-    if (c == '"') return j_str(j, NULL, 0);
-    if (c == '{') return j_skip_composite(j, '{', '}');
-    if (c == '[') return j_skip_composite(j, '[', ']');
-    if (!c) return -1;
-    while (*j->p && !strchr(",}] \t\r\n", *j->p)) j->p++;
-    return 0;
-}
-
-static int j_scalar_str(jcur *j, char *out, size_t out_sz) {
-    j_ws(j);
-    if (*j->p == '"') return j_str(j, out, out_sz);
-    const char *s = j->p;
-    while (*j->p && !strchr(",}] \t\r\n", *j->p)) j->p++;
-    size_t len = (size_t)(j->p - s);
-    if (out && out_sz) {
-        if (len >= out_sz) len = out_sz - 1;
-        memcpy(out, s, len);
-        out[len] = '\0';
-    }
-    return j->p > s ? 0 : -1;
-}
-
-static int j_int(jcur *j, int *out) {
-    j_ws(j);
-    if (*j->p == '"') {
-        char t[32];
-        if (j_str(j, t, sizeof(t)) != 0) return -1;
-        *out = atoi(t);
-        return 0;
-    }
-    char *end = NULL;
-    long v = strtol(j->p, &end, 10);
-    if (!end || end == j->p) return -1;
-    j->p = end;
-    *out = (int)v;
-    return 0;
-}
-
-static int j_null(jcur *j) {
-    j_ws(j);
-    if (strncmp(j->p, "null", 4) != 0 || (j->p[4] && !strchr(",}] \t\r\n", j->p[4]))) return 0;
-    j->p += 4;
-    return 1;
-}
-
-static int parse_config_obj(jcur *j, char *host, size_t host_sz, int *port, char *mac, size_t mac_sz) {
-    j_ws(j);
-    if (*j->p != '{') return -1;
-    j->p++;
-    j_ws(j);
-    if (*j->p == '}') {
-        j->p++;
-        return 0;
-    }
-    for (;;) {
-        char key[64];
-        if (j_str(j, key, sizeof(key)) != 0) return -1;
-        j_ws(j);
-        if (*j->p != ':') return -1;
-        j->p++;
-        if (strcmp(key, "host") == 0 || strcmp(key, "ip_address") == 0 || strcmp(key, "address") == 0) {
-            if (!j_null(j) && j_str(j, host, host_sz) != 0) return -1;
-        } else if (strcmp(key, "port") == 0) {
-            if (!j_null(j) && j_int(j, port) != 0) return -1;
-        } else if (strcmp(key, "mac") == 0) {
-            if (!j_null(j) && j_str(j, mac, mac_sz) != 0) return -1;
-        } else if (j_skip_value(j) != 0) {
-            return -1;
-        }
-        j_ws(j);
-        if (*j->p == ',') {
-            j->p++;
-            continue;
-        }
-        if (*j->p == '}') {
-            j->p++;
-            return 0;
-        }
-        return -1;
-    }
-}
-
-static int parse_device_obj(jcur *j, oppo_dev_t *d) {
-    memset(d, 0, sizeof(*d));
-    d->tcp_fd = -1;
-    d->port = DEFAULT_PORT;
-    d->power = -1;
-    j_ws(j);
-    if (*j->p != '{') return -1;
-    j->p++;
-    j_ws(j);
-    char plugin[64] = "", type[64] = "", state_source[32] = "";
-    if (*j->p != '}') {
-        for (;;) {
-            char key[64];
-            if (j_str(j, key, sizeof(key)) != 0) return -1;
-            j_ws(j);
-            if (*j->p != ':') return -1;
-            j->p++;
-            if (strcmp(key, "id") == 0 || strcmp(key, "deviceId") == 0) {
-                if (!j_null(j) && j_scalar_str(j, d->device_id, sizeof(d->device_id)) != 0) return -1;
-            } else if (strcmp(key, "plugin") == 0) {
-                if (!j_null(j) && j_str(j, plugin, sizeof(plugin)) != 0) return -1;
-            } else if (strcmp(key, "type") == 0) {
-                if (!j_null(j) && j_str(j, type, sizeof(type)) != 0) return -1;
-            } else if (strcmp(key, "stateSource") == 0) {
-                if (!j_null(j) && j_str(j, state_source, sizeof(state_source)) != 0) return -1;
-            } else if (strcmp(key, "config") == 0) {
-                if (!j_null(j) &&
-                    parse_config_obj(j, d->host, sizeof(d->host), &d->port, d->mac, sizeof(d->mac)) != 0) {
-                    return -1;
-                }
-            } else if (j_skip_value(j) != 0) {
-                return -1;
-            }
-            j_ws(j);
-            if (*j->p == ',') {
-                j->p++;
-                continue;
-            }
-            if (*j->p == '}') {
-                j->p++;
-                break;
-            }
-            return -1;
-        }
-    } else {
-        j->p++;
-    }
-    if (d->port <= 0 || d->port > 65535) d->port = DEFAULT_PORT;
-    d->state_plugin = strcmp(state_source, "plugin") == 0;
-    return (strcasecmp(plugin, ID) == 0 || strcasecmp(type, "plugin:" ID) == 0) ? 1 : 0;
-}
-
-static int parse_devices_json(const char *json, oppo_dev_t *out, int max, int *count) {
-    jcur j = {json};
-    *count = 0;
-    j_ws(&j);
-    if (*j.p != '{') return -1;
-    j.p++;
-    j_ws(&j);
-    if (*j.p == '}') {
-        j.p++;
-        return 0;
-    }
-    for (;;) {
-        char key[64];
-        if (j_str(&j, key, sizeof(key)) != 0) return -1;
-        j_ws(&j);
-        if (*j.p != ':') return -1;
-        j.p++;
-        if (strcmp(key, "devices") == 0) {
-            j_ws(&j);
-            if (*j.p != '[') return -1;
-            j.p++;
-            j_ws(&j);
-            if (*j.p == ']') {
-                j.p++;
-            } else {
-                for (;;) {
-                    oppo_dev_t tmp;
-                    int r = parse_device_obj(&j, &tmp);
-                    if (r < 0) return -1;
-                    if (r == 1 && *count < max) out[(*count)++] = tmp;
-                    j_ws(&j);
-                    if (*j.p == ',') {
-                        j.p++;
-                        continue;
-                    }
-                    if (*j.p == ']') {
-                        j.p++;
-                        break;
-                    }
-                    return -1;
-                }
-            }
-        } else if (j_skip_value(&j) != 0) {
-            return -1;
-        }
-        j_ws(&j);
-        if (*j.p == ',') {
-            j.p++;
-            continue;
-        }
-        if (*j.p == '}') {
-            j.p++;
-            return 0;
-        }
-        return -1;
-    }
-}
+/* ---------------------------------------------------------------- inventory & state */
 
 static oppo_dev_t *dev_find_by_id(const char *id) {
     if (!id || !id[0]) return NULL;
@@ -596,8 +467,10 @@ static oppo_dev_t *dev_add(void) {
     oppo_dev_t *d = &s_devs[s_ndevs++];
     memset(d, 0, sizeof(*d));
     d->tcp_fd = -1;
+    d->conn_fd = -1;
     d->port = DEFAULT_PORT;
     d->power = -1;
+    d->probe_backoff_ms = PROBE_RETRY_MS;
     return d;
 }
 
@@ -609,9 +482,9 @@ static oppo_dev_t *dev_upsert(const char *id, const char *host, int port, const 
         d = dev_add();
         if (!d) return NULL;
         snprintf(d->device_id, sizeof(d->device_id), "%s", id ? id : "");
-        d->from_file = 0;
+        d->from_inv = 0;
     }
-    if (!d->from_file && host && host[0]) {
+    if (!d->from_inv && host && host[0]) {
         int newport = port > 0 && port <= 65535 ? port : (d->port > 0 ? d->port : DEFAULT_PORT);
         if (!d->host[0] || strcmp(d->host, host) != 0 || d->port != newport) {
             dev_tcp_close(d, 1);
@@ -624,74 +497,50 @@ static oppo_dev_t *dev_upsert(const char *id, const char *host, int port, const 
     return d;
 }
 
-#define DEVICES_FILE_MAX (16L * 1024 * 1024)
-static int s_file_read;
-static struct stat s_file_st;
+static void apply_inventory(const char *json) {
+    hub_dev_t list[MAX_DEVS];
+    int n = hub_parse_inventory(json, ID, list, MAX_DEVS);
+    if (n < 0) return;
 
-static void load_devices_file(void) {
-    const char *env = getenv("HARMONY_DEVICES_FILE");
-    const char *path = env && env[0] ? env : "/data/harmony/config/devices.json";
-    FILE *fp = fopen(path, "rb");
-    if (!fp) return;
-    struct stat st;
-    if (fstat(fileno(fp), &st) != 0) {
-        fclose(fp);
-        return;
-    }
-    if (s_file_read && st.st_ino == s_file_st.st_ino && st.st_size == s_file_st.st_size &&
-        st.st_mtim.tv_sec == s_file_st.st_mtim.tv_sec && st.st_mtim.tv_nsec == s_file_st.st_mtim.tv_nsec) {
-        fclose(fp);
-        return;
-    }
-    if (st.st_size <= 0 || st.st_size > DEVICES_FILE_MAX) {
-        fclose(fp);
-        return;
-    }
-    size_t sz = (size_t)st.st_size;
-    char *buf = (char *)malloc(sz + 1);
-    if (!buf) {
-        fclose(fp);
-        return;
-    }
-    size_t got = fread(buf, 1, sz, fp);
-    fclose(fp);
-    buf[got] = '\0';
-    oppo_dev_t tmp[MAX_DEVS];
-    int nt = 0;
-    int ok = parse_devices_json(buf, tmp, MAX_DEVS, &nt) == 0;
-    free(buf);
-    if (!ok) return;
+    uint64_t now = plg_mono_ms();
+    for (int i = 0; i < s_ndevs; i++) s_devs[i].seen_in_inv = 0;
 
-    s_file_read = 1;
-    s_file_st = st;
-    for (int i = 0; i < s_ndevs; i++) s_devs[i].seen_in_file = 0;
-    for (int i = 0; i < nt; i++) {
-        oppo_dev_t *t = &tmp[i];
-        if (!t->device_id[0]) continue;
-        oppo_dev_t *d = dev_find_by_id(t->device_id);
+    for (int i = 0; i < n; i++) {
+        hub_dev_t *hd = &list[i];
+        if (!hd->device_id[0]) continue;
+        oppo_dev_t *d = dev_find_by_id(hd->device_id);
         if (!d) d = dev_add();
         if (!d) continue;
-        int changed = !d->from_file || strcmp(d->host, t->host) != 0 || d->port != t->port;
-        memcpy(d->device_id, t->device_id, sizeof(d->device_id));
-        snprintf(d->host, sizeof(d->host), "%s", t->host);
-        d->port = t->port;
-        if (t->mac[0]) snprintf(d->mac, sizeof(d->mac), "%s", t->mac);
-        if (d->state_plugin != t->state_plugin) mark_dirty();
-        d->state_plugin = t->state_plugin;
-        d->from_file = 1;
-        d->seen_in_file = 1;
+
+        int port = hd->port > 0 && hd->port <= 65535 ? hd->port : DEFAULT_PORT;
+        int changed = !d->from_inv || strcmp(d->host, hd->host) != 0 || d->port != port;
+        memcpy(d->device_id, hd->device_id, sizeof(d->device_id));
+        memcpy(d->host, hd->host, sizeof(d->host));
+        d->port = port;
+        if (hd->mac[0]) memcpy(d->mac, hd->mac, sizeof(d->mac));
+
+        int sp = hd->state_plugin ? 1 : 0;
+        if (d->state_plugin != sp) mark_dirty();
+        d->state_plugin = sp;
+        d->from_inv = 1;
+        d->seen_in_inv = 1;
+
         if (changed) {
-            dev_tcp_close(d, 1);
+            dev_tcp_close(d, 0);
             d->fail_until_ms = 0;
+            d->probe_backoff_ms = PROBE_RETRY_MS;
             if (d->state_plugin) {
-                dev_query_power(d);
                 mark_dirty();
+                dev_start_nonblocking_connect(d, now);
             }
+        } else if (d->state_plugin && d->tcp_fd < 0 && d->conn_fd < 0 && d->next_probe_ms == 0) {
+            dev_start_nonblocking_connect(d, now);
         }
     }
+
     for (int i = 0; i < s_ndevs;) {
-        if (s_devs[i].from_file && !s_devs[i].seen_in_file) {
-            dev_tcp_close(&s_devs[i], 1);
+        if (s_devs[i].from_inv && !s_devs[i].seen_in_inv) {
+            dev_tcp_close(&s_devs[i], 0);
             mark_dirty();
             s_devs[i] = s_devs[s_ndevs - 1];
             s_ndevs--;
@@ -701,53 +550,24 @@ static void load_devices_file(void) {
     }
 }
 
-/* ---------------------------------------------------------------- state reports */
-
-static void sb_add(char *b, size_t sz, size_t *pos, const char *fmt, ...) {
-    if (*pos + 1 >= sz) return;
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(b + *pos, sz - *pos, fmt, ap);
-    va_end(ap);
-    if (n <= 0) return;
-    size_t left = sz - 1 - *pos;
-    *pos += (size_t)n < left ? (size_t)n : left;
-}
-
-static int build_states(char *states, size_t states_sz) {
-    size_t pos = 0;
+static void send_state_report(int hub_fd, uint64_t now) {
+    hub_state_t items[MAX_DEVS];
     int count = 0;
-    sb_add(states, states_sz, &pos, "[");
-    int first = 1;
-    for (int i = 0; i < s_ndevs; i++) {
+    for (int i = 0; i < s_ndevs && count < MAX_DEVS; i++) {
         oppo_dev_t *d = &s_devs[i];
         if (!d->device_id[0] || !d->state_plugin) continue;
-        count++;
-        char id_esc[96];
-        plg_json_escape(d->device_id, id_esc, sizeof(id_esc));
-        const char *comma = first ? "" : ",";
-        first = 0;
-        if (d->tcp_fd < 0) {
-            sb_add(states, states_sz, &pos,
-                   "%s{\"device\":\"%s\",\"available\":false,\"power\":\"unknown\"}", comma, id_esc);
-            continue;
-        }
-        const char *power = d->power == 1 ? "on" : d->power == 0 ? "off" : "unknown";
-        sb_add(states, states_sz, &pos,
-               "%s{\"device\":\"%s\",\"available\":true,\"power\":\"%s\"}", comma, id_esc, power);
+        hub_state_t *st = &items[count++];
+        memset(st, 0, sizeof(*st));
+        memcpy(st->device, d->device_id, sizeof(st->device));
+        st->available = d->tcp_fd >= 0 ? 1 : 0;
+        st->power = d->tcp_fd < 0 ? -1 : d->power;
     }
-    sb_add(states, states_sz, &pos, "]");
-    return count;
-}
-
-static void send_state_report(int hub_fd, uint64_t now) {
-    char states[3900];
-    if (build_states(states, sizeof(states)) == 0) {
+    if (count == 0) {
         s_last_report_ms = now;
         s_report_dirty = 0;
         return;
     }
-    if (plg_state_send(hub_fd, ID, s_session, ++s_seq, states) == 0) {
+    if (hub_state_send(hub_fd, ID, s_session, ++s_seq, items, count) == 0) {
         s_last_report_ms = now;
         s_report_dirty = 0;
     }
@@ -757,7 +577,9 @@ static void maybe_report(int hub_fd) {
     if (s_ndevs <= 0) return;
     uint64_t now = plg_mono_ms();
     if (!s_report_dirty) {
-        if (s_last_report_ms && now - s_last_report_ms >= REPORT_INTERVAL_MS) send_state_report(hub_fd, now);
+        if (s_last_report_ms && now - s_last_report_ms >= REPORT_INTERVAL_MS) {
+            send_state_report(hub_fd, now);
+        }
         return;
     }
     if (s_last_report_ms && now - s_last_report_ms < REPORT_MIN_GAP_MS) return;
@@ -790,7 +612,7 @@ static void wol_retry_step(oppo_dev_t *d) {
 
 static void on_event(const char *name, const char *buf) {
     if (plg_streq(name, "config_changed") && plg_json_has(buf, "files", "devices")) {
-        s_last_reload_ms = 0;
+        inv_refresh(&s_inv);
         return;
     }
     if (!plg_streq(name, "command_sent")) return;
@@ -802,7 +624,11 @@ static void on_event(const char *name, const char *buf) {
     for (int i = 0; i < s_ndevs; i++) {
         oppo_dev_t *d = &s_devs[i];
         if (!d->state_plugin || strcmp(d->device_id, id) != 0) continue;
-        d->event_ask_ms = now + EVENT_ASK_MS;
+        if (!d->event_ask_ms || d->event_ask_ms > now + EVENT_ASK_MS) {
+            d->event_ask_ms = now + EVENT_ASK_MS;
+        }
+        d->event_ask2_ms = now + EVENT_REPORT_MS;
+        d->force_report_ms = now + EVENT_REPORT_MS;
     }
 }
 
@@ -874,6 +700,9 @@ static void handle(int ipc_fd, const char *buf) {
     }
 
     d->fail_until_ms = plg_mono_ms() + CONNECT_BACKOFF_MS;
+    if (d->state_plugin && d->next_probe_ms == 0) {
+        dev_schedule_probe(d, d->fail_until_ms);
+    }
 
     if (is_power_on) {
         wol_wake(s_data, d->host, d->mac, "", 0);
@@ -892,22 +721,31 @@ int main(int argc, char **argv) {
     char path[128];
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
-    s_hub_fd = fd;
     s_data = plg_data_dir(ID);
     s_session = (uint64_t)time(NULL) * 1000ULL + (plg_mono_ms() % 1000ULL);
 
-    load_devices_file();
-    s_last_reload_ms = plg_mono_ms();
-    maybe_report(fd);
+    inv_start(&s_inv);
 
     char buf[4096];
     while (plg_running) {
         uint64_t now = plg_mono_ms();
         int wait = 500;
+
+        int inv_wait = inv_next_ms(&s_inv, now);
+        if (inv_wait < wait) wait = inv_wait;
+
         for (int i = 0; i < s_ndevs; i++) {
             oppo_dev_t *d = &s_devs[i];
             if (d->wol_pending) {
                 int rem = d->wol_next_ms > now ? (int)(d->wol_next_ms - now) : 0;
+                if (rem < wait) wait = rem;
+            }
+            if (d->conn_fd >= 0 && d->conn_deadline_ms) {
+                int rem = d->conn_deadline_ms > now ? (int)(d->conn_deadline_ms - now) : 0;
+                if (rem < wait) wait = rem;
+            }
+            if (d->next_probe_ms) {
+                int rem = d->next_probe_ms > now ? (int)(d->next_probe_ms - now) : 0;
                 if (rem < wait) wait = rem;
             }
             if (d->tcp_fd >= 0) {
@@ -919,25 +757,99 @@ int main(int argc, char **argv) {
                 int rem = d->event_ask_ms > now ? (int)(d->event_ask_ms - now) : 0;
                 if (rem < wait) wait = rem;
             }
+            if (d->event_ask2_ms) {
+                int rem = d->event_ask2_ms > now ? (int)(d->event_ask2_ms - now) : 0;
+                if (rem < wait) wait = rem;
+            }
+            if (d->force_report_ms) {
+                int rem = d->force_report_ms > now ? (int)(d->force_report_ms - now) : 0;
+                if (rem < wait) wait = rem;
+            }
+        }
+        if (wait < 0) wait = 0;
+
+        struct pollfd pfds[1 + MAX_DEVS * 2];
+        int nfds = 0;
+        pfds[nfds].fd = fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+
+        int tcp_pfd[MAX_DEVS];
+        int conn_pfd[MAX_DEVS];
+        for (int i = 0; i < s_ndevs; i++) {
+            tcp_pfd[i] = -1;
+            conn_pfd[i] = -1;
+            if (s_devs[i].tcp_fd >= 0) {
+                tcp_pfd[i] = nfds;
+                pfds[nfds].fd = s_devs[i].tcp_fd;
+                pfds[nfds].events = POLLIN;
+                pfds[nfds].revents = 0;
+                nfds++;
+            }
+            if (s_devs[i].conn_fd >= 0) {
+                conn_pfd[i] = nfds;
+                pfds[nfds].fd = s_devs[i].conn_fd;
+                pfds[nfds].events = POLLOUT;
+                pfds[nfds].revents = 0;
+                nfds++;
+            }
         }
 
-        int r = plg_recv(fd, buf, sizeof(buf), wait);
-        if (r < 0) break;
-        if (r > 0) handle(fd, buf);
+        int pr = poll(pfds, (nfds_t)nfds, wait);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
 
         now = plg_mono_ms();
-        if (!s_last_reload_ms || now - s_last_reload_ms >= RELOAD_MS) {
-            s_last_reload_ms = now;
-            load_devices_file();
+        for (int i = 0; i < s_ndevs; i++) {
+            if (tcp_pfd[i] >= 0 && pfds[tcp_pfd[i]].revents) {
+                tcp_drain_and_check_err(&s_devs[i], NULL, 0);
+            }
+            if (conn_pfd[i] >= 0) {
+                if (pfds[conn_pfd[i]].revents) {
+                    dev_finish_nonblocking_connect(&s_devs[i], now);
+                } else if (s_devs[i].conn_deadline_ms && now >= s_devs[i].conn_deadline_ms) {
+                    dev_cancel_connect(&s_devs[i]);
+                    dev_schedule_probe(&s_devs[i], now);
+                }
+            }
         }
+
+        if (pfds[0].revents & POLLIN) {
+            int r = plg_recv(fd, buf, sizeof(buf), 0);
+            if (r < 0) break;
+            if (r > 0) handle(fd, buf);
+        }
+
+        char *inv_json = inv_step(&s_inv, plg_mono_ms());
+        if (inv_json) {
+            apply_inventory(inv_json);
+            free(inv_json);
+        }
+
+        now = plg_mono_ms();
         for (int i = 0; i < s_ndevs; i++) {
             oppo_dev_t *d = &s_devs[i];
             if (d->wol_pending && now >= d->wol_next_ms) {
                 wol_retry_step(d);
             }
+            if (d->state_plugin && d->tcp_fd < 0 && d->conn_fd < 0 &&
+                d->next_probe_ms && now >= d->next_probe_ms) {
+                dev_start_nonblocking_connect(d, now);
+            }
             if (d->event_ask_ms && now >= d->event_ask_ms) {
                 d->event_ask_ms = 0;
                 dev_query_power(d);
+            }
+            if (d->event_ask2_ms && now >= d->event_ask2_ms) {
+                d->event_ask2_ms = 0;
+                dev_query_power(d);
+            }
+            if (d->force_report_ms && now >= d->force_report_ms) {
+                d->force_report_ms = 0;
+                mark_dirty();
             }
             if (d->tcp_fd >= 0 && plg_mono_ms() >= d->last_tx_ms + KEEPALIVE_INTERVAL_MS) {
                 dev_query_power(d);
