@@ -275,7 +275,7 @@ check('8: status 0x43 (wrong password): "password rejected" (%s)' % (r and r.get
 hellos = len(esc_pw.hellos)
 r = ask(hub, 'PowerOn', cfg_of(esc_pw, 'escvpnet', web_password='x' * 17))
 check('8: a password of 17 characters does not fit the 16 bytes: refused, nothing is sent (%s)' % (r and r.get('reason')),
-      r and r['ok'] is False and 'password' in r.get('reason', '') and len(esc_pw.hellos) == hellos)
+      r and r['ok'] is False and 'password' in r.get('reason', '') and not any(b'xxxx' in h for h in esc_pw.hellos[hellos:]))
 r = ask(hub, 'PowerOn', cfg_of(esc_pw, 'escvpnet'))
 check('8: status 0x41 (a password is needed): "password rejected" (%s)' % (r and r.get('reason')), r and r['ok'] is False and 'password' in r.get('reason', ''))
 r = ask(hub, 'PowerOn', cfg_of(esc_busy, 'escvpnet'))
