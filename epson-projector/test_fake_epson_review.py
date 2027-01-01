@@ -199,6 +199,7 @@ for gap in (0.0, 0.05, 1.0):
     check('3: PowerOn, then the input after %.2f s: both answered ok (%s)' % (gap, rb), ra and ra['ok'] is True and rb and rb['ok'] is True)
     check('3: after %.2f s the projector ends on HDMI 2' % gap, wait_for(lambda: warm.power == ON and warm.input == '33', 8))
 warm.refuse = {}
+stop(hub)
 # ------------------------------------------------------------------------------------------------------------ 4
 print('4: a device without "State source: Plugin": PowerOn and an input that wait')
 inventory[:] = []
