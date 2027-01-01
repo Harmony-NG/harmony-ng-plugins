@@ -115,6 +115,8 @@ else
         echo "[!] $(command -v $CC || echo $CC) has no 64-bit time_t, not PLATFORM=$PLATFORM (set TOOLCHAIN_BIN)" >&2
         exit 1
     fi
+    # Match harmony-ng build/compile_all.sh: drop PIE and 64 KB RELRO segment padding (4 KB page kernel).
+    CFLAGS="$CFLAGS -no-pie -Wl,-z,max-page-size=4096"
 fi
 if [ "$IS_LINUX" = 1 ]; then
     OUT="$PLUGINS_ROOT/build/$PLATFORM"
