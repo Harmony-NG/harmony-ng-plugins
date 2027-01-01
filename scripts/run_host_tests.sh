@@ -233,6 +233,7 @@ if mine sonos-upnp:self-check; then
     echo "[*] sonos-upnp self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/sonos-upnp/test_sonos_upnp.c" -o "$WORK/sonos_upnp_selfcheck"
     "$WORK/sonos_upnp_selfcheck"
+    (cd "$ROOT/sonos-upnp" && python3 -B -m unittest test_browser)
 fi
 build_tv sonos-upnp sonos_upnp.c test_fake_sonos.py -DSONOS_TIMEOUT_MS=1000 '-DSSDP_ADDR="127.0.0.1"' \
     -DSSDP_PORT=19900 -DSSDP_WAIT_MS=600 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
