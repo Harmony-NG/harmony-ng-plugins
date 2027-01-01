@@ -138,6 +138,11 @@ def packets(sock):
             return n
 
 
+def cpu_seconds(pid):
+    fields = open('/proc/%d/stat' % pid).read().rsplit(')', 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
 def wirelog(fake):
     """Every command the projector received"""
     return list(fake.all)
@@ -159,6 +164,103 @@ src = open(EP_H).read() if os.path.exists(EP_H) else ''
 for name, ms in GUIDE_MS.items():
     check('%s is %d ms, the time of the ESC/VP21 guide, section 4.2' % (name, ms), ('#define %s %d' % (name, ms)) in src)
 check('CONNECT_MS is 1200 ms', ('#define CONNECT_MS %d' % CONNECT_MS) in src)
+
+# ------------------------------------------------------------------------------------------------------------ places and held commands
+print('10: a Check leaves nothing behind that keeps the plugin awake')
+inventory[:] = []
+chk = FakeProjector()
+on(chk)
+hub = new_hub('q10c', cfg_of(chk))
+st = start_pair(hub, port=chk.port)
+check('10: the Check finds the projector (%s)' % (st and st['message']), st and st['ok'] is True and 'Found' in st['message'])
+time.sleep(0.5)
+t0 = cpu_seconds(hub.proc.pid)
+time.sleep(1.5)
+used = cpu_seconds(hub.proc.pid) - t0
+check('10: CPU time in 1.5 s after a Check: %.2f s (at most 0.3)' % used, used <= 0.3)
+stop(hub)
+
+print('11: six projectors outside the Hub list, one after the other: the one used longest ago gives its place up')
+six = [FakeProjector() for _ in range(6)]
+inventory[:] = []
+hub = new_hub('q11p', cfg_of(six[0]))
+rs = [ask(hub, 'PowerOn', cfg_of(f)) for f in six]
+check('11: all six are sent and ok (%s)' % [r and r.get('reason') for r in rs],
+      all(r and r['ok'] is True and '%1POWR 1' in wirelog(f) for r, f in zip(rs, six)))
+stop(hub)
+escs = [FakeEsc() for _ in range(6)]
+hub = new_hub('q11e', cfg_of(escs[0], 'escvpnet'))
+for e in escs[:5]:
+    ask(hub, 'AvMuteOn', cfg_of(e, 'escvpnet'))
+ask(hub, 'AvMuteOn', cfg_of(escs[0], 'escvpnet'))
+ask(hub, 'AvMuteOn', cfg_of(escs[5], 'escvpnet'))
+before = [e.connections for e in escs]
+ask(hub, 'AvMuteOn', cfg_of(escs[0], 'escvpnet'))
+ask(hub, 'AvMuteOn', cfg_of(escs[1], 'escvpnet'))
+after = [e.connections for e in escs]
+check('11: the sixth took the place of the second, not of the first that was used last', after[0] == before[0] and after[1] == before[1] + 1)
+stop(hub)
+
+print('11: five projectors with a command open: a sixth is refused and none of the five is lost')
+stalls = [FakeProjector() for _ in range(5)]
+for f in stalls:
+    f.close()
+extra = FakeProjector()
+hub = new_hub('q11s', cfg_of(extra, mac=MAC))
+ids = [send(hub, 'PowerOn', cfg_of(f, mac=MAC)) for f in stalls]
+time.sleep(0.8)
+r = ask(hub, 'PowerOn', cfg_of(extra), timeout=3)
+check('11: the sixth is refused, "too many projectors" (%s)' % (r and r.get('reason')), r and r['ok'] is False and 'too many' in r.get('reason', ''))
+stop(hub)
+
+print('11: five projectors with an input held: a sixth is refused and the held inputs are set')
+warm = [FakeProjector(warm_s=4.0) for _ in range(5)]
+for f in warm:
+    f.strict_warm = True
+hub = new_hub('q11w', cfg_of(extra))
+for f in warm:
+    ask(hub, 'PowerOn', cfg_of(f))
+check('11: an input during the warm-up is held (ok)', all(ask(hub, 'InputHdmi2', cfg_of(f))['ok'] is True for f in warm))
+r = ask(hub, 'PowerOn', cfg_of(extra), timeout=3)
+check('11: the sixth is refused while five inputs are held (%s)' % (r and r.get('reason')), r and r['ok'] is False and 'too many' in r.get('reason', ''))
+check('11: every held input is set when the projector is on', wait_for(lambda: all(f.input == '33' for f in warm), 14))
+stop(hub)
+
+print('12: a PowerOn held for the cool-down, the projector closes its network: the PowerOn goes out with the magic packet')
+cp = FakeProjector(cool_s=30)
+on(cp)
+inventory[:] = []
+hub = new_hub('q12h', cfg_of(cp, mac=MAC))
+ask(hub, 'PowerOff', cfg_of(cp, mac=MAC))
+r = ask(hub, 'PowerOn', cfg_of(cp, mac=MAC))
+check('12: the PowerOn during the cool-down is held (ok)', r and r['ok'] is True)
+packets(sock)
+cp.down = True
+check('12: the projector is unreachable: the held PowerOn is released with the magic packet within 5 s', wait_for(lambda: packets(sock) > 0, 5))
+stop(hub)
+
+print('5: a PowerOff cancels a PowerOn that is held, and the log says so')
+hp = FakeProjector(cool_s=30)
+on(hp)
+hub = new_hub('q5h', cfg_of(hp))
+ask(hub, 'PowerOff', cfg_of(hp))
+check('5: the PowerOn during the cool-down is held', ask(hub, 'PowerOn', cfg_of(hp))['ok'] is True)
+check('5: the PowerOff is ok', ask(hub, 'PowerOff', cfg_of(hp))['ok'] is True)
+pump(hub, 0.5)
+check('5: the log says that the power on was dropped', 'power on dropped' in open(hub.log_path, errors='replace').read())
+stop(hub)
+
+print('Check: a projector that is being woken is not "Found"')
+gone = FakeProjector()
+gone.close()
+hub = new_hub('q19', cfg_of(gone, mac=MAC))
+a = send(hub, 'PowerOn', cfg_of(gone, mac=MAC))
+time.sleep(0.8)
+st = start_pair(hub, port=gone.port)
+check('a Check of a projector that the plugin is waking does not claim Found (%s)' % (st and st['message']),
+      st and st['ok'] is False and 'starting' in st['message'] and 'Found' not in st['message'])
+hub.reply(a, 1)
+stop(hub)
 
 # ------------------------------------------------------------------------------------------------------------ 1
 print('1: PowerOn after a normal power off: the projector closed its network, the last state the plugin saw is old')
