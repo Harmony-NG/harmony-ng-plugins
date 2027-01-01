@@ -289,6 +289,33 @@ build_tv sonos-upnp sonos_upnp.c test_now_playing.py -DSONOS_TIMEOUT_MS=1000 '-D
     -DINVENTORY_MS=1500
 build_tv music-assistant music_assistant.c test_fake_ma.py -DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 \
     -DRETRY_MS=500 -DJOB_TTL_MS=2500 -DRESULT_TIMEOUT_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
+KODI=(-DHUB_API_PORT=18091 -DINVENTORY_MS=1000 -DGRACE_MS=3000 -DLEAVING_MS=2000 -DSILENT_MS=1500 -DPONG_MS=700 -DANSWER_MS=1500
+    -DCONNECT_MS=1500 -DSTABLE_MS=2000 -DRETRY_MS=200,400,800 -DEAGER_MS=200 -DEAGER_FOR_MS=2500 -DSTOP_MS=500 -DSTARTING_MS=2500 -DREAD_PLAYER_MS=3000 -DREAD_WIND_MS=600
+    -DLOADING_MS=4000 -DREPORT_MS=300 -DHEARTBEAT_MS=2000 -DPAIR_MS=4000 -g -fsanitize=address,undefined -fno-sanitize-recover=all)
+if mine kodi:self-check; then
+    echo "[*] kodi self-check"
+    gcc -Wall -Werror -Wno-unused-function -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$BEARSSL_DIR/inc" \
+        -I"$ROOT/common" "$ROOT/kodi/test_kodi.c" "$LIB" -o "$WORK/kodi_selfcheck"
+    (cd "$WORK" && ./kodi_selfcheck)
+fi
+PART=state build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=keys build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=scroll build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=sound build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=saver build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=joins build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=loading build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=config build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DINVENTORY_MS=1000/-DINVENTORY_MS=60000}"
+PART=shutdown build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DREPORT_MS=300/-DREPORT_MS=2000}" -DREPORT_SOON_MS=1100 \
+    -DSHUTDOWN_MS=2000 -DCHECK_MS=1000 -DSLOW_MS=2000 -DBACK_MS=1500 -include "$ROOT/kodi/test_net.h"
+PART=wakes build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DREPORT_MS=300/-DREPORT_MS=2000}" -DREPORT_SOON_MS=1100 \
+    -DSHUTDOWN_MS=2000 -DCHECK_MS=1000 -DBACK_MS=1500 -include "$ROOT/kodi/test_net.h"
+PART=slow build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DREPORT_MS=300/-DREPORT_MS=2000}" -DREPORT_SOON_MS=1100 \
+    -DSHUTDOWN_MS=2000 -DCHECK_MS=1000 -DBACK_MS=1500 -DSLOW_MS=6000 -DRECHECK_MS=1000 -include "$ROOT/kodi/test_net.h"
+PART=races build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=leaving build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=outages build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=retry build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}" -include "$ROOT/kodi/test_tries.h"
 ROON=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRETRY_MS=500 -DJOB_TTL_MS=2500
     -DANSWER_MS=1500 -DQUIET_MS=2500 -DPAIR_MS=4000 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
 PART=keys build_tv roon roon.c test_fake_roon.py "${ROON[@]}"
