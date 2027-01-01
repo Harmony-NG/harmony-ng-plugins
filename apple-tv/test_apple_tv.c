@@ -173,6 +173,22 @@ static void test_tlv_and_opack(void) {
     const opack_node_t *nsid = opack_dict_get(&doc, cidx, "_sid");
     assert(nsid && nsid->type == OPACK_INT && (uint64_t)nsid->ival == 0x1122334455667788ULL);
 
+    /* The numbers are signed: each takes the smallest size that keeps its sign, and 0x07 is -1 */
+    static const struct { int64_t v; size_t n; uint8_t b[9]; } num[] = {
+        {-1, 1, {0x07}}, {0, 1, {0x08}}, {39, 1, {0x2F}}, {40, 2, {0x30, 40}}, {127, 2, {0x30, 0x7F}},
+        {128, 3, {0x31, 0x80, 0}}, {255, 3, {0x31, 0xFF, 0}}, {256, 3, {0x31, 0, 1}}, {32767, 3, {0x31, 0xFF, 0x7F}},
+        {32768, 5, {0x32, 0, 0x80, 0, 0}}, {65408, 5, {0x32, 0x80, 0xFF, 0, 0}}, {65535, 5, {0x32, 0xFF, 0xFF, 0, 0}},
+        {INT32_MAX, 5, {0x32, 0xFF, 0xFF, 0xFF, 0x7F}}, {1LL << 31, 9, {0x33, 0, 0, 0, 0x80, 0, 0, 0, 0}},
+        {-2, 2, {0x30, 0xFE}}, {-128, 2, {0x30, 0x80}}, {-129, 3, {0x31, 0x7F, 0xFF}}, {-32769, 5, {0x32, 0xFF, 0x7F, 0xFF, 0xFF}},
+        {INT64_MIN, 9, {0x33, 0, 0, 0, 0, 0, 0, 0, 0x80}},
+    };
+    for (size_t i = 0; i < sizeof(num) / sizeof(num[0]); i++) {
+        opack_init(&op);
+        assert(opack_int(&op, num[i].v) == 0 && op.len == num[i].n && memcmp(op.buf, num[i].b, op.len) == 0);
+        root = opack_parse(&doc, op.buf, op.len);
+        assert(root >= 0 && doc.nodes[root].type == OPACK_INT && doc.nodes[root].ival == num[i].v);
+    }
+
     /* Back-reference test: {"a":"hello","b":ref("hello")} -> E2 41 'a' 45 "hello" 41 'b' A2 */
     const uint8_t backref[] = {
         0xE2, 0x41, 'a', 0x45, 'h', 'e', 'l', 'l', 'o', 0x41, 'b', 0xA2

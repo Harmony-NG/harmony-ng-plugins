@@ -323,26 +323,14 @@ static int opack_double(opack_buf_t *o, double v) {
     return opack_put_raw(o, b, 9);
 }
 
+/* The sizes are signed, as an Apple TV reads them: 255 in one byte would be -1, and that is what its
+ * answer would say. So a number takes the smallest size that keeps its sign. */
 static int opack_int(opack_buf_t *o, int64_t v) {
-    if (v >= 0 && v <= 39) return opack_put_byte(o, (uint8_t)(0x08 + v));
-    if (v >= 0 && v <= 0xFF) {
-        uint8_t b[2] = {0x30, (uint8_t)v};
-        return opack_put_raw(o, b, 2);
-    }
-    if (v >= 0 && v <= 0xFFFF) {
-        uint8_t b[3] = {0x31, (uint8_t)v, (uint8_t)(v >> 8)};
-        return opack_put_raw(o, b, 3);
-    }
-    if (v >= -2147483648LL && v <= 0xFFFFFFFFLL) {
-        uint32_t u = (uint32_t)v;
-        uint8_t b[5] = {0x32, (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24)};
-        return opack_put_raw(o, b, 5);
-    }
-    uint64_t u = (uint64_t)v;
-    uint8_t b[9];
-    b[0] = 0x33;
-    for (int i = 0; i < 8; i++) b[1 + i] = (uint8_t)((u >> (8 * i)) & 0xFFU);
-    return opack_put_raw(o, b, 9);
+    if (v >= -1 && v <= 39) return opack_put_byte(o, (uint8_t)(0x08 + v)); /* 0x07 is -1 */
+    int size = v >= INT8_MIN && v <= INT8_MAX ? 0 : v >= INT16_MIN && v <= INT16_MAX ? 1 : v >= INT32_MIN && v <= INT32_MAX ? 2 : 3;
+    uint8_t b[9] = {(uint8_t)(0x30 + size)};
+    for (int i = 0; i < 1 << size; i++) b[1 + i] = (uint8_t)((uint64_t)v >> (8 * i));
+    return opack_put_raw(o, b, 1 + ((size_t)1 << size));
 }
 
 PLG_FN int opack_bool(opack_buf_t *o, int val) {
@@ -366,7 +354,7 @@ typedef struct {
     opack_type_t type;
     int64_t ival;
     const uint8_t *ptr;
-    size_t len;
+    size_t len;       /* for a number: the bytes it took, 0 if it is in the tag */
     int first_child;  /* for dict/array: index of first child node, -1 if empty */
     int next_sibling; /* linked sibling index, -1 if last */
     int key_node;     /* for dict value nodes: index of key node */
@@ -425,16 +413,20 @@ static int opack_parse_val(opack_doc_t *d, const uint8_t *buf, size_t len, size_
         *pos += 8;
         return idx;
     }
-    if (tag >= 0x08 && tag <= 0x2F) {
+    if (tag >= 0x07 && tag <= 0x2F) {
         int idx = opack_alloc_node(d, OPACK_INT, 0);
-        if (idx >= 0) d->nodes[idx].ival = (int64_t)(tag - 0x08);
+        if (idx >= 0) d->nodes[idx].ival = (int64_t)tag - 0x08; /* 0x07 is -1 */
         return idx;
     }
     if (tag >= 0x30 && tag <= 0x33) {
         int n = 1 << (tag - 0x30);
         if (*pos + (size_t)n > len) return -1;
         int idx = opack_alloc_node(d, OPACK_INT, 1);
-        if (idx >= 0) d->nodes[idx].ival = (int64_t)opack_read_le(buf + *pos, n);
+        if (idx >= 0) {
+            int up = 64 - 8 * n; /* signed */
+            d->nodes[idx].ival = (int64_t)(opack_read_le(buf + *pos, n) << up) >> up;
+            d->nodes[idx].len = (size_t)n;
+        }
         *pos += (size_t)n;
         return idx;
     }
@@ -687,16 +679,25 @@ static int atv_mdns_parse_reply(const uint8_t *pkt, size_t len,
     return 0;
 }
 
-static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retries, int log_errors, const char* log_prefix) {
-    struct in_addr addr;
-    uint32_t target_ip = (plg_resolve_ipv4(host, &addr) == 0) ? addr.s_addr : 0;
+/* One lookup of the Companion port by mDNS, in steps for a poll() loop: atv_mdns_open, atv_mdns_ask (again
+ * when no answer came), atv_mdns_read when fd or ufd is readable, atv_mdns_close. */
+typedef struct {
+    int fd, ufd; /* ufd: -1 when the device is not asked directly */
+    int multicast_answer;
+    uint32_t target_ip;
+    struct sockaddr_in dst, udst;
+} atv_mdns_t;
+
+static int atv_mdns_open(atv_mdns_t *q, uint32_t target_ip, int log_errors, const char *log_prefix) {
     const char *mdns_ip = getenv("ATV_MDNS_ADDR");
     if (!mdns_ip || !mdns_ip[0]) mdns_ip = ATV_MDNS_ADDR;
     const char *mdns_port_env = getenv("ATV_MDNS_PORT");
     int mdns_port = (mdns_port_env && mdns_port_env[0]) ? atoi(mdns_port_env) : ATV_MDNS_PORT;
+    q->fd = q->ufd = -1;
+    q->target_ip = target_ip;
 
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return 0;
+    if (fd < 0) return -1;
 
     struct sockaddr_in dst;
     memset(&dst, 0, sizeof(dst));
@@ -704,7 +705,7 @@ static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retr
     dst.sin_port = htons((uint16_t)mdns_port);
     if (inet_pton(AF_INET, mdns_ip, &dst.sin_addr) != 1) {
         close(fd);
-        return 0;
+        return -1;
     }
 
     uint32_t raw_mdns_ip = ntohl(dst.sin_addr.s_addr);
@@ -771,12 +772,35 @@ static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retr
             // fallback to local ephemeral port for unicast mDNS queries if multicast setup fails
             close(fd);
             fd = socket(AF_INET, SOCK_DGRAM, 0);
-            if (fd < 0) return 0;
+            if (fd < 0) return -1;
 
             require_multicast_mdns_answer = 0;
         }
     }
 
+    /* Some Apple TVs ignore IPv4 multicast on 224.0.0.251 but answer a direct unicast query
+     * sent to host:5353 from an ephemeral port. Keep multicast for cross-VLAN discovery. */
+    memset(&q->udst, 0, sizeof(q->udst));
+    if (mdns_ip_is_multicast && target_ip != 0) {
+        q->ufd = socket(AF_INET, SOCK_DGRAM, 0);
+        q->udst.sin_family = AF_INET;
+        q->udst.sin_port = htons((uint16_t)mdns_port);
+        q->udst.sin_addr.s_addr = target_ip;
+    }
+    q->fd = fd;
+    q->dst = dst;
+    q->multicast_answer = require_multicast_mdns_answer;
+    return 0;
+}
+
+static void atv_mdns_close(atv_mdns_t *q) {
+    if (q->ufd >= 0) close(q->ufd);
+    if (q->fd >= 0) close(q->fd);
+    q->fd = q->ufd = -1;
+}
+
+/* direct: ask the device itself too */
+static void atv_mdns_ask(const atv_mdns_t *q, int direct) {
     /* Standard DNS PTR query for _companion-link._tcp.local. */
     uint8_t query[] = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -785,65 +809,53 @@ static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retr
         5, 'l', 'o', 'c', 'a', 'l', 0,
         0x00, 0x0C, 0x00, 0x01
     };
-    uint8_t uquery[sizeof(query)];
-    memcpy(uquery, query, sizeof(query));
-    uquery[sizeof(uquery) - 2] |= 0x80; /* set the QU bit for unicast mDNS */
+    if (!q->multicast_answer) query[sizeof(query) - 2] |= 0x80; /* set the QU bit for unicast mDNS */
+    sendto(q->fd, query, sizeof(query), 0, (const struct sockaddr *)&q->dst, sizeof(q->dst));
+    query[sizeof(query) - 2] |= 0x80;
+    if (direct && q->ufd >= 0) sendto(q->ufd, query, sizeof(query), 0, (const struct sockaddr *)&q->udst, sizeof(q->udst));
+}
 
-    if (!require_multicast_mdns_answer) query[sizeof(query) - 2] |= 0x80; /* set the QU bit for unicast mDNS */
+/* The port in the answer on fd (one of the two), 0 when it is not from this device */
+static int atv_mdns_read(const atv_mdns_t *q, int fd, const char *host) {
+    uint8_t rx[1500];
+    struct sockaddr_in src;
+    socklen_t srclen = sizeof(src);
+    memset(&src, 0, sizeof(src));
+    ssize_t n = recvfrom(fd, rx, sizeof(rx), MSG_DONTWAIT, (struct sockaddr *)&src, &srclen);
+    if (n <= 12) return 0;
+    int src_is_target = q->target_ip != 0 && srclen >= sizeof(src) &&
+                        src.sin_family == AF_INET && src.sin_addr.s_addr == q->target_ip;
+    return atv_mdns_parse_reply(rx, (size_t)n, q->target_ip, host, src_is_target);
+}
 
-    /* Some Apple TVs ignore IPv4 multicast on 224.0.0.251 but answer a direct unicast query
-     * sent to host:5353 from an ephemeral port. Keep multicast for cross-VLAN discovery. */
-    int ufd = -1;
-    struct sockaddr_in udst;
-    memset(&udst, 0, sizeof(udst));
-    if (mdns_ip_is_multicast && target_ip != 0) {
-        ufd = socket(AF_INET, SOCK_DGRAM, 0);
-        if (ufd >= 0) {
-            udst.sin_family = AF_INET;
-            udst.sin_port = htons((uint16_t)mdns_port);
-            udst.sin_addr.s_addr = target_ip;
-        }
-    }
+/* until: give up then, whatever is left of the retries (plg_mono_ms(), 0: no such limit) */
+static int atv_mdns_discover_port(const char *host, int timeout_ms, int max_retries, uint64_t until, int log_errors, const char *log_prefix) {
+    struct in_addr addr;
+    atv_mdns_t q;
+    if (atv_mdns_open(&q, plg_resolve_ipv4(host, &addr) == 0 ? addr.s_addr : 0, log_errors, log_prefix) != 0) return 0;
 
     if (max_retries < 0) max_retries = 0;
     if (timeout_ms <= 0) timeout_ms = 1200; /* default timeout */
     int found_port = 0;
 
     for (int attempt = 0; attempt <= max_retries && found_port == 0; attempt++) {
-        sendto(fd, query, sizeof(query), 0, (struct sockaddr *)&dst, sizeof(dst));
-        if (ufd >= 0 && (attempt > 0 || max_retries == 0)) {
-            sendto(ufd, uquery, sizeof(uquery), 0, (struct sockaddr *)&udst, sizeof(udst));
-        }
+        if (until && plg_mono_ms() >= until) break;
+        atv_mdns_ask(&q, attempt > 0 || max_retries == 0);
+        uint64_t deadline = plg_mono_ms() + (uint64_t)timeout_ms;
+        if (until && until < deadline) deadline = until;
+        timeout_ms += timeout_ms / 2; /* exponential backoff for retries */
 
-        uint64_t deadline = plg_mono_ms() + (uint64_t)(timeout_ms);
-        timeout_ms += timeout_ms/2; /* exponential backoff for retries */
-   
-        while (plg_mono_ms() < deadline) {
-            uint64_t rem = deadline - plg_mono_ms();
-            struct pollfd pfds[2];
-            nfds_t nfds = 0;
-            pfds[nfds++] = (struct pollfd){.fd = fd, .events = POLLIN};
-            if (ufd >= 0) pfds[nfds++] = (struct pollfd){.fd = ufd, .events = POLLIN};
-            int pr = poll(pfds, nfds, (int)(rem > 250 ? 250 : rem));
-            if (pr <= 0) continue;
-            for (nfds_t i = 0; i < nfds && found_port == 0; i++) {
-                if (!(pfds[i].revents & POLLIN)) continue;
-                uint8_t rx[1500];
-                struct sockaddr_in src;
-                socklen_t srclen = sizeof(src);
-                memset(&src, 0, sizeof(src));
-                ssize_t n = recvfrom(pfds[i].fd, rx, sizeof(rx), 0, (struct sockaddr *)&src, &srclen);
-                if (n > 12) {
-                    int src_is_target = target_ip != 0 && srclen >= sizeof(src) &&
-                                        src.sin_family == AF_INET && src.sin_addr.s_addr == target_ip;
-                    found_port = atv_mdns_parse_reply(rx, (size_t)n, target_ip, host, src_is_target);
-                }
+        while (found_port == 0) {
+            uint64_t now = plg_mono_ms();
+            if (now >= deadline) break;
+            struct pollfd pfds[2] = {{.fd = q.fd, .events = POLLIN}, {.fd = q.ufd, .events = POLLIN}};
+            if (poll(pfds, 2, (int)(deadline - now > 250 ? 250 : deadline - now)) <= 0) continue;
+            for (int i = 0; i < 2 && found_port == 0; i++) {
+                if (pfds[i].revents & POLLIN) found_port = atv_mdns_read(&q, pfds[i].fd, host);
             }
-            if (found_port > 0) break;
         }
     }
-    if (ufd >= 0) close(ufd);
-    close(fd);
+    atv_mdns_close(&q);
     return found_port;
 }
 #endif

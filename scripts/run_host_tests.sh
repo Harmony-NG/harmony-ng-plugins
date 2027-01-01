@@ -206,6 +206,27 @@ if mine apple-tv:self-check; then
 fi
 
 build_tv apple-tv apple_tv.c test_fake_apple_tv.py
+# INVENTORY_MS: a plugin that used it would read the list so often
+ATV=(-DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DREPORT_GAP_MS=500 -DHEARTBEAT_MS=2500)
+PART=list build_tv apple-tv apple_tv.c test_hub_list.py "${ATV[@]}"
+PART=commands build_tv apple-tv apple_tv.c test_hub_list.py "${ATV[@]}"
+ATV=(-DHUB_API_PORT=18089 -DRETRY_UNIT_MS=100 -DLOST_MS=3000 -DSTEADY_MS=4000)
+PART=commands build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}"
+PART=states build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=loss build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=waits build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=dead build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=many build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=slow build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=missed build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+PART=mute build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+PART=silent build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DMUTE_UNIT_MS=100
+ATV=(-DHUB_API_PORT=18089 -DRETRY_UNIT_MS=100 -DLOST_MS=12000 -DSTEADY_MS=1000 -DQUIET_MS=6000)
+PART=numbers255 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=244
+PART=numbers65408 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65397
+PART=numbers65535 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65524
+PART=numbers2147483648 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=2147483637
+PART=leaks build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DRETRY_UNIT_MS=1 -DSTEADY_MS=0
 build_tv sony-bravia sony_bravia.c test_fake_bravia.py -DBRAVIA_PORT=18080 -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DBRAVIA_STATE_INTERVAL_MS=1200 -DBRAVIA_OFFLINE_MAX_MS=4000
 build_tv sony-audio sony_audio.c test_fake_sony_audio.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DPOLL_ACTIVE_MS=300 -DPOLL_IDLE_MS=300 -DMIN_REPORT_GAP_MS=250 -DOFFLINE_RETRY_MS=1500
 build_tv sony-bravia-theatre sony_bravia_theatre.c test_fake_quad.py
