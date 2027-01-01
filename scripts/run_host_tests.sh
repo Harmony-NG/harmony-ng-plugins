@@ -122,7 +122,7 @@ if mine ps5-wake; then
     sh -n "$ROOT/ps5-wake/ps5_wake_helper.sh"
     echo "[*] ps5-wake on-demand fake hub_btstack"
     mkdir -p "$WORK/ps5_e2e"
-    gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"
+    gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" -DHARMONY_SUP="\"$WORK/ps5_e2e/harmony_sup\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"
     timeout 60 python3 "$ROOT/ps5-wake/test_ps5_wake_ondemand.py" "$WORK/ps5_wake" "$WORK/ps5_e2e" || {
         echo "--- plugin log ---"; cat "$WORK/ps5_e2e/plugin.log"; exit 1; }
 fi

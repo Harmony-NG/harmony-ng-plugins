@@ -105,8 +105,13 @@ The helper creates `/tmp/hub_btstack.lock` with noclobber (`set -C`), so creatio
 
 An `EXIT` trap restores the Hub's PS keys, re-attaches `hci0` and removes the lock on every exit after the lock is taken, including a failed `bccmd` step and `SIGTERM`. The helper does not start `hub_btstack` itself: the supervisor does once the lock is gone. A `SIGKILL` of the helper skips the trap and leaves the lock: remove `/tmp/hub_btstack.lock` by hand or reboot.
 
+### Hubs with `hub_sup`
+On a Hub with `hub_sup` (`/tmp/harmony_sup` is there) `hub_btstack` has the chip on `/dev/ttyS0` itself, without `hci0` and the kernel's Bluetooth modules. The plugin then sends `bt_page <host_mac> <controller_mac>` to `hub_btstack.sock` and is done: no helper, no lock. `hub_btstack` writes the address to the chip's RAM, restarts the chip warm (it keeps its settings), pages with the values of section 2 and ends; `hub_sup` loads the chip's settings with the Hub's own address and starts it again. The page goes out about 1 second after the button.
+
+Everything else in this document is for Hubs without that file.
+
 ### Note: `bt_page` spoof argument in `hub_btstack`
-`hub_btstack` still accepts `bt_page <target> <spoof_bdaddr>` (`payload/source/hub_btstack/bt_cmd.c`), which changes the BD_ADDR with a runtime vendor command. Section 3 found that runtime changes are ignored or rejected over BCSP on the CSR8811, so this plugin never passes the spoof argument and uses the PS key reload instead.
+`hub_btstack` still accepts `bt_page <target> <spoof_bdaddr>` (`payload/source/hub_btstack/bt_cmd.c`), which changes the BD_ADDR with a runtime vendor command. Section 3 found that runtime changes are ignored or rejected over BCSP on the CSR8811, so without `hub_sup` this plugin never passes the spoof argument and uses the PS key reload instead.
 
 ---
 
