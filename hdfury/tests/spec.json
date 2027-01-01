@@ -1,0 +1,477 @@
+{
+ "schema": "hng-spec/1",
+ "plugin": {
+  "id": "hdfury",
+  "name": "HDFury",
+  "device_type": "hdfury",
+  "author": "Meir Miyara",
+  "description": "Control the HDFury VRRooM over the local network.",
+  "version": "0.1.1",
+  "uc_driver_id": "uc-intg-hdfury",
+  "uc_version": "2.2.0",
+  "github": "mase1981",
+  "devices": [
+   "HDFury VRRooM"
+  ],
+  "list_url": "https://raw.githubusercontent.com/mase1981/hng-intg-list/main/repository.json"
+ },
+ "port": 2222,
+ "terminator": "\r\n",
+ "mode": "request",
+ "poll_ms": 20000,
+ "reply_ms": 800,
+ "strip": ">",
+ "errors": [
+  "unknown",
+  "invalid",
+  "error",
+  "unsupported",
+  "not found",
+  "usage"
+ ],
+ "poll": [
+  "get ver",
+  "get insel",
+  "get status rx0",
+  "get status audout",
+  "get status tx0",
+  "get status tx0sink",
+  "get audiomodetx0",
+  "get status aud0",
+  "get status tx1",
+  "get status tx1sink",
+  "get audiomodetx1",
+  "get status aud1",
+  "get status rx1",
+  "get opmode",
+  "get edidmode",
+  "get hdcp"
+ ],
+ "parse": [
+  {
+   "line": "ver {v}",
+   "field": "firmware"
+  },
+  {
+   "line": "insel {t}",
+   "field": "insel",
+   "src": "uc_intg_hdfury/device.py:259"
+  },
+  {
+   "line": "RX0:{v}",
+   "field": "video_input",
+   "src": "uc_intg_hdfury/device.py:270"
+  },
+  {
+   "line": "AUDOUT:{v}",
+   "field": "audio_rx",
+   "src": "uc_intg_hdfury/device.py:271"
+  },
+  {
+   "line": "TX0:{v}",
+   "field": "video_tx0",
+   "src": "uc_intg_hdfury/device.py:274"
+  },
+  {
+   "line": "TX0SINK:{v}",
+   "field": "sink_tx0",
+   "src": "uc_intg_hdfury/device.py:275"
+  },
+  {
+   "line": "audiomodetx0 {v}",
+   "field": "audiomodetx0",
+   "src": "uc_intg_hdfury/device.py:401"
+  },
+  {
+   "line": "AUD0:{v}",
+   "field": "status_aud0",
+   "src": "uc_intg_hdfury/device.py:408"
+  },
+  {
+   "line": "TX1:{v}",
+   "field": "video_tx1",
+   "src": "uc_intg_hdfury/device.py:280"
+  },
+  {
+   "line": "TX1SINK:{v}",
+   "field": "sink_tx1",
+   "src": "uc_intg_hdfury/device.py:281"
+  },
+  {
+   "line": "audiomodetx1 {v}",
+   "field": "audiomodetx1",
+   "src": "uc_intg_hdfury/device.py:401"
+  },
+  {
+   "line": "AUD1:{v}",
+   "field": "status_aud1",
+   "src": "uc_intg_hdfury/device.py:408"
+  },
+  {
+   "line": "RX1:{v}",
+   "field": "video_rx1",
+   "src": "uc_intg_hdfury/device.py:292"
+  },
+  {
+   "line": "opmode {v}",
+   "field": "opmode",
+   "src": "uc_intg_hdfury/device.py:294"
+  },
+  {
+   "line": "edidmode {v}",
+   "field": "edid",
+   "src": "uc_intg_hdfury/device.py:376"
+  },
+  {
+   "line": "hdcp {v}",
+   "field": "hdcp",
+   "src": "uc_intg_hdfury/device.py:376"
+  }
+ ],
+ "commands": [
+  {
+   "name": "InputHdmi0",
+   "wire": "set inseltx0 0",
+   "input": "0",
+   "sets": {
+    "insel": "0"
+   },
+   "src": "uc_intg_hdfury/device.py:439 via uc_intg_hdfury/remote.py:85"
+  },
+  {
+   "name": "InputHdmi1",
+   "wire": "set inseltx0 1",
+   "input": "1",
+   "sets": {
+    "insel": "1"
+   },
+   "src": "uc_intg_hdfury/device.py:439 via uc_intg_hdfury/remote.py:85"
+  },
+  {
+   "name": "InputHdmi2",
+   "wire": "set inseltx0 2",
+   "input": "2",
+   "sets": {
+    "insel": "2"
+   },
+   "src": "uc_intg_hdfury/device.py:439 via uc_intg_hdfury/remote.py:85"
+  },
+  {
+   "name": "InputHdmi3",
+   "wire": "set inseltx0 3",
+   "input": "3",
+   "sets": {
+    "insel": "3"
+   },
+   "src": "uc_intg_hdfury/device.py:439 via uc_intg_hdfury/remote.py:85"
+  },
+  {
+   "name": "EDIDModeAutomix",
+   "wire": "set edidmode automix",
+   "sets": {
+    "edid": "automix"
+   },
+   "src": "uc_intg_hdfury/device.py:451 via uc_intg_hdfury/remote.py:89"
+  },
+  {
+   "name": "EDIDModeCustom",
+   "wire": "set edidmode custom",
+   "sets": {
+    "edid": "custom"
+   },
+   "src": "uc_intg_hdfury/device.py:451 via uc_intg_hdfury/remote.py:89"
+  },
+  {
+   "name": "EDIDModeFixed",
+   "wire": "set edidmode fixed",
+   "sets": {
+    "edid": "fixed"
+   },
+   "src": "uc_intg_hdfury/device.py:451 via uc_intg_hdfury/remote.py:89"
+  },
+  {
+   "name": "EDIDModeCopytx0",
+   "wire": "set edidmode copytx0",
+   "sets": {
+    "edid": "copytx0"
+   },
+   "src": "uc_intg_hdfury/device.py:451 via uc_intg_hdfury/remote.py:89"
+  },
+  {
+   "name": "EDIDModeCopytx1",
+   "wire": "set edidmode copytx1",
+   "sets": {
+    "edid": "copytx1"
+   },
+   "src": "uc_intg_hdfury/device.py:451 via uc_intg_hdfury/remote.py:89"
+  },
+  {
+   "name": "HDCPAuto",
+   "wire": "set hdcp auto",
+   "sets": {
+    "hdcp": "auto"
+   },
+   "src": "uc_intg_hdfury/device.py:456 via uc_intg_hdfury/remote.py:93"
+  },
+  {
+   "name": "HDCP14",
+   "wire": "set hdcp 1.4",
+   "sets": {
+    "hdcp": "1.4"
+   },
+   "src": "uc_intg_hdfury/device.py:456 via uc_intg_hdfury/remote.py:93"
+  },
+  {
+   "name": "HdrcustomOn",
+   "wire": "set hdrcustom on",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:459 via uc_intg_hdfury/remote.py:97"
+  },
+  {
+   "name": "HdrcustomOff",
+   "wire": "set hdrcustom off",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:459 via uc_intg_hdfury/remote.py:99"
+  },
+  {
+   "name": "HdrdisableOn",
+   "wire": "set hdrdisable on",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:463 via uc_intg_hdfury/remote.py:102"
+  },
+  {
+   "name": "HdrdisableOff",
+   "wire": "set hdrdisable off",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:463 via uc_intg_hdfury/remote.py:104"
+  },
+  {
+   "name": "CecOn",
+   "wire": "set cec on",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:467 via uc_intg_hdfury/remote.py:107"
+  },
+  {
+   "name": "CecOff",
+   "wire": "set cec off",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:467 via uc_intg_hdfury/remote.py:109"
+  },
+  {
+   "name": "EARCForceAutoearc",
+   "wire": "set earcforce autoearc",
+   "src": "uc_intg_hdfury/device.py:471 via uc_intg_hdfury/remote.py:112"
+  },
+  {
+   "name": "EARCForceManualearc",
+   "wire": "set earcforce manualearc",
+   "src": "uc_intg_hdfury/device.py:471 via uc_intg_hdfury/remote.py:112"
+  },
+  {
+   "name": "EARCForceHdmi",
+   "wire": "set earcforce hdmi",
+   "src": "uc_intg_hdfury/device.py:471 via uc_intg_hdfury/remote.py:112"
+  },
+  {
+   "name": "EARCForceAutoarc",
+   "wire": "set earcforce autoarc",
+   "src": "uc_intg_hdfury/device.py:471 via uc_intg_hdfury/remote.py:112"
+  },
+  {
+   "name": "EARCForceManualarc",
+   "wire": "set earcforce manualarc",
+   "src": "uc_intg_hdfury/device.py:471 via uc_intg_hdfury/remote.py:112"
+  },
+  {
+   "name": "OledOn",
+   "wire": "set oled on",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:477 via uc_intg_hdfury/remote.py:120"
+  },
+  {
+   "name": "OledOff",
+   "wire": "set oled off",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:477 via uc_intg_hdfury/remote.py:122"
+  },
+  {
+   "name": "AutoswOn",
+   "wire": "set autosw on",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:481 via uc_intg_hdfury/remote.py:125"
+  },
+  {
+   "name": "AutoswOff",
+   "wire": "set autosw off",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:481 via uc_intg_hdfury/remote.py:127"
+  },
+  {
+   "name": "EDIDAudioStereo",
+   "wire": "set edidaudio stereo",
+   "src": "uc_intg_hdfury/device.py:509 via uc_intg_hdfury/remote.py:142"
+  },
+  {
+   "name": "EDIDAudio51",
+   "wire": "set edidaudio 51",
+   "src": "uc_intg_hdfury/device.py:509 via uc_intg_hdfury/remote.py:142"
+  },
+  {
+   "name": "EDIDAudioFull",
+   "wire": "set edidaudio full",
+   "src": "uc_intg_hdfury/device.py:509 via uc_intg_hdfury/remote.py:142"
+  },
+  {
+   "name": "EDIDAudioAudioout",
+   "wire": "set edidaudio audioout",
+   "src": "uc_intg_hdfury/device.py:509 via uc_intg_hdfury/remote.py:142"
+  },
+  {
+   "name": "EDIDAudioEarcout",
+   "wire": "set edidaudio earcout",
+   "src": "uc_intg_hdfury/device.py:509 via uc_intg_hdfury/remote.py:142"
+  },
+  {
+   "name": "Hotplug",
+   "wire": "hotplug",
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:503 via uc_intg_hdfury/remote.py:158"
+  },
+  {
+   "name": "RebootDevice",
+   "wire": "reboot",
+   "unsafe": true,
+   "optional": true,
+   "src": "uc_intg_hdfury/device.py:506 via uc_intg_hdfury/remote.py:161"
+  }
+ ],
+ "hub": {
+  "power": "=on",
+  "input": "insel",
+  "sound_mode": "audio_rx",
+  "signal": "video_input"
+ },
+ "fake": {
+  "initial": {
+   "firmware": "0.63",
+   "insel": "0",
+   "video_input": "1080P60 148MHz RGB L 8b  2.2",
+   "audio_rx": "L-PCM --kHz --ch 16bit",
+   "video_tx0": "onnected but no input routed",
+   "sink_tx0": "Example sink_tx0",
+   "audiomodetx0": "BITSTREAM",
+   "status_aud0": "",
+   "video_tx1": "ff or not connected",
+   "sink_tx1": "Example sink_tx1",
+   "audiomodetx1": "no info",
+   "status_aud1": "",
+   "video_rx1": "no signal",
+   "opmode": "0",
+   "edid": "custom",
+   "hdcp": "auto"
+  }
+ },
+ "drops": [
+  {
+   "feature": "setup field 'model' (vrroom, vertex2, vertex, diva, maestro, arcana2, dr8k)",
+   "reason": "one spec per model; this one is 'vrroom'"
+  },
+  {
+   "feature": "setup field 'use_webview' (checkbox)",
+   "reason": "UC-only option, no device meaning"
+  },
+  {
+   "feature": "remote UI pages (7)",
+   "reason": "Harmony-NG has no integration-defined UI pages (docs/PLUGINS.md, manifest fields)"
+  },
+  {
+   "feature": "sensor entities (11: firmware, video_tx0, sink_tx0, audio_tx0, video_tx1, sink_tx1, audio_tx1, video_rx1, operation_mode, earc_rx, sink_audio_tx0)",
+   "reason": "Harmony-NG has no sensor entity and no state field for these values (docs/API.md 13.4)"
+  },
+  {
+   "feature": "select entities (5: Input, EDIDMode, HDCP, EARCForce, EDIDAudio)",
+   "reason": "no released Harmony-NG has select controls (plugin_controls, from 4.2.0; --min-hub 4.2.0 adds them); every option is a command"
+  },
+  {
+   "feature": "web UI view entity",
+   "reason": "UC firmware feature, no Harmony equivalent"
+  },
+  {
+   "feature": "models: vertex2, vertex, diva, maestro, arcana2, dr8k",
+   "reason": "separate spec per model (uc2spec --model)"
+  },
+  {
+   "feature": "HTTP side channel on port 80: /cmd?{name}=, /ssi/infopage.ssi",
+   "reason": "one TCP line connection only; HTTP-only values (eARC status, sink audio caps) are dropped"
+  }
+ ],
+ "ported_from": {
+  "name": "Unfolded Circle integration",
+  "url": "https://github.com/mase1981/uc-intg-hdfury"
+ },
+ "sources": [
+  {
+   "what": "vendor command reference",
+   "url": "https://www.hdfury.com/docs/HDfuryVRRoom.pdf"
+  }
+ ],
+ "real_unit_tested": "On a real VRRooM only the read-only queries, the front display (OLED) on and off, and one input switch to HDMI 1 and back to HDMI 0 were sent, each restored. Every other command was tested against a fake unit that answers as the protocol document says.",
+ "safe_toggle": {
+  "read": "get oled",
+  "on": "OledOn",
+  "off": "OledOff",
+  "on_reply": "oled on",
+  "off_reply": "oled off",
+  "restore": "OledOn"
+ },
+ "x-answers": {
+  "get ver": [
+   0
+  ],
+  "get insel": [
+   1
+  ],
+  "get status rx0": [
+   2
+  ],
+  "get status audout": [
+   3
+  ],
+  "get status tx0": [
+   4
+  ],
+  "get status tx0sink": [
+   5
+  ],
+  "get audiomodetx0": [
+   6
+  ],
+  "get status aud0": [
+   7
+  ],
+  "get status tx1": [
+   8
+  ],
+  "get status tx1sink": [
+   9
+  ],
+  "get audiomodetx1": [
+   10
+  ],
+  "get status aud1": [
+   11
+  ],
+  "get status rx1": [
+   12
+  ],
+  "get opmode": [
+   13
+  ],
+  "get edidmode": [
+   14
+  ],
+  "get hdcp": [
+   15
+  ]
+ }
+}

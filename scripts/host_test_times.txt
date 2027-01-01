@@ -80,3 +80,4 @@ epson-projector/test_fake_epson_rules.py 55
 epson-projector:review 120
 epson-projector:round2 140
 oppo-bluray/test_fake_oppo.py 8
+hdfury 305

@@ -1,0 +1,192 @@
+{
+  "id": "hdfury",
+  "name": "HDFury",
+  "version": "0.1.1",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.1.0",
+  "author": "Meir Miyara",
+  "description": "Control the HDFury VRRooM over the local network.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/hdfury",
+  "entrypoint": "bin/hdfury",
+  "files": [
+    "manifest.json",
+    "bin/hdfury"
+  ],
+  "events": [
+    "config_changed"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 5,
+    "title": "Check device",
+    "button_label": "Check",
+    "host_label": "IP Address or Host Name",
+    "instructions": "Enter the device's address and press Check. Nothing is changed on the device."
+  },
+  "device_definition": {
+    "device_type": "hdfury",
+    "display_name": "HDFury",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "IP Address or Host Name",
+        "type": "string",
+        "placeholder": "device.local"
+      },
+      {
+        "key": "port",
+        "label": "Port (0 = default)",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "key": "trace",
+        "label": "Wire trace (1 = keep the last lines sent and received; the command TraceDump writes them to the plugin log)",
+        "type": "number",
+        "default": 0
+      }
+    ],
+    "default_commands": [
+      {
+        "name": "InputHdmi0",
+        "keyCode": "PLUGIN:hdfury:InputHdmi0"
+      },
+      {
+        "name": "InputHdmi1",
+        "keyCode": "PLUGIN:hdfury:InputHdmi1"
+      },
+      {
+        "name": "InputHdmi2",
+        "keyCode": "PLUGIN:hdfury:InputHdmi2"
+      },
+      {
+        "name": "InputHdmi3",
+        "keyCode": "PLUGIN:hdfury:InputHdmi3"
+      },
+      {
+        "name": "EDIDModeAutomix",
+        "keyCode": "PLUGIN:hdfury:EDIDModeAutomix"
+      },
+      {
+        "name": "EDIDModeCustom",
+        "keyCode": "PLUGIN:hdfury:EDIDModeCustom"
+      },
+      {
+        "name": "EDIDModeFixed",
+        "keyCode": "PLUGIN:hdfury:EDIDModeFixed"
+      },
+      {
+        "name": "EDIDModeCopytx0",
+        "keyCode": "PLUGIN:hdfury:EDIDModeCopytx0"
+      },
+      {
+        "name": "EDIDModeCopytx1",
+        "keyCode": "PLUGIN:hdfury:EDIDModeCopytx1"
+      },
+      {
+        "name": "HDCPAuto",
+        "keyCode": "PLUGIN:hdfury:HDCPAuto"
+      },
+      {
+        "name": "HDCP14",
+        "keyCode": "PLUGIN:hdfury:HDCP14"
+      },
+      {
+        "name": "EARCForceAutoearc",
+        "keyCode": "PLUGIN:hdfury:EARCForceAutoearc"
+      },
+      {
+        "name": "EARCForceManualearc",
+        "keyCode": "PLUGIN:hdfury:EARCForceManualearc"
+      },
+      {
+        "name": "EARCForceHdmi",
+        "keyCode": "PLUGIN:hdfury:EARCForceHdmi"
+      },
+      {
+        "name": "EARCForceAutoarc",
+        "keyCode": "PLUGIN:hdfury:EARCForceAutoarc"
+      },
+      {
+        "name": "EARCForceManualarc",
+        "keyCode": "PLUGIN:hdfury:EARCForceManualarc"
+      },
+      {
+        "name": "EDIDAudioStereo",
+        "keyCode": "PLUGIN:hdfury:EDIDAudioStereo"
+      },
+      {
+        "name": "EDIDAudio51",
+        "keyCode": "PLUGIN:hdfury:EDIDAudio51"
+      },
+      {
+        "name": "EDIDAudioFull",
+        "keyCode": "PLUGIN:hdfury:EDIDAudioFull"
+      },
+      {
+        "name": "EDIDAudioAudioout",
+        "keyCode": "PLUGIN:hdfury:EDIDAudioAudioout"
+      },
+      {
+        "name": "EDIDAudioEarcout",
+        "keyCode": "PLUGIN:hdfury:EDIDAudioEarcout"
+      }
+    ],
+    "optional_commands": [
+      {
+        "name": "HdrcustomOn",
+        "keyCode": "PLUGIN:hdfury:HdrcustomOn"
+      },
+      {
+        "name": "HdrcustomOff",
+        "keyCode": "PLUGIN:hdfury:HdrcustomOff"
+      },
+      {
+        "name": "HdrdisableOn",
+        "keyCode": "PLUGIN:hdfury:HdrdisableOn"
+      },
+      {
+        "name": "HdrdisableOff",
+        "keyCode": "PLUGIN:hdfury:HdrdisableOff"
+      },
+      {
+        "name": "CecOn",
+        "keyCode": "PLUGIN:hdfury:CecOn"
+      },
+      {
+        "name": "CecOff",
+        "keyCode": "PLUGIN:hdfury:CecOff"
+      },
+      {
+        "name": "OledOn",
+        "keyCode": "PLUGIN:hdfury:OledOn"
+      },
+      {
+        "name": "OledOff",
+        "keyCode": "PLUGIN:hdfury:OledOff"
+      },
+      {
+        "name": "AutoswOn",
+        "keyCode": "PLUGIN:hdfury:AutoswOn"
+      },
+      {
+        "name": "AutoswOff",
+        "keyCode": "PLUGIN:hdfury:AutoswOff"
+      },
+      {
+        "name": "Hotplug",
+        "keyCode": "PLUGIN:hdfury:Hotplug"
+      },
+      {
+        "name": "RebootDevice",
+        "keyCode": "PLUGIN:hdfury:RebootDevice"
+      },
+      {
+        "name": "TraceDump",
+        "keyCode": "PLUGIN:hdfury:TraceDump"
+      }
+    ]
+  }
+}

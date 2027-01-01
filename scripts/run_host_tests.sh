@@ -416,6 +416,22 @@ if mine harmony-matter; then
     fi
 fi
 
+if mine hdfury; then
+    echo "[*] hdfury against a fake device"
+    started=$SECONDS
+    mkdir -p /tmp/plugins
+    gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/hdfury/src" -DHUB_API_PORT=26740 -DCONNECT_RETRY_MS=300 -DIDLE_CLOSE_MS=1500 -DCMD_WAIT_MS=2500 -DPAIR_WAIT_MS=1500 -DREPORT_GAP_MS=120 -DREPORT_SETTLE_MS=40 -DPOLL_MS=400 -DSEND_GAP_MS=100 -DCONNECT_GAP_MS=300 -DHEALTHY_MS=3000 "$ROOT/hdfury/src/hdfury.c" -o "$WORK/hdfury"
+    gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/hdfury/src" -DHUB_API_PORT=26741 "$ROOT/hdfury/src/hdfury.c" -o "$WORK/hdfury_real"
+    for t in test_fake_hdfury.py test_fault_hdfury.py test_order_hdfury.py test_pacing_hdfury.py; do
+        for m in "whole 0" "bytes 50"; do
+            rm -rf "$WORK/hdfury_e2e" "$WORK/hdfury_e2e"_*
+            FAKE_CHUNK="${m% *}" FAKE_TERMINATOR_DELAY_MS="${m#* }" PLUGINS_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 HNG_REAL_BIN="$WORK/hdfury_real" \
+                timeout 600 python3 "$ROOT/hdfury/tests/$t" "$WORK/hdfury" "$WORK/hdfury_e2e" || { echo "[!] hdfury: $t failed ($m)"; exit 1; }
+        done
+    done
+    echo "[*] hdfury: host tests took $((SECONDS - started)) s"
+fi
+
 # a plugin can be without a test (ps3: data only)
 [ "$RAN" -gt 0 ] || [ "$PLUGINS" != all ] || { echo "[!] group $HOST_GROUP of $HOST_GROUPS has no test" >&2; exit 1; }
 echo "[+] Host tests passed ($RAN)"
