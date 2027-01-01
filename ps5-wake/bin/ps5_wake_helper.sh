@@ -25,7 +25,7 @@ if [ "$(uname -s)" != "Linux" ] && [ ! -f "$PSR_BASE" ]; then
 fi
 
 # One radio task at a time. The lock is created only when absent (noclobber), and while it
-# exists the init.sh supervisor does not restart hub_btstack.
+# exists the supervisor (hub_sup or init.sh) does not restart hub_btstack.
 if ! ( set -C; : > "$LOCK" ) 2>/dev/null; then
     echo "[-] ps5-wake: radio busy ($LOCK exists), wake skipped" >&2
     exit 1
@@ -246,11 +246,18 @@ fi
 
 RADIO_TAKEN=0
 
+# With hub_sup (/tmp/harmony_sup) hub_btstack has the chip on the UART itself: no hci0 and no Bluetooth
+# modules. The helper brings the kernel's Bluetooth up for the wake and takes it down again. On
+# every other Hub nothing changes.
+SUP=0
+[ -f /tmp/harmony_sup ] && SUP=1
+
 # Load a PS key file and restart the CSR8811 with it. The keys go over HCI (bccmd -t hci, about
 # 0.3 s) while hci0 is attached; the chip's warm reset ends that BCSP link, so hciattach starts
 # a new one (it returns once hci0 is up). bccmd over the bare UART after killing hciattach
 # (BCSP, 3-5 s) failed often on Linux 6.18 and left the chip unreachable until a reboot; it
-# stays only for a radio with no hci0.
+# stays only for a radio with no hci0. With hub_sup that is the normal first load (hub_sup loads
+# the chip's keys the same way): no process holds the UART with the kernel's line discipline then.
 reload() {
     if /usr/sbin/hciconfig hci0 >/dev/null 2>&1; then
         /usr/sbin/hciconfig hci0 up 2>/dev/null || true
@@ -260,7 +267,10 @@ reload() {
     else
         killall -9 hciattach 2>/dev/null
         sleep 1
-        /usr/sbin/bccmd -t bcsp -d /dev/ttyS0 -b 115200 psload -r "$1" >/dev/null || return 1
+        # once more: the chip may still be in the link of the hub_btstack that was just ended
+        /usr/sbin/bccmd -t bcsp -d /dev/ttyS0 -b 115200 psload -r "$1" >/dev/null ||
+            { [ "$SUP" = 1 ] && /usr/sbin/bccmd -t bcsp -d /dev/ttyS0 -b 115200 psload -r "$1" >/dev/null; } ||
+            return 1
     fi
     /usr/sbin/hciattach ttyS0 bcsp >/dev/null 2>&1
     /usr/sbin/hciconfig hci0 up 2>/dev/null
@@ -272,6 +282,11 @@ reload() {
 cleanup() {
     if [ "$RADIO_TAKEN" = 1 ]; then
         reload "$PSR_BASE" || echo "[!] ps5-wake: restoring the Hub BD_ADDR failed" >&2
+        if [ "$SUP" = 1 ]; then # the UART goes back to hub_btstack, and the modules' RAM is freed
+            killall -9 hciattach 2>/dev/null
+            sleep 1
+            modprobe -r hci_uart 2>/dev/null
+        fi
     fi
     rm -f "$SPOOF_PSR" "$LOCK"
     # The supervisor starts hub_btstack again now that the lock is gone
@@ -287,6 +302,10 @@ echo "&0x0001 = $PSR_VAL" >> "$SPOOF_PSR"
 # Stop hub_btstack (its HCI reset would abort the page)
 RADIO_TAKEN=1
 killall -9 hub_btstack 2>/dev/null
+if [ "$SUP" = 1 ]; then
+    killall -9 bccmd 2>/dev/null # hub_sup may be loading the chip's keys
+    modprobe hci_uart 2>/dev/null
+fi
 
 # Restart the CSR8811 with the controller's BD_ADDR
 if ! reload "$SPOOF_PSR"; then

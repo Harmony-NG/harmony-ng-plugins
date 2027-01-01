@@ -120,6 +120,7 @@ if mine ps5-wake; then
     "$WORK/ps5_selfcheck"
     gcc -Wall -Werror "$ROOT/ps5-wake/ps5_page.c" -o "$WORK/ps5_page"
     sh -n "$ROOT/ps5-wake/ps5_wake_helper.sh"
+    python3 "$ROOT/ps5-wake/test_ps5_wake_helper.py"
     echo "[*] ps5-wake on-demand fake hub_btstack"
     mkdir -p "$WORK/ps5_e2e"
     gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"

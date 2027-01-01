@@ -59,6 +59,15 @@ On Atheros AR9330 / CSR8811 UART hardware, the Bluetooth controller does **not**
 4. **Restoration**:
    - The same steps with `/tmp/pskeys.psr` restore the Hub's own MAC address; the supervisor then starts `hub_btstack` again.
 
+### Hubs with `hub_sup` (no `hci0`)
+On a Hub with `hub_sup` (`/tmp/harmony_sup` is there) `hub_btstack` has the chip on `/dev/ttyS0` itself, and the kernel's Bluetooth modules are not loaded. The helper then:
+1. ends `hub_btstack` and a `bccmd` of the supervisor, and loads `hci_uart`;
+2. loads the spoofed keys with `bccmd -t bcsp` on the bare UART, the way `hub_sup` loads the chip's keys itself (the failures named above came from a process that kept the kernel's line discipline on the UART; there is none here), and attaches `hci0` with `hciattach`;
+3. pages the console and restores the keys over `hci0`, as on every other Hub;
+4. ends `hciattach`, unloads `hci_uart` with the modules it needs, and removes the lock. `hub_sup` starts `hub_btstack` again.
+
+Without that file, on firmware of any version, the steps are the ones above.
+
 ---
 
 ## 4. Minimal-Core Architecture
@@ -101,7 +110,7 @@ The `/tmp/hub_btstack.lock` flag tells the supervisor to pause gracefully while 
 ### Radio lock
 The helper creates `/tmp/hub_btstack.lock` with noclobber (`set -C`), so creation fails when the file exists. One file does both jobs:
 - a second wake (or any other exclusive radio task) is refused while one runs;
-- the `init.sh` supervisor, which tests `[ -f /tmp/hub_btstack.lock ]`, does not restart `hub_btstack`.
+- the supervisor (`hub_sup`, or the loop in `init.sh`), which tests `[ -f /tmp/hub_btstack.lock ]`, does not restart `hub_btstack`.
 
 An `EXIT` trap restores the Hub's PS keys, re-attaches `hci0` and removes the lock on every exit after the lock is taken, including a failed `bccmd` step and `SIGTERM`. The helper does not start `hub_btstack` itself: the supervisor does once the lock is gone. A `SIGKILL` of the helper skips the trap and leaves the lock: remove `/tmp/hub_btstack.lock` by hand or reboot.
 
