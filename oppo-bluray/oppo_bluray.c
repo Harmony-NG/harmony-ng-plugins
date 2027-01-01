@@ -102,6 +102,7 @@ typedef struct {
     int power; /* -1 unknown, 0 off, 1 on */
     int last_rep_avail;
     int last_rep_power;
+    int qpw_missed;
     char last_cmd[8];
     char rx_buf[512];
     size_t rx_len;
@@ -186,6 +187,7 @@ static void dev_disconnect(oppo_dev_t *d) {
         d->tcp_fd = -1;
     }
     d->rx_len = 0;
+    d->qpw_missed = 0;
     d->last_cmd[0] = '\0';
     if (d->state_plugin) {
         if (d->probe_backoff_ms <= 0) d->probe_backoff_ms = PROBE_RETRY_MS;
@@ -313,6 +315,7 @@ static void dev_drain_rx(oppo_dev_t *d) {
         char tmp[256];
         ssize_t n = recv(d->tcp_fd, tmp, sizeof(tmp), MSG_DONTWAIT);
         if (n > 0) {
+            d->qpw_missed = 0;
             size_t copy = (size_t)n;
             if (d->rx_len + copy >= sizeof(d->rx_buf)) {
                 dev_consume_rx(d);
@@ -335,7 +338,7 @@ static void dev_drain_rx(oppo_dev_t *d) {
 static int dev_wait_answer(oppo_dev_t *d, int timeout_ms) {
     if (d->tcp_fd < 0) return -1;
     uint64_t end_ms = plg_mono_ms() + (uint64_t)timeout_ms;
-    int saw_err = 0;
+    int saw_err = 0, got_any = 0;
     while (plg_mono_ms() < end_ms) {
         int rem = (int)(end_ms - plg_mono_ms());
         if (rem <= 0) break;
@@ -358,6 +361,8 @@ static int dev_wait_answer(oppo_dev_t *d, int timeout_ms) {
                 dev_disconnect(d);
                 return -1;
             }
+            got_any = 1;
+            d->qpw_missed = 0;
             size_t copy = (size_t)n;
             if (d->rx_len + copy >= sizeof(d->rx_buf)) {
                 if (dev_consume_rx(d)) saw_err = 1;
@@ -369,7 +374,7 @@ static int dev_wait_answer(oppo_dev_t *d, int timeout_ms) {
             if (d->rx_len == 0) break;
         }
     }
-    return saw_err ? -2 : 0;
+    return saw_err ? -2 : (got_any ? 1 : 0);
 }
 
 static void dev_on_connected(oppo_dev_t *d, int fd, int learn_mac) {
@@ -377,6 +382,7 @@ static void dev_on_connected(oppo_dev_t *d, int fd, int learn_mac) {
     if (d->tcp_fd >= 0) close(d->tcp_fd);
     d->tcp_fd = fd;
     d->rx_len = 0;
+    d->qpw_missed = 0;
     d->last_cmd[0] = '\0';
     d->last_io_ms = plg_mono_ms();
     d->fail_until_ms = 0;
@@ -426,13 +432,18 @@ static int dev_send_code(oppo_dev_t *d, const char *code) {
     int wr = dev_wait_answer(d, RECV_TIMEOUT_MS);
     if (wr < 0) return wr;
     d->last_io_ms = plg_mono_ms();
-    return 0;
+    return wr;
 }
 
 static void dev_query_power(oppo_dev_t *d) {
     if (d->tcp_fd < 0) return;
-    if (dev_send_code(d, "QPW") == 0) {
-        d->last_io_ms = plg_mono_ms();
+    int rc = dev_send_code(d, "QPW");
+    if (rc < 0) return;
+    d->last_io_ms = plg_mono_ms();
+    if (rc == 1) {
+        d->qpw_missed = 0;
+    } else if (++d->qpw_missed >= 2) {
+        dev_disconnect(d);
     }
 }
 
@@ -612,7 +623,7 @@ static void wol_retry_step(void) {
         if (now < d->wol_next_ms) continue;
         d->wol_next_ms = now + 1000;
         int rc = dev_send_code(d, "PON");
-        if (rc == 0) {
+        if (rc >= 0) {
             d->wol_pending = 0;
             d->event_ask1_ms = plg_mono_ms() + 1200;
             printf("[*] %s (%s:%d) woke up and accepted PON\n", ID, d->host, d->port);
@@ -689,7 +700,7 @@ static void on_command(int ipc_fd, const char *buf) {
     }
 
     int rc = dev_send_code(d, code);
-    if (rc == 0) {
+    if (rc >= 0) {
         d->wol_pending = 0;
         if (d->state_plugin && is_power_code(code) && strcmp(code, "QPW") != 0) {
             d->event_ask1_ms = plg_mono_ms() + 1200;

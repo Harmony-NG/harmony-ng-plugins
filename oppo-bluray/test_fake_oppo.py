@@ -76,6 +76,7 @@ class FakePlayer:
         self.error_on = set()
         self.custom_replies = {}
         self.power_on = True
+        self.silent = False
         self.enabled = True
         self._stop = False
         self._clients = []
@@ -104,6 +105,8 @@ class FakePlayer:
             threading.Thread(target=self._client_loop, args=(conn,), daemon=True).start()
 
     def _respond(self, conn, code):
+        if self.silent:
+            return
         if self.reply_delay_s > 0:
             time.sleep(self.reply_delay_s)
         if code in self.custom_replies:
@@ -285,6 +288,18 @@ try:
     r_back = wait_report(lambda rep: state_of(rep, "13") and state_of(rep, "13").get("available") is True
                           and state_of(rep, "13").get("power") == "on", 4.0, mark2)
     check("player that disconnects and returns recovers automatically", r_drop is not None and r_back is not None)
+
+    # 3b. Player that stops answering while keeping TCP open is marked unavailable and recovers
+    with hub.lock:
+        mark = len(hub.reports)
+    late_player.silent = True
+    r_silent = wait_report(lambda rep: state_of(rep, "13") and state_of(rep, "13").get("available") is False, 6.5, mark)
+    with hub.lock:
+        mark2 = len(hub.reports)
+    late_player.silent = False
+    late_player.close_clients()
+    r_unmute = wait_report(lambda rep: state_of(rep, "13") and state_of(rep, "13").get("available") is True and state_of(rep, "13").get("power") == "on", 4.0, mark2)
+    check("player that stops answering while socket stays open becomes unavailable and recovers", r_silent is not None and r_unmute is not None)
 
     # 4. PowerOff / PowerOn transitions update reported state
     with hub.lock:
