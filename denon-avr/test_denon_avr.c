@@ -104,11 +104,67 @@ int main(void) {
     assert(build_ascii_command(1, 800, "Enter", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "MNENT") == 0);
     assert(build_ascii_command(1, 800, "Return", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "MNRTN") == 0);
 
-    /* HTTP XML parsing */
+    /* Volume display formatting (scale, dB, percent) */
+    char vtxt[16];
+    assert(parse_vol_display("") == VOL_DISPLAY_SCALE);
+    assert(parse_vol_display("scale") == VOL_DISPLAY_SCALE);
+    assert(parse_vol_display("db") == VOL_DISPLAY_DB);
+    assert(parse_vol_display("dB") == VOL_DISPLAY_DB);
+    assert(parse_vol_display("percent") == VOL_DISPLAY_PERCENT);
+    assert(format_volume_text(0, VOL_DISPLAY_SCALE, vtxt, sizeof(vtxt)) && strcmp(vtxt, "0") == 0);
+    assert(format_volume_text(300, VOL_DISPLAY_SCALE, vtxt, sizeof(vtxt)) && strcmp(vtxt, "30") == 0);
+    assert(format_volume_text(455, VOL_DISPLAY_SCALE, vtxt, sizeof(vtxt)) && strcmp(vtxt, "45.5") == 0);
+    assert(format_volume_text(980, VOL_DISPLAY_SCALE, vtxt, sizeof(vtxt)) && strcmp(vtxt, "98") == 0);
+    assert(format_volume_text(985, VOL_DISPLAY_SCALE, vtxt, sizeof(vtxt)) && strcmp(vtxt, "98.5") == 0);
+    assert(format_volume_text(0, VOL_DISPLAY_DB, vtxt, sizeof(vtxt)) && strcmp(vtxt, "-80 dB") == 0);
+    assert(format_volume_text(300, VOL_DISPLAY_DB, vtxt, sizeof(vtxt)) && strcmp(vtxt, "-50 dB") == 0);
+    assert(format_volume_text(455, VOL_DISPLAY_DB, vtxt, sizeof(vtxt)) && strcmp(vtxt, "-34.5 dB") == 0);
+    assert(format_volume_text(800, VOL_DISPLAY_DB, vtxt, sizeof(vtxt)) && strcmp(vtxt, "0 dB") == 0);
+    assert(format_volume_text(980, VOL_DISPLAY_DB, vtxt, sizeof(vtxt)) && strcmp(vtxt, "+18 dB") == 0);
+    assert(format_volume_text(985, VOL_DISPLAY_DB, vtxt, sizeof(vtxt)) && strcmp(vtxt, "+18.5 dB") == 0);
+    assert(!format_volume_text(300, VOL_DISPLAY_PERCENT, vtxt, sizeof(vtxt)) && vtxt[0] == '\0');
+    assert(!format_volume_text(-1, VOL_DISPLAY_SCALE, vtxt, sizeof(vtxt)) && vtxt[0] == '\0');
+
+    /* Optional Zone 2 / Zone 3 control and input selection commands from a Main Zone device */
+    assert(build_ascii_command(1, 800, "Zone2VolumeUp", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2UP") == 0);
+    assert(build_ascii_command(1, 800, "Zone2VolumeDown", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2DOWN") == 0);
+    assert(build_ascii_command(1, 800, "Zone2MuteOn", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2MUON") == 0);
+    assert(build_ascii_command(1, 800, "Zone2MuteOff", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2MUOFF") == 0);
+    assert(build_ascii_command(1, 800, "Zone2InputSource", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2SOURCE") == 0);
+    assert(build_ascii_command(1, 800, "Zone2InputAux1", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2AUX1") == 0);
+    assert(build_ascii_command(1, 800, "Zone2InputAux2", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2AUX2") == 0);
+    assert(build_ascii_command(1, 800, "Zone2InputUSB", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2USB/IPOD") == 0);
+    assert(build_ascii_command(1, 800, "Zone2InputHEOS", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2HEOS") == 0);
+    assert(build_ascii_command(1, 800, "Zone2Input:TUNER", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z2TUNER") == 0);
+    assert(build_ascii_command(1, 800, "Zone3VolumeUp", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3UP") == 0);
+    assert(build_ascii_command(1, 800, "Zone3VolumeDown", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3DOWN") == 0);
+    assert(build_ascii_command(1, 800, "Zone3MuteOn", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3MUON") == 0);
+    assert(build_ascii_command(1, 800, "Zone3MuteOff", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3MUOFF") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputSource", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3SOURCE") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputHEOS", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3HEOS") == 0);
+    assert(build_ascii_command(1, 800, "Zone3Input:AUX1", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3AUX1") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputTV", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3TV") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputBluRay", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3BD") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputCable", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3SAT/CBL") == 0);
+    assert(build_ascii_command(1, 800, "Zone3InputMediaPlayer", 0, cmd, sizeof(cmd)) == 0 && strcmp(cmd, "Z3MPLAY") == 0);
+
+    /* MSQUICK* and MSSMART* lines must not overwrite soundMode */
+    apply_line(&d, "MSSTEREO");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+    apply_line(&d, "MSQUICK1");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+    apply_line(&d, "MSQUICK0");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+    apply_line(&d, "MSSMART2");
+    assert(strcmp(d.sound_mode, "STEREO") == 0);
+
+    /* HTTP XML parsing (including selectSurround whitespace trim) */
     const char *xml = "<item><ZonePower><value>ON</value></ZonePower><MasterVolume><value>-34.5</value></MasterVolume>"
-                      "<Mute><value>off</value></Mute><InputFuncSelect><value>BD</value></InputFuncSelect></item>";
+                      "<Mute><value>off</value></Mute><InputFuncSelect><value>BD</value></InputFuncSelect>"
+                      "<selectSurround><value>DOLBY DIGITAL   </value></selectSurround></item>";
     apply_http_xml(&d, xml);
-    assert(d.power == 1 && d.vol_tenths == 455 && d.muted == 0 && strcmp(d.input_name, "Blu-ray") == 0);
+    assert(d.power == 1 && d.vol_tenths == 455 && d.muted == 0 &&
+           strcmp(d.input_name, "Blu-ray") == 0 && strcmp(d.sound_mode, "DOLBY DIGITAL") == 0);
 
     printf("[+] denon-avr self-check passed\n");
     return 0;

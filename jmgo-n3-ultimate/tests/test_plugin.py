@@ -36,7 +36,7 @@ class Fake:
             try:c,_=self.server.accept()
             except (socket.timeout,OSError):continue
             with c:
-                c.settimeout(1)
+                c.settimeout(3)
                 data=b''
                 while True:
                     b=c.recv(64)
@@ -89,7 +89,7 @@ class Plugin(unittest.TestCase):
         while True:
             try:self.bt.recv(100)
             except BlockingIOError:break
-        self.f=Fake(self.dir.name,self.binary,self.bt,listen=self._testMethodName not in ('test_poweron_auto_hdmi_and_coalescing','test_boot_cancel_and_responsive_validation'))
+        self.f=Fake(self.dir.name,self.binary,self.bt,listen=self._testMethodName not in ('test_poweron_explicit_hdmi','test_boot_cancel_and_responsive_validation'))
     def tearDown(self):self.f.close();self.dir.cleanup()
     def wake(self,mac='02:11:22:33:44:55'):
         reverse=bytes.fromhex(mac.replace(':',''))[::-1].hex().upper()
@@ -122,7 +122,7 @@ class Plugin(unittest.TestCase):
         self.assertGreaterEqual(k[1][0]-k[0][1],.235)
         self.assertGreaterEqual(k[2][0]-k[1][1],.235)
         self.f.empty()
-    def test_poweron_auto_hdmi_and_coalescing(self):
+    def test_poweron_explicit_hdmi(self):
         self.f.send('PowerOn',boot_timeout_ms=20000,boot_min_ms=10000)
         self.f.send('LegacyInputHdmi1',id='input')
         w=self.wake()
@@ -131,8 +131,8 @@ class Plugin(unittest.TestCase):
         a=self.f.probes.get(timeout=2);b=self.f.probes.get(timeout=2)
         self.assertGreaterEqual(b-a,.95)
         self.assertGreaterEqual(k[0][0]-w[0],9.8)
-        self.f.send('LegacyInputHdmi1',id='duplicate')
-        self.f.empty()
+        self.f.send('LegacyInputHdmi1',id='explicit-again')
+        self.f.read_keys([0x16]*4+[0x17,0x14,0x17,0x14,0x17]);self.f.empty()
     def test_boot_cancel_and_responsive_validation(self):
         self.f.send('PowerOn',boot_timeout_ms=60000,boot_min_ms=0,auto_hdmi1=True)
         self.wake()
@@ -148,13 +148,20 @@ class Plugin(unittest.TestCase):
         self.f.probes.get(timeout=3)
         self.f.empty(.5)
         with self.assertRaises(socket.timeout):self.bt.recv(100)
-        self.f.send('Right',host='localhost')
+        self.f.send('Right',host='localhost',auto_hdmi1='ignored')
         self.f.read_keys([0x16])
     def test_validation_and_tcp_failure(self):
-        for i,invalid in enumerate([{'mac':'00:00:00:00:00:00'},{'mac':'01:22:33:44:55:GG'},{'host':'224.0.0.1'},{'host':'255.255.255.255'},{'port':65536},{'port':'2junk'},{'boot_timeout_ms':-1},{'auto_hdmi1':'maybe'}]):
+        for i,invalid in enumerate([{'mac':'00:00:00:00:00:00'},{'mac':'01:22:33:44:55:GG'},{'host':'224.0.0.1'},{'host':'255.255.255.255'},{'port':65536},{'port':'2junk'},{'boot_timeout_ms':-1}]):
             self.f.send('Up',id=str(i),**invalid)
             self.assertIn('invalid',self.f.failure(str(i)))
-        self.f.raw(b'{' );self.f.raw(b'x'*5000)
+        self.f.raw(b'{')
+        valid={'id':'oversize','plugin_id':ID,'device_id':'7','command':'Up','action':'tap',
+               'config':{'host':'127.0.0.1','mac':MAC,'port':self.f.port},'padding':''}
+        base=len(json.dumps(valid,separators=(',',':')).encode())
+        for size in (4096,5000):
+            valid['padding']='a'*(size-base)
+            data=json.dumps(valid,separators=(',',':')).encode()
+            self.assertEqual(len(data),size);self.f.raw(data)
         self.f.send('Unknown',id='unknown')
         self.assertIn('unsupported',self.f.failure('unknown'))
         with socket.socket() as dead:
@@ -164,6 +171,17 @@ class Plugin(unittest.TestCase):
         self.f.empty()
         self.f.send('Right')
         self.f.read_keys([0x16])
+    def test_home_single_connection(self):
+        start=time.monotonic()
+        self.f.send('Home')
+        t,data=self.f.packets.get(timeout=4)
+        self.assertEqual(data,key(0x03,1)+key(0x03,0))
+        self.assertGreaterEqual(t-start,1.08)
+        self.f.empty()
+        self.f.send('Left',action='press')
+        self.f.send('Left',action='repeat')
+        self.f.send('Back')
+        self.f.read_keys([0x15,0x15,0x04])
     def test_missing_bt_and_recovery(self):
         # Temporarily remove the filesystem name; the already-bound listener stays open.
         path=self.root/'bt.sock'; moved=self.root/'bt-moved.sock'

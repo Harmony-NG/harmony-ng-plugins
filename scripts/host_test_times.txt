@@ -3,9 +3,15 @@
 # line. Only the balance of the groups depends on it: a test without a line runs too. Tests of a few
 # seconds need none.
 android-tv:state 140
-eversolo/test_fake_eversolo.py 135
+eversolo/test_fake_eversolo.py:keys 135
+eversolo/test_fake_eversolo.py:song 110
 samsung-tv/test_fake_samsung.py:state 130
+lg-webos/test_state.py:power 120
 wiim/test_fake_wiim.py 113
+lg-webos/test_state.py:together 112
+lg-webos/test_state.py:input 110
+lg-webos/test_state.py:trouble 82
+lg-webos/test_state.py:volume 80
 samsung-soundbar/test_ip_control.py 99
 sonos-upnp/test_fake_sonos.py 95
 music-assistant/test_fake_ma.py 93
@@ -20,11 +26,16 @@ sonos-upnp/test_state.py 47
 weather 44
 samsung-tv/test_state.py 42
 onkyo-eiscp/test_fake_onkyo.py 59
+wled/test_fake_wled.py:commands 42
+wled/test_fake_wled.py:colours 41
+wled/test_fake_wled.py:outages 40
 lyrion/test_fake_lyrion.py:app 40
 lyrion/test_fake_lyrion.py:keys 40
 lyrion/test_fake_lyrion.py:outages 40
 sonos-upnp/test_household.py 38
 lg-webos/test_fake_lg.py 34
+wled/test_fake_wled.py:waiting 34
+wled/test_fake_wled.py:firmware 32
 samsung-tv/test_wake.py 33
 samsung-soundbar/test_soundbar.py:finding 32
 samsung-tv/test_events.py 32
@@ -37,7 +48,8 @@ xbox 23
 samsung-tv/test_fake_samsung.py:keys 22
 samsung-soundbar/test_ip_control.py:events 20
 android-adb/test_fake_adb.py 20
-template/test_my_plugin.py 18
+template/test_my_plugin.py 30
+template:fake-hub 35
 samsung-tv/test_apps.py 16
 apple-tv/test_fake_apple_tv.py 12
 mantelmount-udp 11
@@ -45,3 +57,4 @@ wol 9
 fire-tv/test_fake_fire_tv.py 6
 ps5-remote 6
 switch2-wake 5
+oppo-bluray/test_fake_oppo.py 3

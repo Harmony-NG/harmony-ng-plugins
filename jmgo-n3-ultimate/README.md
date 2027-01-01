@@ -18,24 +18,23 @@ No separate plugin, ESP32, MQTT, cloud service or persistent ADB is required.
    Bluetooth adapter address in the projector's system information.
 3. Use distinct `PowerOn` and `PowerOff` power commands. `Wake` always sends
    advertisements; `PowerOn` first tests the TCP listener and does not send BLE
-   or automatic HDMI when it is already reachable. Connectivity is not
-   measured or reported as verified power state.
+   when it is already reachable, unless a PowerOff key was
+   submitted within the previous 30 seconds. Wake requests during the first
+   15 seconds after the final shutdown key are deferred without blocking;
+   duplicate requests coalesce and another PowerOff cancels the deferred wake.
+   Connectivity is not measured or reported as verified power state.
 4. Set the device's **power-on delay** to at least 15000 ms as an initial
    value. This is the activity's delay, independent of the plugin's boot timer.
    Increase it if the Google TV remote service is not ready consistently.
    The plugin's TCP probes indicate transport availability, not UI readiness.
-   On one N3 Ultimate, port 9005 opened about 1–2 seconds after wake, but the
-   picture only appeared about 5–10 seconds after wake. The reported standby
-   duration and menu responsiveness were not measured precisely.
 
 ## Direct HDMI input (recommended)
 
 Upgrade the existing JMGO device in place (keep its ID and power commands).
 On the device editor use **Pair with JMGO** while the projector is powered on.
-Enter the six-character PIN shown on the projector. The first pairing attempt
-may return a message that its unique private identity is being created. Wait
-until the plugin log shows "client key saved", then retry. RSA generation can
-take minutes on the Hub. This does not block native BLE/TCP power controls.
+Enter the six-character PIN shown on the projector. On first startup the plugin generates a private identity in the background.
+RSA generation can take minutes on the Hub; wait for "remote identity ready"
+in the plugin log before pairing. Native BLE/TCP controls remain available.
 
 Pair using the same hostname/IP as the device configuration. Credentials are
 separate from the Android TV plugin, and existing Android TV pairing is not
@@ -55,22 +54,22 @@ again. The control service is TCP 6466; pairing is TCP 6467.
 Existing InputHdmi1 commands now select the input over TLS, so activity
 references can stay unchanged. An existing device may need the new HDMI2
 command added manually (the manifest is a template, not a device migration).
-Leave **auto_hdmi1 off** unless intentionally using the old Google TV
-home-screen macro. The plugin attempts Connect after PowerOn, and a direct
+The default command list includes both discrete inputs. Assign `InputHdmi1`
+and `InputHdmi2` to separate buttons in a custom remote layout as desired;
+the default web remote has one Input role. The plugin does not modify saved
+layouts. For existing devices, add missing commands from the catalogue.
+The plugin attempts Connect after PowerOn, and a direct
 input requested during wake is deferred until the native startup wait ends.
 Connection failures are retried before sending for up to 25 seconds; a failed
 write is not blindly repeated. Input selection is not acknowledged by the TV.
-PowerOff cancels queued direct commands for the same projector. Native power
+PowerOff cancels queued direct commands for the same projector, but never
+interrupts initial key generation. A changed projector key requires re-pairing;
+a connection with a changed key is not retried. Native power
 and key tap commands continue to use the BLE/TCP implementation.
 
 The direct link is
 `content://android.media.tv/passthrough/com.mediatek.tis%2F.HdmiInputService%2FHW2`
-for HDMI1 and HW3 for HDMI2. HDMI1 was verified on the contributor's original
-projector using Harmony-NG's separate Android TV plugin. HDMI2 was mapped from `dumpsys tv_input`. The contributor subsequently
-confirmed
-both direct HDMI commands work with the integrated v0.3.0 plugin and reported
-the plugin functioning on the physical projector, then confirmed v0.3.1 worked after upgrading. Long-standby behavior and
-operation with ADB disabled have not been independently documented.
+for HDMI1 and HW3 for HDMI2.
 
 ## Legacy HDMI1 fallback
 
@@ -80,20 +79,18 @@ screen; do not send it from arbitrary applications or menus. The projector
 does not expose its current input over the known port 9005 key protocol.
 Prefer the direct input commands.
 
-Automatic HDMI1 is disabled by default. Existing devices that explicitly
-set the old option to true must change it manually. If enabled, the macro
-runs after a cold wake only. A legacy HDMI1 request arriving while waking
-is coalesced and deferred until two consecutive TCP connects succeed and
+Automatic HDMI switching is removed entirely. The obsolete saved
+`auto_hdmi1` field is ignored. An explicit legacy HDMI1 request arriving
+while waking is deferred until two consecutive TCP connects succeed and
 the minimum startup delay (default 15000 ms from BLE wake) has elapsed.
 The maximum readiness wait defaults to 60000 ms after the BLE burst.
-Minimum delay must not exceed the timeout. A redundant legacy HDMI1
-request within 15 seconds of the wake macro completing is suppressed;
-a later explicit request is permitted. No active input is verified.
+Minimum delay must not exceed the timeout. No active input is verified.
 
 PowerOff during boot is deferred until the control port is available and
-cancels a queued HDMI macro. A refused TCP connection while issuing
-PowerOff, outside boot, is logged without sending keys; it does not prove
-the projector is off. Other errors report the socket error. The plugin
+cancels a queued HDMI macro. A refused connection, unreachable host, or
+connection timeout during the PowerOff probe is logged as an unknown-state
+no-op; no power keys are sent and no shutdown history is created. Other errors
+are reported. The power-off probe allows three seconds for connection retries. The plugin
 tolerates individual failed BLE advertisements, retries one failed key
 release, and drops expired or released navigation repeats.
 
@@ -121,7 +118,16 @@ Derived from the MIT-licensed JMGON3Ult-MQTT-Remote ESP32 source. The [sanitized
 bytes are retained except for the example projector MAC. Local secret
 configuration and history are excluded. See LICENSE.
 
-Tests include virtual-clock/network fault simulation, real loopback TLS
-POLO pairing and HDMI frames through the worker, pin mismatch and reconnect,
-and TCP/Unix-datagram integration. Run the upstream host tests for this plugin:
+Tests cover virtual-clock/network faults, startup identity generation, real
+loopback TLS pairing, authenticated HDMI and ping traffic through the daemon,
+pin mismatch, deadlines, and TCP/Unix-datagram integration. The proprietary
+port-9005 Left (0x15), Back (0x04), and Home (0x03) were manually verified
+by the contributor, independent of this build. Home uses a 100ms press and
+keeps the same connection open for 1s after release; Left supports repeat.
+A 3s wake after shutdown failed on hardware (occasionally requiring the
+physical remote), whereas 10s worked. General operation of v0.3.3 was
+confirmed on the physical projector, including Home/Back and both HDMI
+commands in a custom layout. Controlled measurements of the new 15s grace
+and long standby remain outstanding. Run the upstream
+host tests for this plugin:
 `PLUGINS=jmgo-n3-ultimate scripts/run_host_tests.sh`.

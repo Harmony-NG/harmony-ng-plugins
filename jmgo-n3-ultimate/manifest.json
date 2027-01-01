@@ -1,7 +1,7 @@
 {
   "id": "jmgo-n3-ultimate",
   "name": "JMGO N3 Ultimate (BLE + LAN)",
-  "version": "0.3.1",
+  "version": "0.3.3",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "ChronosWing",
@@ -9,8 +9,7 @@
   "entrypoint": "bin/jmgo",
   "files": [
     "manifest.json",
-    "bin/jmgo",
-    "bin/LICENSE"
+    "bin/jmgo"
   ],
   "device_definition": {
     "device_type": "jmgo_n3_ultimate",
@@ -27,12 +26,6 @@
         "label": "Projector Bluetooth MAC (adb shell settings get secure bluetooth_address)",
         "type": "string",
         "placeholder": "AA:BB:CC:DD:EE:FF"
-      },
-      {
-        "key": "auto_hdmi1",
-        "label": "After cold wake, run legacy Google TV home-screen HDMI1 macro",
-        "type": "boolean",
-        "default": false
       },
       {
         "key": "boot_timeout_ms",

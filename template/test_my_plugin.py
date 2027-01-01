@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Host test of the template: a fake device (HTTP on 127.0.0.1:18081) and the Hub's datagrams.
-Copy it with the template; scripts/fake_ws.py has the Plugin helper and a fake WebSocket TV.
+Copy it with the template; scripts/fake_hub.py plays the Hub, scripts/fake_ws.py has a fake WebSocket TV.
 Built with -DBURST_MS=3000 (scripts/run_host_tests.sh).
 Usage: test_my_plugin.py <binary> <work dir>"""
-import http.server, json, os, queue, socket, sys, threading, time
+import http.server, json, os, queue, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
-from fake_ws import Plugin, check, failures  # noqa: E402
+from fake_hub import Hub, check, check_rules, failures  # noqa: E402
 
 BIN, WORK = sys.argv[1], sys.argv[2]
+MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manifest.template.json')  # yours: manifest.json
 keys = queue.Queue()
 
 
 class Device(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         keys.put(self.path)
-        self.send_response(200)
+        self.send_response(404 if 'Refused' in self.path else 200)
         self.send_header('Content-Length', '0')
         self.end_headers()
 
@@ -37,11 +38,18 @@ def device(port):
 
 
 device(18081)
-p = Plugin(BIN, WORK, 'my-plugin', {'HARMONY_EVENTS': 'config_changed,command_sent:all'})
 cfg = {'host': '127.0.0.1', 'port': 18081}
+check_rules(BIN, WORK, MANIFEST, cfg, 'Home', seen=key, once='Home', hold='VolumeUp')
+p = Hub(BIN, WORK, MANIFEST, cfg, {'HARMONY_EVENTS': 'config_changed,command_sent:all'})
 try:
-    p.send('Home', config=cfg)
-    check('tap Home -> POST /key/Home', key() == '/key/Home')
+    r = p.reply(p.send('Home'))
+    check('tap Home -> POST /key/Home, and the reply "ok"', key() == '/key/Home' and r and r['ok'])
+    r = p.reply(p.send('Refused'))
+    check('a key the device refuses -> "ok": false', key() == '/key/Refused' and r and not r['ok'])
+    p.send('Home', config=dict(cfg, port=18082))  # nobody answers there
+    check('no answer from the device -> no reply', p.read(2.0) is None)
+    p.send('PowerOn', config=dict(cfg, port=18082, mac='02:00:00:00:00:01'))
+    check('PowerOn of a device that is off -> no reply, it may wake', p.read(2.0) is None and p.logged('Wake-on-LAN sent'))
     for a in ('press', 'repeat', 'release'):
         p.send('Home', a, config=cfg)
     check('held Home -> once', key() == '/key/Home' and key(0.4) is None)
@@ -54,11 +62,7 @@ try:
     check('pairing: device found', st and st['ok'] and st['stage'] == 'done')
     key()  # the pairing's GET /
 
-    def event(name, data):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        s.sendto(json.dumps({'event': name, 'data': data}, separators=(',', ':')).encode(), p.sock)
-        s.close()
-
+    event = p.event
     p.send('Home', device_id='7', config=cfg)  # the plugin's device is 7
     key()
     sent = {'device': '7', 'command': 'Home', 'transport': 'ir', 'action': 'tap', 'config': cfg}
@@ -109,7 +113,7 @@ finally:
     rc = p.stop()
 check('stops on SIGTERM', rc == 0)
 check('HARMONY_EVENTS is read', not p.logged('sends no events'))
-p = Plugin(BIN, WORK + '_none', 'my-plugin', {'HARMONY_EVENTS': 'command_sent_x,x_command_sent'})
+p = Hub(BIN, WORK + '_none', MANIFEST, cfg, {'HARMONY_EVENTS': 'command_sent_x,x_command_sent'})
 p.stop()
 check('an event of a similar name is not the one', p.logged('sends no events'))
 print('template: %s' % ('all passed' if not failures else '%d FAILED' % len(failures)))

@@ -44,6 +44,11 @@
 #define PROBE_INTERVAL_MS 1000
 #define PROBE_CONNECT_MS 1000
 #define PROBE_SUCCESSES 2
+#define RECENT_OFF_MS 30000
+#define SHUTDOWN_GRACE_MS 15000
+#define HOME_HOLD_MS 100
+#define HOME_CLOSE_MS 1000
+#define OFF_HISTORY_MAX 8
 #ifndef TCP_MS
 #define TCP_MS 3000
 #endif
@@ -52,13 +57,13 @@
 #endif
 #define NAV_MAX 4
 #define MSG_MAX 4096
-typedef enum { NONE, WAKE, ON, OFF, HDMI, MENU, UP, DOWN, RIGHT, OK } Command;
+typedef enum { NONE, WAKE, ON, OFF, HDMI, MENU, UP, DOWN, RIGHT, OK, LEFT, BACK, HOME } Command;
 typedef struct {
     char id[32], device[64], host[64];
     struct sockaddr_in address;
     uint8_t mac[6];
     unsigned boot_timeout_ms, boot_min_ms;
-    bool auto_hdmi, repeat;
+    bool repeat;
     Command cmd;
     uint64_t queued;
 } Job;
@@ -66,22 +71,24 @@ typedef struct { uint8_t key; unsigned after; } Tap;
 static const Tap hdmi[] = {{0x16,300},{0x16,300},{0x16,300},{0x16,2300},
     {0x17,2000},{0x14,300},{0x17,2000},{0x14,300},{0x17,0}};
 static const Tap off[] = {{0xdb,250},{0x14,250},{0x17,0}};
-typedef enum { IDLE, PRE_ON, PRE_OFF, ADV, BOOT, PRESS, HOLD, RELEASE, AFTER } Phase;
+typedef enum { IDLE, WAIT_SHUTDOWN, PRE_ON, PRE_OFF, ADV, BOOT, PRESS, HOLD, RELEASE, AFTER } Phase;
 static struct {
     Phase phase;
-    Job job, pending, deferred_hdmi;
-    bool cancel, pending_off, pressed, want_hdmi, explicit_hdmi;
+    Job job, pending, pending_wake, deferred_hdmi;
+    bool cancel, pending_off, wake_queued, pressed, explicit_hdmi;
     const Tap *steps;
     Tap single;
     unsigned count, step, adv_index, adv_ok, ready_count, release_retries;
     uint64_t due, wake_start, net_deadline, boot_start, boot_deadline;
-    int net;
+    int net, home_net;
     uint8_t packet[10];
     size_t packet_len, sent;
     bool connecting;
-} s = {.net=-1};
-static Job nav[NAV_MAX], last_auto_hdmi;
-static uint64_t last_auto_until;
+} s = {.net=-1,.home_net=-1};
+static Job nav[NAV_MAX];
+/* A reachable listener can outlive a shutdown. Track submitted final power
+ * keys per projector, not a global guessed power state. */
+static struct { Job target; uint64_t sent_at; bool valid; } recent_off[OFF_HISTORY_MAX];
 static unsigned nav_count;
 static volatile sig_atomic_t running = 1;
 static int ipc = -1;
@@ -92,7 +99,7 @@ static uint64_t now_ms(void) {
     return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
 }
 static void on_signal(int sig) { (void)sig; running=0; }
-static const char *names[]={"None","Wake","PowerOn","PowerOff","LegacyInputHdmi1","PowerMenu","Up","Down","Right","OK"};
+static const char *names[]={"None","Wake","PowerOn","PowerOff","LegacyInputHdmi1","PowerMenu","Up","Down","Right","OK","Left","Back","Home"};
 static int unix_send(const char *path, const char *msg) {
     if (!path || !*path || strlen(path)>=sizeof(((struct sockaddr_un *)0)->sun_path)) return -1;
     struct sockaddr_un a={.sun_family=AF_UNIX};
@@ -145,7 +152,7 @@ static bool uint_field(const char *o,const char *key,unsigned lo,unsigned hi,uns
     *out=n;return true;
 }
 static bool config(const char *o,Job *j) {
-    unsigned port=9005;char host[254],mac[32],flag[16],ip_text[16];
+    unsigned port=9005;char host[254],mac[32],ip_text[16];
     if(!value(o,"host",host,sizeof(host))||(!host[0]&&!value(o,"ip_address",host,sizeof(host)))||
        !host[0]||!value(o,"mac",mac,sizeof(mac))||!mac_parse(mac,j->mac)||
        !uint_field(o,"boot_timeout_ms",2000,180000,BOOT_TIMEOUT_MS,&j->boot_timeout_ms)||
@@ -163,12 +170,7 @@ static bool config(const char *o,Job *j) {
     if(ip==0||ip==UINT32_MAX||(ip>>28)>=14)return false;
     if(strlen(host)<sizeof(j->host))memcpy(j->host,host,strlen(host)+1);
     j->address.sin_family=AF_INET;j->address.sin_port=htons((uint16_t)port);
-    j->auto_hdmi=false;
-    if(present(o,"auto_hdmi1")){
-        if(!value(o,"auto_hdmi1",flag,sizeof(flag)))return false;
-        if(!strcmp(flag,"true")||!strcmp(flag,"1"))j->auto_hdmi=true;
-        else if(strcmp(flag,"false")&&strcmp(flag,"0"))return false;
-    }
+    /* Legacy auto_hdmi1 is deliberately ignored. */
     return true;
 }
 static Command command(const char *v) {
@@ -178,10 +180,27 @@ static Command command(const char *v) {
     if(!strcasecmp(v,"Enter")||!strcasecmp(v,"Select"))return OK;
     return NONE;
 }
-static bool is_nav(Command c) { return c==UP||c==DOWN||c==RIGHT||c==OK; }
+static bool is_nav(Command c) { return c==UP||c==DOWN||c==RIGHT||c==LEFT||c==BACK||c==HOME||c==OK; }
 static bool same_target(const Job *a,const Job *b) {
     return !strcmp(a->device,b->device)&&a->address.sin_addr.s_addr==b->address.sin_addr.s_addr&&
         a->address.sin_port==b->address.sin_port&&!memcmp(a->mac,b->mac,6);
+}
+static uint64_t off_until(const Job *j,unsigned duration) {
+    uint64_t now=now_ms();
+    for(unsigned i=0;i<OFF_HISTORY_MAX;i++)
+        if(recent_off[i].valid&&now-recent_off[i].sent_at<duration&&same_target(j,&recent_off[i].target))
+            return recent_off[i].sent_at+duration;
+    return 0;
+}
+static bool recently_off(const Job *j) {return off_until(j,RECENT_OFF_MS)!=0;}
+static bool waking(Command c) {return c==ON||c==WAKE;}
+static void record_off(const Job *j) {
+    unsigned slot=0;
+    for(unsigned i=0;i<OFF_HISTORY_MAX;i++){
+        if(recent_off[i].valid&&same_target(j,&recent_off[i].target)){slot=i;break;}
+        if(!recent_off[i].valid||(recent_off[slot].valid&&recent_off[i].sent_at<recent_off[slot].sent_at))slot=i;
+    }
+    recent_off[slot].target=*j;recent_off[slot].sent_at=now_ms();recent_off[slot].valid=true;
 }
 static bool fd_nonblock(int fd);
 /* One isolated TLS worker and a bounded command queue. Parent never waits for TLS. */
@@ -190,6 +209,8 @@ typedef struct { RemoteRequest req; Job job; bool pairing,automatic; } RemoteJob
 static RemoteJob rq[RQ_MAX], remote_active;
 static unsigned rq_count;
 static bool remote_busy;
+static bool remote_initializing __attribute__((unused));
+static uint64_t remote_retry_at __attribute__((unused));
 static int remote_fd=-1;
 static pid_t remote_pid __attribute__((unused))=-1;
 static uint64_t remote_deadline __attribute__((unused));
@@ -203,12 +224,9 @@ static bool remote_host(char *out,const char *in) {
     out[n]=0;return true;
 }
 static RemoteKind remote_command(const char *v) {
-    if(!strcasecmp(v,"InputHdmi1")||!strcasecmp(v,"HDMI1"))return R_HDMI1;
-    if(!strcasecmp(v,"InputHdmi2")||!strcasecmp(v,"HDMI2"))return R_HDMI2;
+    if(!strcasecmp(v,"InputHdmi1")||!strcasecmp(v,"HDMI1")||!strcasecmp(v,"HDMI 1"))return R_HDMI1;
+    if(!strcasecmp(v,"InputHdmi2")||!strcasecmp(v,"HDMI2")||!strcasecmp(v,"HDMI 2"))return R_HDMI2;
     if(!strcasecmp(v,"Connect"))return R_CONNECT;
-    if(!strcasecmp(v,"Home"))return R_HOME;
-    if(!strcasecmp(v,"Back"))return R_BACK;
-    if(!strcasecmp(v,"Left"))return R_LEFT;
     return R_NONE;
 }
 static void remote_result(const RemoteJob *r,bool ok,const char *why) {
@@ -242,7 +260,7 @@ static void remote_stop(const char *why) {
         if(remote_active.pairing)pair_error(&remote_active.req,why);
         else remote_result(&remote_active,false,why);
     }
-    remote_busy=false;
+    remote_busy=false;remote_initializing=false;
 #ifndef JMGO_TEST_REMOTE
     if(remote_fd>=0)close(remote_fd);
     if(remote_pid>0){kill(remote_pid,SIGKILL);pid_t r=waitpid(remote_pid,NULL,WNOHANG);if(r==remote_pid||(r<0&&errno==ECHILD))remote_pid=-1;}
@@ -260,8 +278,7 @@ static void remote_cancel_host(const Job *j,const char *why) {
     }
     /* Close the authenticated session when shutting down even if it is idle.
        A request for another host is left alone. */
-    if((remote_busy&&!strcmp(remote_active.req.host,h))||
-       (!remote_busy&&!strcmp(remote_active.req.host,h)))remote_stop(why);
+    if(!remote_initializing&&!strcmp(remote_active.req.host,h))remote_stop(why);
 }
 static void remote_pump(void) {
 #ifndef JMGO_TEST_REMOTE
@@ -273,41 +290,78 @@ static void remote_pump(void) {
             if(remote_active.pairing)pair_error(&remote_active.req,"Remote worker exited");
             else remote_result(&remote_active,false,"remote worker exited");
         }
-        remote_busy=false;
+        if(remote_initializing){remote_retry_at=now_ms()+5000;fprintf(stderr,"remote identity worker exited during initialization\n");}
+        remote_busy=false;remote_initializing=false;
+    }
+    if(remote_initializing){
+        RemoteResult result;ssize_t n=recv(remote_fd,&result,sizeof(result),MSG_DONTWAIT);
+        if(n==(ssize_t)sizeof(result)&&result.status==REMOTE_OK){
+            remote_initializing=false;puts("[+] remote identity ready");
+        }else if(n>=0||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)){
+            fprintf(stderr,"remote identity initialization failed\n");
+            remote_stop("remote identity initialization failed");remote_retry_at=now_ms()+5000;
+        }
+        /* Key generation may take minutes on the Hub. No command deadline applies
+           to it, and PowerOff must never kill this worker while it is preparing. */
+        if(remote_initializing){
+            if(rq_count&&!rq[0].pairing&&now_ms()-rq[0].job.queued>185000){
+                remote_result(&rq[0],false,"remote command expired while initializing identity");
+                memmove(rq,rq+1,(--rq_count)*sizeof(*rq));
+            }
+            return;
+        }
     }
     if(remote_busy){
         RemoteResult result;ssize_t n=recv(remote_fd,&result,sizeof(result),MSG_DONTWAIT);
         if(n==(ssize_t)sizeof(result)){
-            if(!remote_active.pairing)remote_result(&remote_active,result.ok,result.ok?"TLS command submitted (input not verified)":"remote unavailable, not paired, or TLS write failed");
+            if(!remote_active.pairing){
+                const char *why;
+                switch(result.status){
+                    case REMOTE_OK:why="TLS command submitted (input not verified)";break;
+                    case REMOTE_NOT_PAIRED:why="Projector not paired; pair with JMGO first";break;
+                    case REMOTE_KEY_CHANGED:why="Projector key changed; pair again";break;
+                    case REMOTE_WRITE_FAILED:why="TLS write failed; delivery uncertain";break;
+                    case REMOTE_IDENTITY_FAILED:why="Remote identity unavailable";break;
+                    default:why="Remote connection unavailable or timed out";break;
+                }
+                remote_result(&remote_active,result.status==REMOTE_OK,why);
+            }
             remote_busy=false;
-        }else if(now_ms()>=remote_deadline|| (n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)||n==0){
+        }else if(now_ms()>=remote_deadline||(n<0&&errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)||n==0){
             remote_stop("remote worker timeout or disconnect");
         }
+    }
+    /* Prepare the identity at plugin startup, even if no TLS request exists.
+       Reap a dead child before starting a replacement. */
+    if(remote_fd<0){
+        if(remote_pid>0||now_ms()<remote_retry_at)return;
+        int pair[2];
+        if(socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair))goto spawn_fail;
+        pid_t owner=getpid();pid_t pid=fork();
+        if(pid==0){close(pair[0]);jmgo_remote_worker(pair[1],ipc,s.net>=0?s.net:s.home_net,owner);_exit(1);}
+        close(pair[1]);
+        if(pid<0){close(pair[0]);goto spawn_fail;}
+        remote_pid=pid;remote_fd=pair[0];
+        if(!fd_nonblock(remote_fd)){remote_stop("cannot configure remote worker");goto spawn_fail;}
+        remote_initializing=true;return;
     }
     if(remote_busy||!rq_count)return;
     if(!rq[0].pairing&&(s.phase!=IDLE||s.pending_off))return;
     if(!rq[0].pairing&&now_ms()-rq[0].job.queued>185000){remote_result(&rq[0],false,"remote command expired");memmove(rq,rq+1,(--rq_count)*sizeof(*rq));return;}
-    if(remote_fd<0){
-        if(remote_pid>0)return;
-        int pair[2];
-        if(socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair))goto spawn_fail;
-        pid_t owner=getpid();pid_t pid=fork();
-        if(pid==0){close(pair[0]);jmgo_remote_worker(pair[1],ipc,s.net,owner);_exit(1);}
-        close(pair[1]);
-        if(pid<0){close(pair[0]);goto spawn_fail;}
-        remote_pid=pid;remote_fd=pair[0];
-        fd_nonblock(remote_fd);
-    }
     remote_active=rq[0];memmove(rq,rq+1,(--rq_count)*sizeof(*rq));
     remote_active.req.deadline=now_ms()+25000;
-    remote_deadline=now_ms()+(remote_active.req.kind==R_PAIR_START?180000:30000);
+    remote_deadline=now_ms()+30000;
     if(send(remote_fd,&remote_active.req,sizeof(remote_active.req),MSG_DONTWAIT|MSG_NOSIGNAL)!=(ssize_t)sizeof(remote_active.req)){
         remote_busy=true;remote_stop("remote worker queue unavailable");return;
     }
     remote_busy=true;return;
 spawn_fail:
-    if(rq[0].pairing)pair_error(&rq[0].req,"Cannot start remote worker");else remote_result(&rq[0],false,"cannot start remote worker");
-    memmove(rq,rq+1,(--rq_count)*sizeof(*rq));
+    remote_retry_at=now_ms()+5000;
+    fprintf(stderr,"cannot start remote worker\n");
+    if(rq_count){
+        if(rq[0].pairing)pair_error(&rq[0].req,"Cannot start remote worker");else remote_result(&rq[0],false,"cannot start remote worker");
+        memmove(rq,rq+1,(--rq_count)*sizeof(*rq));
+    }
 #endif
 }
 static bool remote_pair(const char *buf,const char *action) {
@@ -319,6 +373,15 @@ static bool remote_pair(const char *buf,const char *action) {
         pair_error(&r.req,"Invalid pairing host or PIN");return true;
     }
     if(pin){for(unsigned i=0;i<6;i++)if(nibble(token[i])<0){pair_error(&r.req,"PIN must be hexadecimal");return true;}memcpy(r.req.pin,token,7);}
+#ifndef JMGO_TEST_REMOTE
+    /* The Hub's pairing HTTP request has a much shorter timeout than RSA
+       generation. Do not leave an abandoned pairing queued for minutes. */
+    if(remote_initializing||remote_fd<0){pair_error(&r.req,"Remote identity is initializing; wait for client key saved in plugin log");return true;}
+#endif
+    /* The worker publishes pairing status before returning its IPC result.
+       Queue a matching next pairing step if it arrives in that interval. */
+    if(remote_busy&&remote_active.req.kind==(pin?R_PAIR_START:R_PAIR_PIN)&&
+       !strcmp(remote_active.req.host,r.req.host)&&!rq_count){queue_remote(r);return true;}
     if(remote_busy||rq_count){pair_error(&r.req,"Remote worker busy; retry shortly");return true;}
     queue_remote(r);return true;
 }
@@ -332,8 +395,9 @@ static bool wake_send(unsigned i,const uint8_t mac[6]) {
     return unix_send(BT_SOCKET,cmd)==0;
 }
 static void close_net(void) {if(s.net>=0)close(s.net);s.net=-1;}
+static void close_home(void) {if(s.home_net>=0)close(s.home_net);s.home_net=-1;}
 static void done(bool ok,const char *reason) {
-    close_net();reply(&s.job,ok,reason);
+    close_net();close_home();reply(&s.job,ok,reason);
     if(s.explicit_hdmi&&!ok)reply(&s.deferred_hdmi,false,reason);
     if(s.job.cmd==ON||s.job.cmd==WAKE){
         if(!ok)remote_cancel_host(&s.job,"wake failed");
@@ -346,16 +410,18 @@ static void start_steps(const Tap *steps,unsigned count) {
     s.steps=steps;s.count=count;s.step=0;s.sent=0;s.release_retries=0;s.phase=PRESS;s.due=now_ms();
 }
 static void start(const Job *j) {
-    s.job=*j;s.cancel=false;s.pressed=false;s.sent=0;s.want_hdmi=j->cmd==ON&&j->auto_hdmi;s.explicit_hdmi=false;
+    s.job=*j;s.cancel=false;s.pressed=false;s.sent=0;s.explicit_hdmi=false;
     printf("[*] %s device=%s started\n",names[j->cmd],j->device);
+    uint64_t grace=waking(j->cmd)?off_until(j,SHUTDOWN_GRACE_MS):0;
+    if(grace){s.phase=WAIT_SHUTDOWN;s.due=grace;puts("[*] wake deferred until shutdown grace expires");return;}
     switch(j->cmd) {
         case ON:s.phase=PRE_ON;s.due=now_ms();break;
         case WAKE:s.phase=ADV;s.wake_start=s.due=now_ms();s.adv_index=s.adv_ok=0;break;
         case HDMI:start_steps(hdmi,sizeof(hdmi)/sizeof(*hdmi));break;
         case OFF:s.phase=PRE_OFF;s.due=now_ms();break;
         default:
-            s.single=(Tap){j->cmd==MENU?0xdb:j->cmd==UP?0x13:j->cmd==DOWN?0x14:j->cmd==RIGHT?0x16:0x17,
-              j->cmd==MENU?0:120};
+            s.single=(Tap){j->cmd==MENU?0xdb:j->cmd==UP?0x13:j->cmd==DOWN?0x14:j->cmd==RIGHT?0x16:j->cmd==LEFT?0x15:j->cmd==BACK?0x04:j->cmd==HOME?0x03:0x17,
+              j->cmd==MENU?0:j->cmd==HOME?HOME_CLOSE_MS:120};
             start_steps(&s.single,1);break;
     }
 }
@@ -379,14 +445,15 @@ static void probe_result(int err) {
     uint64_t now=now_ms();
     if(s.phase==PRE_ON){
         if(s.pending_off){done(true,"PowerOn superseded before wake");return;}
-        if(!err){if(s.explicit_hdmi&&!s.pending_off)start_steps(hdmi,sizeof(hdmi)/sizeof(*hdmi));else done(true,"TCP listener already reachable; wake and automatic HDMI skipped");return;}
+        if(!err&&!recently_off(&s.job)){if(s.explicit_hdmi&&!s.pending_off)start_steps(hdmi,sizeof(hdmi)/sizeof(*hdmi));else done(true,"TCP listener already reachable; wake skipped");return;}
         s.phase=ADV;s.wake_start=s.due=now;s.adv_index=s.adv_ok=0;
-        if(same_target(&s.job,&last_auto_hdmi))last_auto_until=0;
         return;
     }
     if(s.phase==PRE_OFF){
         if(!err)start_steps(off,sizeof(off)/sizeof(*off));
-        else if(err==ECONNREFUSED)done(true,"TCP listener refused connection; projector state unknown, no power keys sent");
+        else if(err==ECONNREFUSED||err==EHOSTUNREACH||err==ETIMEDOUT){
+            char msg[160];snprintf(msg,sizeof(msg),"TCP listener unavailable (%s); projector state unknown, no power keys sent",strerror(err));done(true,msg);
+        }
         else {char msg[128];snprintf(msg,sizeof(msg),"TCP power-off probe: %s",strerror(err));done(false,msg);}
         return;
     }
@@ -402,7 +469,7 @@ static void probe_result(int err) {
                 Job j=s.pending;
                 done(true,"wake complete; deferred PowerOff follows");s.pending_off=false;s.job=j;
                 start_steps(off,sizeof(off)/sizeof(*off));
-            }else if(s.want_hdmi)start_steps(hdmi,sizeof(hdmi)/sizeof(*hdmi));
+            }else if(s.explicit_hdmi)start_steps(hdmi,sizeof(hdmi)/sizeof(*hdmi));
             else done(true,"wake advertisements submitted; TCP reachable (UI state unknown)");
             return;
         }
@@ -414,7 +481,7 @@ static void probe_begin(void) {
     if(s.phase==BOOT&&now_ms()>=s.boot_deadline){probe_result(ETIMEDOUT);return;}
     s.net=socket(AF_INET,SOCK_STREAM,0);
     if(s.net<0||!fd_nonblock(s.net)){probe_result(errno?errno:EIO);return;}
-    s.net_deadline=now_ms()+PROBE_CONNECT_MS;
+    s.net_deadline=now_ms()+(s.phase==PRE_OFF?TCP_MS:PROBE_CONNECT_MS);
     if(s.phase==BOOT&&s.net_deadline>s.boot_deadline)s.net_deadline=s.boot_deadline;
     int r=connect(s.net,(struct sockaddr*)&s.job.address,sizeof(s.job.address));
     if(r==0){probe_result(0);return;}
@@ -433,6 +500,7 @@ static void network_fail(const char *why) {
 static void network_errno(const char *what,int err){char msg[160];snprintf(msg,sizeof(msg),"%s: %s",what,strerror(err));network_fail(msg);}
 static void net_begin(void) {
     packet_build(s.steps[s.step].key,s.phase==PRESS);
+    if(s.phase==RELEASE&&s.home_net>=0){s.net=s.home_net;s.home_net=-1;s.connecting=false;s.net_deadline=now_ms()+TCP_MS;return;}
     s.net=socket(AF_INET,SOCK_STREAM,0);
     if(s.net<0||!fd_nonblock(s.net)){network_errno("TCP socket failed",errno);return;}
     s.net_deadline=now_ms()+TCP_MS;
@@ -458,11 +526,14 @@ static void net_progress(void) {
     if(n<=0){network_errno("TCP write failed",n==0?EPIPE:errno);return;}
     s.sent+=(size_t)n;
     if(s.sent<s.packet_len)return;
-    close_net();
-    if(s.phase==PRESS){s.pressed=true;s.phase=HOLD;s.due=now_ms()+HOLD_MS;}
+    if(s.job.cmd==HOME){s.home_net=s.net;s.net=-1;}else close_net();
+    if(s.phase==PRESS){
+        if(s.job.cmd==OFF&&s.steps==off&&s.step+1==s.count)record_off(&s.job);
+        s.pressed=true;s.phase=HOLD;s.due=now_ms()+(s.job.cmd==HOME?HOME_HOLD_MS:HOLD_MS);}
     else {
+        if(s.job.cmd==OFF&&s.steps==off&&s.step+1==s.count)record_off(&s.job);
         s.pressed=false;
-        if(s.cancel){done(false,"cancelled after key release");return;}
+        if(s.cancel&&s.job.cmd!=HOME){done(false,"cancelled after key release");return;}
         s.phase=AFTER;s.due=now_ms()+s.steps[s.step].after;
     }
 }
@@ -483,19 +554,23 @@ static void advance(void) {
     }
     if(s.phase==IDLE){
         if(s.pending_off){Job j=s.pending;s.pending_off=false;start(&j);}
+        else if(s.wake_queued){Job j=s.pending_wake;s.wake_queued=false;start(&j);}
         else if(nav_count){
             Job j=nav[0];memmove(nav,nav+1,(--nav_count)*sizeof(*nav));
             if(now-j.queued>1000)reply(&j,false,"navigation expired");else start(&j);
         }
         return;
     }
-    if(s.cancel&&!s.pressed&&s.phase!=RELEASE){done(false,"cancelled by PowerOff");return;}
+    if(s.cancel&&!s.pressed&&s.phase!=RELEASE&&s.home_net<0){done(false,"cancelled by PowerOff");return;}
     if(now<s.due)return;
     switch(s.phase){
+        case WAIT_SHUTDOWN:
+            /* The earlier final power-off key was sent, even if port 9005 still answers. */
+            s.phase=ADV;s.wake_start=s.due=now;s.adv_index=s.adv_ok=0;break;
         case ADV:
             if(s.adv_index&&now-s.wake_start>=WAKE_MS){
                 if(!s.adv_ok)done(false,"all hub_btstack datagrams failed");
-                else if(s.job.cmd==ON||s.pending_off||s.want_hdmi)begin_boot();
+                else if(s.job.cmd==ON||s.pending_off||s.explicit_hdmi)begin_boot();
                 else done(true,"wake advertisements submitted (projector state unknown)");
             }else{
                 if(wake_send(s.adv_index,s.job.mac))s.adv_ok++;
@@ -508,7 +583,6 @@ static void advance(void) {
         case HOLD:s.phase=RELEASE;s.due=now;break;
         case AFTER:
             if(++s.step==s.count){
-                if(s.steps==hdmi&&s.job.cmd==ON){last_auto_hdmi=s.job;last_auto_until=now+15000;}
                 done(!s.cancel,s.cancel?"cancelled after key release":"TCP packets written (projector state unknown)");
             }
             else{s.sent=0;s.release_retries=0;s.phase=PRESS;s.due=now;}
@@ -518,25 +592,51 @@ static void advance(void) {
 }
 static void dispatch(Job *j,bool repeat) {
     j->queued=now_ms();j->repeat=repeat;
-    if(j->cmd==OFF&&same_target(j,&last_auto_hdmi))last_auto_until=0;
-    if(j->cmd==HDMI&&j->queued<last_auto_until&&same_target(j,&last_auto_hdmi)){
-        puts("[*] redundant HDMI request after wake macro suppressed");return;
+    if(j->cmd==OFF&&s.wake_queued&&same_target(j,&s.pending_wake)){
+        reply(&s.pending_wake,false,"deferred wake cancelled by PowerOff");s.wake_queued=false;
+        remote_cancel_host(j,"cancelled by PowerOff");
     }
-    if(s.phase==IDLE&&!s.pending_off&&!nav_count){if(j->cmd==OFF)remote_cancel_host(j,"cancelled by PowerOff");start(j);return;}
-    if(!s.pending_off&&same_target(j,&s.job)){
-        if((s.job.cmd==ON||s.job.cmd==WAKE)&&j->cmd==HDMI){
-            if(s.phase==PRE_ON||s.phase==ADV||s.phase==BOOT){s.want_hdmi=true;
+    if(s.phase==IDLE&&!s.pending_off&&!s.wake_queued&&!nav_count){
+        if(j->cmd==OFF){
+            remote_cancel_host(j,"cancelled by PowerOff");
+            if(off_until(j,SHUTDOWN_GRACE_MS)){
+                reply(j,true,"shutdown grace active; no additional power keys sent, projector state unknown");return;
+            }
+        }
+        start(j);return;
+    }
+    if(same_target(j,&s.job)){
+        if(waking(j->cmd)){
+            if(s.pending_off||s.job.cmd==OFF){
+                if(!s.wake_queued){s.pending_wake=*j;s.wake_queued=true;}
+                else if(j->cmd==ON)s.pending_wake.cmd=ON;
+                return;
+            }
+            if(waking(s.job.cmd)){
+                /* A PowerOn following an explicit Wake also needs the readiness wait. */
+                if(j->cmd==ON)s.job.cmd=ON;
+                return;
+            }
+        }
+        if(j->cmd==OFF&&s.phase==WAIT_SHUTDOWN){
+            remote_cancel_host(j,"cancelled by PowerOff");
+            done(false,"deferred wake cancelled by PowerOff");
+            reply(j,true,"shutdown grace active; no additional power keys sent, projector state unknown");return;
+        }
+        if(!s.pending_off&&waking(s.job.cmd)&&j->cmd==HDMI){
+            if(s.phase==WAIT_SHUTDOWN||s.phase==PRE_ON||s.phase==ADV||s.phase==BOOT){
                 if(!s.explicit_hdmi){s.deferred_hdmi=*j;s.explicit_hdmi=true;}
-                return;}
+                return;
+            }
             if(s.steps==hdmi)return;
         }
-        if(j->cmd==s.job.cmd&&(j->cmd==ON||j->cmd==WAKE||j->cmd==OFF||j->cmd==HDMI))return;
+        if(j->cmd==s.job.cmd&&(j->cmd==OFF||j->cmd==HDMI))return;
     }
     if(s.pending_off&&j->cmd==OFF&&same_target(j,&s.pending))return;
     if(j->cmd==OFF&&same_target(j,&s.job)&&s.job.cmd!=OFF&&!s.pending_off){
         remote_cancel_host(j,"cancelled by PowerOff");
         clear_nav("cancelled by PowerOff");s.pending=*j;s.pending_off=true;
-        if(s.phase==ADV||s.phase==BOOT){s.want_hdmi=false;
+        if(s.phase==ADV||s.phase==BOOT){
             if(s.explicit_hdmi){reply(&s.deferred_hdmi,false,"cancelled by PowerOff");s.explicit_hdmi=false;}
             return;}
         if(s.phase!=PRE_ON)s.cancel=true;
@@ -572,19 +672,20 @@ static void receive(void) {
     if(rk!=R_NONE){
         if(repeat||!strcmp(action,"release"))return;
         if(!config(cfg,&j)){remote_result(&(RemoteJob){.req={.kind=rk},.job=j},false,"invalid projector configuration");return;}
-        if(s.pending_off||(s.phase!=IDLE&&s.job.cmd==OFF)){
+        if((s.pending_off||(s.phase!=IDLE&&s.job.cmd==OFF))&&
+           !(s.wake_queued&&same_target(&j,&s.pending_wake)&&(rk==R_HDMI1||rk==R_HDMI2))){
             remote_result(&(RemoteJob){.req={.kind=rk},.job=j},false,"power-off in progress");return;
         }
         remote_enqueue(&j,rk,false);return;
     }
     if(repeat){
-        if(!is_nav(j.cmd)||j.cmd==OK)return;
+        if(!is_nav(j.cmd)||j.cmd==OK||j.cmd==HOME||j.cmd==BACK)return;
         if(value(buf,"ts",ts,sizeof(ts))&&ts[0]){
             uint64_t t=strtoull(ts,NULL,10),now=now_ms();
             if(t&&now>t&&now-t>1000)return;
         }
     }
-    if(!config(cfg,&j)){reply(&j,false,"invalid host/MAC/boot timeout/auto HDMI configuration");return;}
+    if(!config(cfg,&j)){reply(&j,false,"invalid host/MAC/boot timeout configuration");return;}
     if(!strcmp(action,"release")){
         for(unsigned i=0;i<nav_count;){
             if(nav[i].repeat&&nav[i].cmd==j.cmd&&same_target(&nav[i],&j))
@@ -596,9 +697,9 @@ static void receive(void) {
     dispatch(&j,repeat);
 }
 static int wait_ms(void) {
-    if(s.phase==IDLE)return s.pending_off||nav_count?0:100;
+    if(s.phase==IDLE)return s.pending_off||s.wake_queued||nav_count?0:100;
     uint64_t now=now_ms(), due=s.net>=0?s.net_deadline:s.due;
-    if(s.cancel&&!s.pressed&&s.net<0&&s.phase!=RELEASE)return 0;
+    if(s.cancel&&!s.pressed&&s.net<0&&s.phase!=RELEASE&&s.home_net<0)return 0;
     return due<=now?0:due-now>100?100:(int)(due-now);
 }
 int main(int argc,char **argv) {
@@ -631,6 +732,7 @@ int main(int argc,char **argv) {
     }
     if(s.phase!=IDLE)done(false,"plugin stopping");
     if(s.pending_off)reply(&s.pending,false,"plugin stopping");
+    if(s.wake_queued)reply(&s.pending_wake,false,"plugin stopping");
     clear_nav("plugin stopping");
     remote_stop("plugin stopping");
     close(ipc);unlink(path);return 0;

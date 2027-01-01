@@ -6,6 +6,23 @@ int main(int argc,char **argv){
     signal(SIGPIPE,SIG_IGN);
     if(argc<2)return 2;
     if(!strcmp(argv[1],"init"))return prepare_identity()!=0;
+    if(!strcmp(argv[1],"fuzz")){
+        uint32_t state=0x9a73f17bu;
+        unsigned char buf[256];
+        for(unsigned i=0;i<250000;i++){
+            size_t n=i%sizeof(buf);
+            for(size_t k=0;k<n;k++){state^=state<<13;state^=state>>17;state^=state<<5;buf[k]=(unsigned char)state;}
+            const unsigned char *p=buf,*data;int field,wire;uint64_t val;
+            while(p<buf+n){
+                const unsigned char *next=read_field(p,buf+n,&field,&wire,&val,&data);
+                if(!next)break;
+                assert(next>p&&next<=buf+n);p=next;
+            }
+            (void)parse_remote_start(buf,n);
+            (void)is_polo_status_ok(buf,n);
+        }
+        puts("PASS 250000 deterministic parser inputs");return 0;
+    }
     if(!strcmp(argv[1],"unit")){
         unsigned char packet[256];
         const char *a=jmgo_hdmi_uri(1),*b=jmgo_hdmi_uri(2);
@@ -28,11 +45,12 @@ int main(int argc,char **argv){
     if(!strcmp(argv[1],"worker-control")){
         int f[2];assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,f));pid_t owner=getpid(),pid=fork();assert(pid>=0);
         if(!pid){close(f[0]);jmgo_remote_worker(f[1],-1,-1,owner);}
-        close(f[1]);int ok=1;
+        close(f[1]);int ok=1;RemoteResult ready;
+        assert(recv(f[0],&ready,sizeof(ready),0)==sizeof(ready)&&ready.status==REMOTE_OK);
         for(int i=2;i<argc;i++){
             r.kind=atoi(argv[i])==1?R_HDMI1:R_HDMI2;r.deadline=mono_ms()+6000;
             assert(send(f[0],&r,sizeof(r),0)==sizeof(r));RemoteResult result;
-            if(recv(f[0],&result,sizeof(result),0)!=sizeof(result)||!result.ok){ok=0;break;}
+            if(recv(f[0],&result,sizeof(result),0)!=sizeof(result)||result.status!=REMOTE_OK){ok=0;break;}
         }
         close(f[0]);waitpid(pid,NULL,0);return !ok;
     }

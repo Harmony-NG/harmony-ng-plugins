@@ -299,12 +299,17 @@ static int generate_identity(void) {
 }
 
 static int read_blob(const char *path, unsigned char *buf, size_t cap, size_t *len) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return -1;
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)){close(fd);return -1;}
+    FILE *f=fdopen(fd,"rb");
+    if(!f){close(fd);return -1;}
     size_t n = fread(buf, 1, cap, f);
     int more = fgetc(f) != EOF;
+    int failed=ferror(f);
     fclose(f);
-    if (n == 0 || more) return -1;
+    if (n == 0 || more || failed) return -1;
     *len = n;
     return 0;
 }
@@ -312,12 +317,19 @@ static int read_blob(const char *path, unsigned char *buf, size_t cap, size_t *l
 static int write_blob(const char *path, const unsigned char *buf, size_t len, mode_t mode) {
     char tmp[160];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
-    ssize_t w = write(fd, buf, len);
-    fsync(fd);
-    close(fd);
-    if (w != (ssize_t)len || rename(tmp, path) != 0) {
+    size_t written=0;
+    int failed=fchmod(fd,mode & 0600);
+    while(!failed&&written<len){
+        ssize_t w=write(fd,buf+written,len-written);
+        if(w<0&&errno==EINTR)continue;
+        if(w<=0){failed=1;break;}
+        written+=(size_t)w;
+    }
+    if(fsync(fd)!=0)failed=1;
+    if(close(fd)!=0)failed=1;
+    if(failed||rename(tmp,path)!=0){
         unlink(tmp);
         return -1;
     }
@@ -338,7 +350,13 @@ static void make_data_dir(void) {
 static int load_identity(void) {
     if (read_blob(ATV_DATA_DIR "/key.der", s_key, sizeof(s_key), &s_key_len) == 0 &&
         read_blob(ATV_DATA_DIR "/cert.der", s_cert, sizeof(s_cert), &s_cert_len) == 0) {
-        return 0;
+        int fd=open(ATV_DATA_DIR "/key.der",O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+        if(fd<0)return -1;
+        struct stat st;
+        int failed=fstat(fd,&st)||!S_ISREG(st.st_mode)||
+            ((st.st_mode&0777)!=0600&&fchmod(fd,0600));
+        close(fd);
+        return failed?-1:0;
     }
     printf("[*] jmgo-tv: generating this Hub's %d-bit client key (one time, may take minutes)...\n", ATV_KEY_BITS);
     if (generate_identity() != 0) {
@@ -624,12 +642,13 @@ static int tv_fingerprint(const permissive_x509_context *px, char hex[65]) {
     for(unsigned i=0;i<32;i++) snprintf(hex+2*i,3,"%02x",digest[i]);
     return 0;
 }
-static int check_tv_pin(const char *host, const permissive_x509_context *px) {
+static RemoteStatus check_tv_pin(const char *host, const permissive_x509_context *px) {
     char path[160], expected[65], actual[65]; size_t len;
     tv_pin_path(host,path,sizeof(path));
-    if(tv_fingerprint(px,actual)||read_blob(path,(unsigned char*)expected,64,&len)||len!=64) return -1;
+    if(read_blob(path,(unsigned char*)expected,64,&len)||len!=64)return REMOTE_NOT_PAIRED;
+    if(tv_fingerprint(px,actual))return REMOTE_UNAVAILABLE;
     expected[64]=0;
-    return strcmp(expected,actual)==0?0:-1;
+    return strcmp(expected,actual)==0?REMOTE_OK:REMOTE_KEY_CHANGED;
 }
 static int has_pin(const char *host) {
     char path[160], buf[64]; size_t len;
@@ -661,7 +680,7 @@ static int ctl_socket(const struct in_addr *ip) {
 }
 
 /* The TLS session and its first messages on a connected socket, which it takes over */
-static int ctl_open_session(const char *host, int fd) {
+static RemoteStatus ctl_open_session(const char *host, int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK);
 
     struct timeval rtv = { .tv_sec = 1, .tv_usec = 500000 };
@@ -703,34 +722,31 @@ static int ctl_open_session(const char *host, int fd) {
      */
     unsigned char tmp[2048];
     int r = read_delimited_msg(&s_ctl.ioc, tmp, sizeof(tmp));
-    if (r < 0) {
-        ctl_disconnect(NULL);
-        return -1;
+    RemoteStatus pin=check_tv_pin(host,&s_ctl.px509);
+    if(pin==REMOTE_KEY_CHANGED||pin==REMOTE_NOT_PAIRED){
+        ctl_disconnect("projector pairing key mismatch");return pin;
     }
-
-    if (check_tv_pin(host, &s_ctl.px509) != 0) { ctl_disconnect("pairing key mismatch"); return -1; }
+    if(r<0||pin!=REMOTE_OK){ctl_disconnect(NULL);return REMOTE_UNAVAILABLE;}
     if (br_sslio_write_all(&s_ctl.ioc, s_remote_configure, sizeof(s_remote_configure)) != 0 ||
         br_sslio_flush(&s_ctl.ioc) != 0) {
         ctl_disconnect(NULL);
-        return -1;
+        return REMOTE_UNAVAILABLE;
     }
 
     r = read_delimited_msg(&s_ctl.ioc, tmp, sizeof(tmp));
     if (r < 0) {
         ctl_disconnect(NULL);
-        return -1;
+        return REMOTE_UNAVAILABLE;
     }
 
     if (br_sslio_write_all(&s_ctl.ioc, s_remote_set_active, sizeof(s_remote_set_active)) != 0 ||
         br_sslio_flush(&s_ctl.ioc) != 0) {
         ctl_disconnect(NULL);
-        return -1;
+        return REMOTE_UNAVAILABLE;
     }
 
-    if (check_tv_pin(host, &s_ctl.px509) != 0) {
-        ctl_disconnect(NULL);
-        return -1;
-    }
+    pin=check_tv_pin(host,&s_ctl.px509);
+    if(pin!=REMOTE_OK){ctl_disconnect(NULL);return pin;}
 
     s_ctl.connected = 1;
     s_ctl.connected_ms = s_ctl.last_rx_ms = mono_ms();
@@ -740,21 +756,21 @@ static int ctl_open_session(const char *host, int fd) {
     /* The TV's MAC, for Wake-on-LAN when it is off the network later */
     make_data_dir();
     printf("[+] jmgo-tv: Control session connected to %s:%d\n", host, ATV_PORT_CONTROL);
-    return 0;
+    return REMOTE_OK;
 }
 
 static int valid_ip(struct in_addr ip){uint32_t n=ntohl(ip.s_addr);return n!=0&&n!=UINT32_MAX&&(n>>28)<14;}
-static int ctl_connect_once(const char *host) {
+static RemoteStatus ctl_connect_once(const char *host) {
     struct in_addr ip;
-    if (plg_resolve_ipv4(host, &ip) != 0||!valid_ip(ip)) return -1;
+    if (plg_resolve_ipv4(host, &ip) != 0||!valid_ip(ip)) return REMOTE_UNAVAILABLE;
     int fd = ctl_socket(&ip);
-    if (fd < 0) return -1;
+    if (fd < 0) return REMOTE_UNAVAILABLE;
     struct pollfd p = { .fd = fd, .events = POLLOUT };
     int so_err = 0;
     socklen_t slen = sizeof(so_err);
     if (poll(&p, 1, 1500) <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
         close(fd);
-        return -1;
+        return REMOTE_UNAVAILABLE;
     }
     return ctl_open_session(host, fd);
 }
@@ -1210,55 +1226,59 @@ static int prepare_identity(void) {
     if(identity_ready)return 0;
     int r=load_identity(); if(r<0)return -1;identity_ready=1;return 0;
 }
-static int remote_open(const char *host, uint64_t deadline) {
-    if(!identity_ready||!has_pin(host))return -1;
+static RemoteStatus remote_open(const char *host, uint64_t deadline) {
+    if(!identity_ready)return REMOTE_IDENTITY_FAILED;
+    if(!has_pin(host))return REMOTE_NOT_PAIRED;
     if(s_ctl.connected&&!strcmp(s_ctl.host,host)) {
         io_deadline=mono_ms()+1500;
-        if(!ctl_read_pending())return 0;
+        if(io_deadline>deadline)io_deadline=deadline;
+        if(!ctl_read_pending())return REMOTE_OK;
     }
     ctl_disconnect("new connection");
-    do {
+    while(mono_ms()<deadline){
         io_deadline=mono_ms()+5000;
         if(io_deadline>deadline)io_deadline=deadline;
-        if(!ctl_connect_once(host))return 0;
+        RemoteStatus status=ctl_connect_once(host);
+        if(status!=REMOTE_UNAVAILABLE)return status;
         if(mono_ms()+500>=deadline)break;
         usleep(500000);
-    }while(mono_ms()<deadline);
-    return -1;
+    }
+    return REMOTE_UNAVAILABLE;
 }
-static int remote_run(const RemoteRequest *r) {
+static RemoteStatus remote_run(const RemoteRequest *r) {
     io_deadline=mono_ms()+12000;
     if(r->kind==R_PAIR_START){
-        if(!identity_ready && (access(ATV_DATA_DIR "/key.der",R_OK)||access(ATV_DATA_DIR "/cert.der",R_OK))){
-            jmgo_pair_status("start","error","Creating private remote identity; retry after key creation completes",0,0,r->host);
-            return prepare_identity();
-        }
-        if(prepare_identity()){
-            jmgo_pair_status("start","error","Cannot load remote identity",0,0,r->host);return -1;
+        if(!identity_ready){
+            jmgo_pair_status("start","error","Cannot load remote identity",0,0,r->host);return REMOTE_IDENTITY_FAILED;
         }
         ctl_disconnect("pairing");
-        do_start_pair(r->host);return 0;
+        do_start_pair(r->host);return REMOTE_OK;
     }
     if(r->kind==R_PAIR_PIN){
         if(!s_polo.active||strcmp(s_polo.host,r->host)){
-            jmgo_pair_status("pin","error","No active pairing for this projector",0,0,r->host);return -1;
+            jmgo_pair_status("pin","error","No active pairing for this projector",0,0,r->host);return REMOTE_UNAVAILABLE;
         }
-        do_finish_pair(r->pin);return 0;
+        do_finish_pair(r->pin);return REMOTE_OK;
     }
-    if(s_polo.active && time(NULL)-s_polo.started_at<=90)return -1;
-    if(s_polo.active)polo_close();
-    if(!has_pin(r->host)||prepare_identity())return -1;
-    if(mono_ms()>=r->deadline||remote_open(r->host,r->deadline))return -1;
-    if(r->kind==R_CONNECT)return 0;
+    /* Pairing uses a separate TLS session. A pending PIN must not block
+       commands authenticated with an existing stored projector key. */
+    if(s_polo.active&&time(NULL)-s_polo.started_at>90)polo_close();
+    if(!identity_ready)return REMOTE_IDENTITY_FAILED;
+    if(!has_pin(r->host))return REMOTE_NOT_PAIRED;
+    if(mono_ms()>=r->deadline)return REMOTE_UNAVAILABLE;
+    RemoteStatus status=remote_open(r->host,r->deadline);
+    if(status!=REMOTE_OK)return status;
+    if(r->kind==R_CONNECT)return REMOTE_OK;
     unsigned char payload[256];size_t n=0;
     if(r->kind==R_HDMI1||r->kind==R_HDMI2)
         n=build_remote_app_link(payload,sizeof(payload),jmgo_hdmi_uri(r->kind==R_HDMI1?1:2));
     else if(r->kind==R_HOME||r->kind==R_BACK||r->kind==R_LEFT)
         n=build_remote_key_inject(payload,sizeof(payload),r->kind==R_HOME?3:r->kind==R_BACK?4:21,3);
-    if(!n||mono_ms()>=r->deadline)return -1;
+    if(!n||mono_ms()>=r->deadline)return REMOTE_UNAVAILABLE;
     io_deadline=mono_ms()+2000;
-    if(ctl_write_payload(payload,n)){ctl_disconnect("remote write failed; delivery uncertain");return -1;}
-    return 0;
+    if(io_deadline>r->deadline)io_deadline=r->deadline;
+    if(ctl_write_payload(payload,n)){ctl_disconnect("remote write failed; delivery uncertain");return REMOTE_WRITE_FAILED;}
+    return REMOTE_OK;
 }
 void jmgo_remote_worker(int fd, int parent_ipc, int parent_net,pid_t owner) {
     /* The parent owns native sockets. No external worker socket or other plugin state. */
@@ -1266,6 +1286,8 @@ void jmgo_remote_worker(int fd, int parent_ipc, int parent_net,pid_t owner) {
     if(prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=owner||owner==1)_exit(1);
     signal(SIGTERM,SIG_DFL);signal(SIGINT,SIG_DFL);signal(SIGPIPE,SIG_IGN);
     s_ctl.fd=s_polo.fd=-1;
+    RemoteResult ready={.status=prepare_identity()?REMOTE_IDENTITY_FAILED:REMOTE_OK};
+    if(send(fd,&ready,sizeof(ready),MSG_NOSIGNAL)!=(ssize_t)sizeof(ready)||ready.status!=REMOTE_OK)_exit(1);
     for(;;){
         struct pollfd p[2]={{.fd=fd,.events=POLLIN},{.fd=s_ctl.connected?s_ctl.fd:-1,.events=POLLIN}};
         int buffered=s_ctl.connected&&(br_ssl_engine_current_state(&s_ctl.sc.eng)&BR_SSL_RECVAPP);
@@ -1275,7 +1297,7 @@ void jmgo_remote_worker(int fd, int parent_ipc, int parent_net,pid_t owner) {
         if(p[0].revents&POLLIN){
             RemoteRequest r;ssize_t n=recv(fd,&r,sizeof(r),0);
             if(n!=(ssize_t)sizeof(r))break;
-            RemoteResult reply={.ok=remote_run(&r)==0};
+            RemoteResult reply={.status=remote_run(&r)};
             if(send(fd,&reply,sizeof(reply),MSG_NOSIGNAL)!=(ssize_t)sizeof(reply))break;
         }else if(buffered||p[1].revents){
             io_deadline=mono_ms()+1500;ctl_read_pending();

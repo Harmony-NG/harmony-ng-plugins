@@ -1688,16 +1688,16 @@ typedef struct {
     int active;
 } polo_session_t;
 
-static polo_session_t s_polo;
+static polo_session_t *s_polo;
 
 static void polo_close(void) {
-    if (s_polo.active || s_polo.fd >= 0) {
-        br_ssl_engine_close(&s_polo.sc.eng);
-        if (s_polo.fd >= 0) close(s_polo.fd);
-        s_polo.fd = -1;
-        s_polo.active = 0;
-        s_polo.host[0] = '\0';
+    if (!s_polo) return;
+    if (s_polo->active || s_polo->fd >= 0) {
+        br_ssl_engine_close(&s_polo->sc.eng);
+        if (s_polo->fd >= 0) close(s_polo->fd);
     }
+    free(s_polo);
+    s_polo = NULL;
 }
 
 static const uint8_t *strip_leading_zero(const uint8_t *data, size_t *len) {
@@ -1788,8 +1788,14 @@ static void do_start_pair(const char *host) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
 
-    memset(&s_polo.px509, 0, sizeof(s_polo.px509));
-    s_polo.px509.vtable = &px509_vtable;
+    s_polo = (polo_session_t *)calloc(1, sizeof(*s_polo));
+    if (!s_polo) {
+        write_status_file("start", "error", "Out of memory", 0, 0, host);
+        close(fd);
+        return;
+    }
+    s_polo->fd = -1;
+    s_polo->px509.vtable = &px509_vtable;
 
     br_x509_certificate chain[1];
     chain[0].data = s_cert;
@@ -1799,30 +1805,30 @@ static void do_start_pair(const char *host) {
     br_skey_decoder_init(&skdc);
     br_skey_decoder_push(&skdc, s_key, s_key_len);
 
-    init_bearssl_client_trimmed(&s_polo.sc);
-    br_ssl_engine_set_x509(&s_polo.sc.eng, &s_polo.px509.vtable);
-    br_ssl_engine_set_buffer(&s_polo.sc.eng, s_polo.iobuf, sizeof(s_polo.iobuf), 1);
+    init_bearssl_client_trimmed(&s_polo->sc);
+    br_ssl_engine_set_x509(&s_polo->sc.eng, &s_polo->px509.vtable);
+    br_ssl_engine_set_buffer(&s_polo->sc.eng, s_polo->iobuf, sizeof(s_polo->iobuf), 1);
 
     if (br_skey_decoder_last_error(&skdc) == 0 && br_skey_decoder_key_type(&skdc) == BR_KEYTYPE_RSA) {
         const br_rsa_private_key *sk = br_skey_decoder_get_rsa(&skdc);
-        br_ssl_client_set_single_rsa(&s_polo.sc, chain, 1, sk, br_rsa_pkcs1_sign_get_default());
+        br_ssl_client_set_single_rsa(&s_polo->sc, chain, 1, sk, br_rsa_pkcs1_sign_get_default());
     }
 
-    s_polo.fd = fd;
-    br_ssl_client_reset(&s_polo.sc, host, 0);
-    br_sslio_init(&s_polo.ioc, &s_polo.sc.eng, sock_read, &s_polo.fd, sock_write, &s_polo.fd);
+    s_polo->fd = fd;
+    br_ssl_client_reset(&s_polo->sc, host, 0);
+    br_sslio_init(&s_polo->ioc, &s_polo->sc.eng, sock_read, &s_polo->fd, sock_write, &s_polo->fd);
 
     /* 1. PairingRequest */
     printf("[*] android-tv: Sending PairingRequest...\n");
-    if (br_sslio_write_all(&s_polo.ioc, s_polo_pairing_request, sizeof(s_polo_pairing_request)) != 0 ||
-        br_sslio_flush(&s_polo.ioc) != 0) {
+    if (br_sslio_write_all(&s_polo->ioc, s_polo_pairing_request, sizeof(s_polo_pairing_request)) != 0 ||
+        br_sslio_flush(&s_polo->ioc) != 0) {
         write_status_file("start", "error", "Failed to write PairingRequest", 0, 0, host);
         polo_close();
         return;
     }
 
     unsigned char msg_buf[512];
-    int rlen = read_delimited_msg(&s_polo.ioc, msg_buf, sizeof(msg_buf));
+    int rlen = read_delimited_msg(&s_polo->ioc, msg_buf, sizeof(msg_buf));
     if (rlen <= 0 || !is_polo_status_ok(msg_buf, (size_t)rlen)) {
         write_status_file("start", "error", "PairingRequest rejected by device", 0, 0, host);
         polo_close();
@@ -1831,14 +1837,14 @@ static void do_start_pair(const char *host) {
 
     /* 2. Options */
     printf("[*] android-tv: Sending Options...\n");
-    if (br_sslio_write_all(&s_polo.ioc, s_polo_options, sizeof(s_polo_options)) != 0 ||
-        br_sslio_flush(&s_polo.ioc) != 0) {
+    if (br_sslio_write_all(&s_polo->ioc, s_polo_options, sizeof(s_polo_options)) != 0 ||
+        br_sslio_flush(&s_polo->ioc) != 0) {
         write_status_file("start", "error", "Failed to write Options", 0, 0, host);
         polo_close();
         return;
     }
 
-    rlen = read_delimited_msg(&s_polo.ioc, msg_buf, sizeof(msg_buf));
+    rlen = read_delimited_msg(&s_polo->ioc, msg_buf, sizeof(msg_buf));
     if (rlen <= 0 || !is_polo_status_ok(msg_buf, (size_t)rlen)) {
         write_status_file("start", "error", "Options rejected by device", 0, 0, host);
         polo_close();
@@ -1847,14 +1853,14 @@ static void do_start_pair(const char *host) {
 
     /* 3. Configuration */
     printf("[*] android-tv: Sending Configuration...\n");
-    if (br_sslio_write_all(&s_polo.ioc, s_polo_configuration, sizeof(s_polo_configuration)) != 0 ||
-        br_sslio_flush(&s_polo.ioc) != 0) {
+    if (br_sslio_write_all(&s_polo->ioc, s_polo_configuration, sizeof(s_polo_configuration)) != 0 ||
+        br_sslio_flush(&s_polo->ioc) != 0) {
         write_status_file("start", "error", "Failed to write Configuration", 0, 0, host);
         polo_close();
         return;
     }
 
-    rlen = read_delimited_msg(&s_polo.ioc, msg_buf, sizeof(msg_buf));
+    rlen = read_delimited_msg(&s_polo->ioc, msg_buf, sizeof(msg_buf));
     if (rlen <= 0 || !is_polo_status_ok(msg_buf, (size_t)rlen)) {
         write_status_file("start", "error", "Configuration rejected by device", 0, 0, host);
         polo_close();
@@ -1862,22 +1868,22 @@ static void do_start_pair(const char *host) {
     }
 
     printf("[+] android-tv: ConfigurationAck received! PIN should now be visible on TV screen.\n");
-    s_polo.active = 1;
-    s_polo.started_at = time(NULL);
-    strncpy(s_polo.host, host, sizeof(s_polo.host) - 1);
+    s_polo->active = 1;
+    s_polo->started_at = time(NULL);
+    strncpy(s_polo->host, host, sizeof(s_polo->host) - 1);
     write_status_file("start", "need_pin", "PIN displayed on TV screen", 1, 0, host);
 }
 
 static void do_finish_pair(const char *pin_code) {
-    if (!s_polo.active || s_polo.fd < 0) {
+    if (!s_polo || !s_polo->active || s_polo->fd < 0) {
         printf("[-] android-tv: No pairing session active\n");
         write_status_file("pin", "error", "No pairing session active", 0, 0, s_paired_host);
         return;
     }
 
-    if (time(NULL) - s_polo.started_at > 90) {
+    if (time(NULL) - s_polo->started_at > 90) {
         printf("[-] android-tv: Pairing session expired\n");
-        write_status_file("pin", "error", "Pairing session expired", 0, 0, s_polo.host);
+        write_status_file("pin", "error", "Pairing session expired", 0, 0, s_polo->host);
         polo_close();
         return;
     }
@@ -1893,7 +1899,7 @@ static void do_finish_pair(const char *pin_code) {
 
     if (strlen(clean_pin) != 6) {
         printf("[-] android-tv: Invalid PIN length %zu\n", strlen(clean_pin));
-        write_status_file("pin", "error", "PIN must be exactly 6 characters", 0, 0, s_polo.host);
+        write_status_file("pin", "error", "PIN must be exactly 6 characters", 0, 0, s_polo->host);
         polo_close();
         return;
     }
@@ -1901,7 +1907,7 @@ static void do_finish_pair(const char *pin_code) {
     for (int i = 0; i < 6; i++) {
         if (hex_nibble(clean_pin[i]) < 0) {
             printf("[-] android-tv: Invalid non-hex character in PIN '%s'\n", clean_pin);
-            write_status_file("pin", "error", "PIN must be hexadecimal", 0, 0, s_polo.host);
+            write_status_file("pin", "error", "PIN must be hexadecimal", 0, 0, s_polo->host);
             polo_close();
             return;
         }
@@ -1913,7 +1919,7 @@ static void do_finish_pair(const char *pin_code) {
     br_x509_decoder_push(&dec, s_cert, s_cert_len);
     const br_x509_pkey *cli_pk = br_x509_decoder_get_pkey(&dec);
     if (!cli_pk || cli_pk->key_type != BR_KEYTYPE_RSA) {
-        write_status_file("pin", "error", "Client key is not RSA", 0, 0, s_polo.host);
+        write_status_file("pin", "error", "Client key is not RSA", 0, 0, s_polo->host);
         polo_close();
         return;
     }
@@ -1923,13 +1929,13 @@ static void do_finish_pair(const char *pin_code) {
     size_t cli_elen = cli_pk->key.rsa.elen;
     const uint8_t *cli_e = strip_leading_zero(cli_pk->key.rsa.e, &cli_elen);
 
-    size_t srv_nlen = s_polo.px509.rsa_nlen;
-    const uint8_t *srv_n = strip_leading_zero(s_polo.px509.rsa_n, &srv_nlen);
-    size_t srv_elen = s_polo.px509.rsa_elen;
-    const uint8_t *srv_e = strip_leading_zero(s_polo.px509.rsa_e, &srv_elen);
+    size_t srv_nlen = s_polo->px509.rsa_nlen;
+    const uint8_t *srv_n = strip_leading_zero(s_polo->px509.rsa_n, &srv_nlen);
+    size_t srv_elen = s_polo->px509.rsa_elen;
+    const uint8_t *srv_e = strip_leading_zero(s_polo->px509.rsa_e, &srv_elen);
 
     if (srv_nlen == 0 || srv_elen == 0) {
-        write_status_file("pin", "error", "Server certificate key missing", 0, 0, s_polo.host);
+        write_status_file("pin", "error", "Server certificate key missing", 0, 0, s_polo->host);
         polo_close();
         return;
     }
@@ -1951,7 +1957,7 @@ static void do_finish_pair(const char *pin_code) {
 
     if (hash[0] != expected_first) {
         printf("[-] android-tv: Secret hash mismatch: got 0x%02X expected 0x%02X\n", hash[0], expected_first);
-        write_status_file("pin", "error", "Incorrect PIN code entered", 0, 0, s_polo.host);
+        write_status_file("pin", "error", "Incorrect PIN code entered", 0, 0, s_polo->host);
         polo_close();
         return;
     }
@@ -1971,23 +1977,23 @@ static void do_finish_pair(const char *pin_code) {
     memcpy(&secret_frame[11], hash, 32);
 
     printf("[*] android-tv: Sending SecretMessage with verified hash...\n");
-    if (br_sslio_write_all(&s_polo.ioc, secret_frame, sizeof(secret_frame)) != 0 ||
-        br_sslio_flush(&s_polo.ioc) != 0) {
-        write_status_file("pin", "error", "Failed to transmit secret challenge", 0, 0, s_polo.host);
+    if (br_sslio_write_all(&s_polo->ioc, secret_frame, sizeof(secret_frame)) != 0 ||
+        br_sslio_flush(&s_polo->ioc) != 0) {
+        write_status_file("pin", "error", "Failed to transmit secret challenge", 0, 0, s_polo->host);
         polo_close();
         return;
     }
 
     unsigned char msg_buf[512];
-    int rlen = read_delimited_msg(&s_polo.ioc, msg_buf, sizeof(msg_buf));
+    int rlen = read_delimited_msg(&s_polo->ioc, msg_buf, sizeof(msg_buf));
     if (rlen <= 0 || !is_polo_status_ok(msg_buf, (size_t)rlen)) {
-        write_status_file("pin", "error", "Device rejected PIN or Secret challenge", 0, 0, s_polo.host);
+        write_status_file("pin", "error", "Device rejected PIN or Secret challenge", 0, 0, s_polo->host);
         polo_close();
         return;
     }
 
     char target_host[64];
-    strncpy(target_host, s_polo.host, sizeof(target_host) - 1);
+    strncpy(target_host, s_polo->host, sizeof(target_host) - 1);
     target_host[sizeof(target_host) - 1] = '\0';
     polo_close();
 
@@ -2245,7 +2251,6 @@ static void extract_json_str(const char *buf, const char *key, char *out, size_t
  * ========================================================================= */
 int main(int argc, char **argv) {
     s_ctl.fd = -1;
-    s_polo.fd = -1;
     s_inv.fd = -1;
     (void)argc;
     (void)argv;
@@ -2320,7 +2325,7 @@ int main(int argc, char **argv) {
                 memset(s_listed, 0, sizeof(s_listed));
                 inv_start(&s_inv);
             }
-            state_session(s_down.keycode || (s_polo.active && time(NULL) - s_polo.started_at <= 90), pfd[3].revents);
+            state_session(s_down.keycode || (s_polo && s_polo->active && time(NULL) - s_polo->started_at <= 90), pfd[3].revents);
             report_waits = state_report(sfd);
         }
 

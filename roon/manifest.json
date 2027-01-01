@@ -1,7 +1,7 @@
 {
   "id": "roon",
-  "name": "Roon",
-  "version": "0.3.0",
+  "name": "Player for Roon",
+  "version": "0.3.2",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
   "author": "guyp2k",
