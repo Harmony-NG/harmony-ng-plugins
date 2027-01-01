@@ -16,7 +16,7 @@
 #include "../common/hub_devices.h"
 
 #define ID "roon"
-#define VERSION "0.3.2"
+#define VERSION "0.3.4"
 #define NET_TIMEOUT_MS 2000       /* connect, and any read or write of the connection */
 #ifndef ANSWER_MS
 #define ANSWER_MS 5000            /* an answer that Roon gives at once */

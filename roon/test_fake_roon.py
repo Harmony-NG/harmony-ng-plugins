@@ -291,6 +291,8 @@ r = roon.regs[0]
 check('on the path /api', roon.paths[0] == '/api')
 check('with what Roon requires', all(isinstance(r[k], str) and r[k] for k in ('extension_id', 'display_name', 'display_version', 'publisher', 'email')))
 check('named by its address, so that two Hubs can be told apart', r['display_name'] == 'Harmony Hub (127.0.0.1)')
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'manifest.json'), encoding='utf-8') as mf:
+    check('Roon is told the version of the manifest', r['display_version'] == json.load(mf)['version'])
 check('for the transport service, and lists and covers when Roon has them', r['required_services'] == ['com.roonlabs.transport:2'] and r['optional_services'] == ['com.roonlabs.browse:1', 'com.roonlabs.image:1'] and 'com.roonlabs.ping:1' in r['provided_services'])
 check('with no token the first time', 'token' not in r)
 check('the Hub hears that the zone is not there', hub.shows('7', available=False, power='unknown', playing=None, title=None))
