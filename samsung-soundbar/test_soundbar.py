@@ -267,7 +267,23 @@ def sound():
     check('SoundStandard: the same way, the equalizer is not touched', send('SoundStandard') is True and bar.soundMode == 'standard' and pressed() == 1 and bar.sets(t) == [])
     check('sound:<value>', send('sound:GAME') is True and bar.soundMode == 'game' and pressed() == 2)
     r = send('SoundMovie')
-    check('a mode it does not have: said after one round, and the mode is as before', says(r, 'does not have this sound mode') and pressed() == 4 and bar.soundMode == 'game')
+    check('a mode it does not have: said after two rounds, and the mode is as before', says(r, 'does not have this sound mode') and pressed() == 8 and bar.soundMode == 'game')
+    # a press that moves two modes (seen on a HW-Q900T)
+    bar.soundMode, bar.jump = 'standard', 1
+    check('the first press jumps over the wanted mode: found in the second round', send('SoundSurround') is True and bar.soundMode == 'surround' and pressed() == 4)
+    bar.soundMode, bar.jump = 'standard', 2
+    check('a later press does: the same', send('SoundGame') is True and bar.soundMode == 'game' and pressed() == 5)
+    # the sound is on the speakers of the TV: the key does nothing then (HW-Q900T)
+    bar.mode = 'hdmitvspeaker'
+    r = send('SoundAdaptive')
+    check('on the TV speakers: said at once (%.1f s), no key' % send.took, says(r, 'speakers of the TV') and send.took < 0.5 and pressed() == 0 and bar.soundMode == 'game')
+    check('in that mode already: fine there too', send('SoundGame') is True and pressed() == 0)
+    bar.mode = 'normal'
+    check('back from there: the key again', send('SoundAdaptive') is True and bar.soundMode == 'adaptive sound' and pressed() == 1)
+    bar.silent.add('GetSpeakerStatus')
+    check('it does not tell its speakers: the key all the same', send('SoundStandard') is True and bar.soundMode == 'standard' and pressed() == 1)
+    bar.silent.discard('GetSpeakerStatus')
+    bar.soundMode = 'game'
     # the TV holds it
     bar.held = True
     r = send('SoundAdaptive')

@@ -596,8 +596,9 @@ static int run_eq(bar_t *b, job_t *j) {
 
 /* K_SOUND: at least one model lets the older API only read the sound mode (HW-Q90R). The SOUND MODE key of its
  * remote goes to the next mode: the Hub sends that key as infrared, and the mode is read after each press. The first presses can do nothing (they wake the display), and while an app plays
- * on the TV the TV can hold the mode: then none does anything. */
-enum { S_READ, S_KEY, S_WAIT };
+ * on the TV the TV can hold the mode: then none does anything. Neither while the sound is on the speakers of the TV.
+ * S_SPEAKER: where the sound is, asked once before the first press. */
+enum { S_READ, S_SPEAKER, S_KEY, S_WAIT };
 #ifndef SOUND_KEY_MS
 #define SOUND_KEY_MS 800 /* from a press to the new mode */
 #endif
@@ -634,7 +635,7 @@ static int run_sound(bar_t *b, job_t *j) {
         b->job_at = j->until;
         return 0;
     }
-    if (j->phase != S_KEY) return ask(b, FOR_JOB, W_WAM, F_SOUND, NULL);
+    if (j->phase != S_KEY) return ask(b, FOR_JOB, W_WAM, j->phase == S_SPEAKER ? F_SPEAKER : F_SOUND, NULL);
     if (!b->sound_ir[0]) {
         job_end(b, 0, "This soundbar changes its sound mode only by infrared: enter the code of its SOUND MODE key in the device's settings");
         return 1;
@@ -674,6 +675,11 @@ static void sound_answer(bar_t *b, job_t *j, int r) {
         job_end(b, 0, no_answer(b, r));
         return;
     }
+    if (j->phase == S_SPEAKER) { /* no answer: press the key all the same */
+        if (r == A_OK && plg_streq(b->cur[F_SPEAKER], "hdmitvspeaker")) job_end(b, 0, "The sound is on the speakers of the TV: the sound mode cannot change there");
+        else j->phase = S_KEY;
+        return;
+    }
     if (r != A_OK) { /* an answer gets lost now and then */
         j->phase = S_WAIT;
         j->until = now + 200;
@@ -691,7 +697,6 @@ static void sound_answer(bar_t *b, job_t *j, int r) {
             b->missed_fn = 0;
             caps_set(b, W_WAM, F_SOUND, CAN_NOT_SET);
         }
-        if (j->delta > 1 && j->left) j->unsure = 1; /* a mode may have passed unseen */
         if (j->check) { /* it was there, but a press worked later than expected */
             j->gap *= 2;
             j->first[0] = '\0';
@@ -710,8 +715,8 @@ static void sound_answer(bar_t *b, job_t *j, int r) {
         j->until = now + (uint64_t)j->gap;
         return;
     }
-    if (changed && plg_streq(is, j->first) && (!j->unsure || j->way++)) {
-        job_end(b, 0, "This soundbar does not have this sound mode now"); /* all of them were there */
+    if (changed && plg_streq(is, j->first) && j->way++) { /* after two rounds: a press can move two modes (HW-Q900T), or work late */
+        job_end(b, 0, "This soundbar does not have this sound mode now");
         return;
     }
     if (j->delta >= SOUND_LOST || j->sent >= SOUND_PRESSES) {
@@ -722,7 +727,7 @@ static void sound_answer(bar_t *b, job_t *j, int r) {
         reply(j->id, 1, "");
         j->id[0] = '\0';
     }
-    j->phase = S_KEY;
+    j->phase = j->sent || !way_can(b, W_WAM, F_SPEAKER, 0) ? S_KEY : S_SPEAKER;
 }
 
 static int run_raw(bar_t *b, job_t *j) {

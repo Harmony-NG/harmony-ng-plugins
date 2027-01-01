@@ -61,6 +61,15 @@ python3 "$ROOT/scripts/check_bd_plugins.py" "$ROOT"
 WORK="${WORK:-$ROOT/build/host_tests}"
 LIB="$WORK/bearssl_host/libbearssl.a"
 mkdir -p "$WORK"
+
+if mine jmgo-n3-ultimate; then
+    echo "[*] jmgo-n3-ultimate virtual-clock simulation"
+    mkdir -p "$ROOT/jmgo-n3-ultimate/build"
+    gcc -std=c99 -Wall -Wextra -Werror -I"$ROOT/common" -I"$ROOT/jmgo-n3-ultimate/vendor" "$ROOT/jmgo-n3-ultimate/tests/test_sim.c" -o "$ROOT/jmgo-n3-ultimate/build/test_sim"
+    "$ROOT/jmgo-n3-ultimate/build/test_sim"
+    timeout 180 python3 "$ROOT/jmgo-n3-ultimate/tests/test_plugin.py"
+fi
+
 if mine openwebif; then
     echo "[*] OpenWebif against a simulated receiver"
     gcc -Wall -Werror -I"$ROOT/common" "$ROOT/openwebif/openwebif.c" -o "$WORK/openwebif"
@@ -74,6 +83,18 @@ if [ "$HOST_GROUP" != rust ] && [ -n "$PLUGINS" ] && [ ! -f "$LIB" ]; then
     (cd "$BEARSSL_DIR" && find src -name '*.c' -print0 | OUT="$WORK/bearssl_host/o" xargs -0 -n 1 -P "$(nproc)" \
         sh -c 'gcc -O2 -Iinc -Isrc -c "$1" -o "$OUT/$(echo "$1" | tr / _).o"' sh)
     ar rcs "$LIB" "$WORK"/bearssl_host/o/*.o
+fi
+
+if mine jmgo-n3-ultimate; then
+    E2E="$WORK/jmgo_remote"
+    rm -rf "$E2E" && mkdir -p "$E2E"
+    gcc -Wall -Wextra -Werror -DATV_DATA_DIR="\"$E2E/data\"" -DATV_STATUS="\"$E2E/status\"" -I"$BEARSSL_DIR/inc" -I"$ROOT/common" "$ROOT/jmgo-n3-ultimate/tests/test_remote.c" "$LIB" -o "$E2E/test_remote"
+    gcc -Wall -Wextra -Werror -DJMGO_TEST_PORT_OVERRIDE -DATV_DATA_DIR="\"$E2E/data\"" -DATV_STATUS="\"$E2E/status\"" \
+        -I"$BEARSSL_DIR/inc" -I"$ROOT/common" "$ROOT/jmgo-n3-ultimate/jmgo.c" "$ROOT/jmgo-n3-ultimate/remote_worker.c" \
+        "$ROOT/jmgo-n3-ultimate/tests/slow_key.c" "$ROOT/jmgo-n3-ultimate/tests/socketpair_ipc.c" "$LIB" \
+        -Wl,--wrap=br_rsa_i31_keygen,--wrap=socket,--wrap=bind,--wrap=sendto -o "$E2E/jmgo"
+    "$E2E/test_remote" fuzz
+    timeout 150 python3 "$ROOT/jmgo-n3-ultimate/tests/test_remote_tls.py" "$E2E/test_remote" "$E2E" "$E2E/jmgo"
 fi
 
 if mine android-tv; then
@@ -122,7 +143,7 @@ if mine ps5-wake; then
     sh -n "$ROOT/ps5-wake/ps5_wake_helper.sh"
     echo "[*] ps5-wake on-demand fake hub_btstack"
     mkdir -p "$WORK/ps5_e2e"
-    gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"
+    gcc -Wall -Werror -DHUB_BTSTACK_SOCK="\"$WORK/ps5_e2e/bt.sock\"" -DHARMONY_SUP="\"$WORK/ps5_e2e/harmony_sup\"" "$ROOT/ps5-wake/ps5_wake.c" -o "$WORK/ps5_wake"
     timeout 60 python3 "$ROOT/ps5-wake/test_ps5_wake_ondemand.py" "$WORK/ps5_wake" "$WORK/ps5_e2e" || {
         echo "--- plugin log ---"; cat "$WORK/ps5_e2e/plugin.log"; exit 1; }
 fi
@@ -185,6 +206,27 @@ if mine apple-tv:self-check; then
 fi
 
 build_tv apple-tv apple_tv.c test_fake_apple_tv.py
+# INVENTORY_MS: a plugin that used it would read the list so often
+ATV=(-DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DREPORT_GAP_MS=500 -DHEARTBEAT_MS=2500)
+PART=list build_tv apple-tv apple_tv.c test_hub_list.py "${ATV[@]}"
+PART=commands build_tv apple-tv apple_tv.c test_hub_list.py "${ATV[@]}"
+ATV=(-DHUB_API_PORT=18089 -DRETRY_UNIT_MS=100 -DLOST_MS=3000 -DSTEADY_MS=4000)
+PART=commands build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}"
+PART=states build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=loss build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=waits build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=dead build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=many build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=slow build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DQUIET_MS=3000
+PART=missed build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+PART=mute build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DSTEADY_MS=1000
+PART=silent build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DMUTE_UNIT_MS=100
+ATV=(-DHUB_API_PORT=18089 -DRETRY_UNIT_MS=100 -DLOST_MS=12000 -DSTEADY_MS=1000 -DQUIET_MS=6000)
+PART=numbers255 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=244
+PART=numbers65408 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65397
+PART=numbers65535 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=65524
+PART=numbers2147483648 build_tv apple-tv apple_tv.c test_power.py "${ATV[@]}" -DXID_FIRST=2147483637
+PART=leaks build_tv apple-tv apple_tv.c test_power.py -DHUB_API_PORT=18089 -DRETRY_UNIT_MS=1 -DSTEADY_MS=0
 build_tv sony-bravia sony_bravia.c test_fake_bravia.py -DBRAVIA_PORT=18080 -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DBRAVIA_STATE_INTERVAL_MS=1200 -DBRAVIA_OFFLINE_MAX_MS=4000
 build_tv sony-audio sony_audio.c test_fake_sony_audio.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DPOLL_ACTIVE_MS=300 -DPOLL_IDLE_MS=300 -DMIN_REPORT_GAP_MS=250 -DOFFLINE_RETRY_MS=1500
 build_tv sony-bravia-theatre sony_bravia_theatre.c test_fake_quad.py
@@ -304,7 +346,7 @@ fi
 # With the sanitizers: the fake Hub also sends broken messages
 build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 build_tv onkyo-eiscp onkyo_eiscp.c test_fake_onkyo.py
-build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DKEEPALIVE_INTERVAL_MS=2000
+build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DKEEPALIVE_INTERVAL_MS=2000 -DPROBE_RETRY_MS=400 -DPROBE_RETRY_MAX_MS=1500 -DEVENT_ASK_MS=300 -DEVENT_REPORT_MS=800
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
     -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=5000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DWIIM_TIMEOUT_MS=800 \
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve

@@ -129,7 +129,7 @@
       "manufacturer": "OPPO Digital",
       "model": "UDP-203 / UDP-205 / BDP-103 / BDP-105 / BDP-93 / BDP-95 / BDP-83 / Magnetar UDP800 / UDP900",
       "category": "media",
-      "description": "TCP/IP network control of OPPO Digital and Magnetar Blu-ray players over LAN with the oppo-bluray plugin (Wake-on-LAN for Magnetar), or infrared.",
+      "description": "TCP/IP network control and live two-way power state of OPPO Digital and Magnetar Blu-ray players over LAN with the oppo-bluray plugin (Wake-on-LAN for Magnetar), or infrared.",
       "transports": [
         "plugin",
         "ir"
@@ -233,6 +233,20 @@
       ],
       "file": "devices/sony-bravia-ircc.json",
       "plugin": "sony-bravia"
+    },
+    {
+      "id": "steam-machine",
+      "name": "Steam Machine",
+      "manufacturer": "Valve",
+      "model": "Steam Machine / SteamOS PC",
+      "category": "console",
+      "description": "Wake a SteamOS system over Ethernet and suspend it over MQTT using Decky MQTT Status.",
+      "transports": [
+        "plugin",
+        "mqtt"
+      ],
+      "file": "devices/steam-machine.json",
+      "plugin": "wol"
     },
     {
       "id": "yamaha-musiccast",
