@@ -1,0 +1,54 @@
+{
+  "id": "spotify",
+  "name": "Player for Spotify",
+  "version": "0.2.0",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.0.0",
+  "author": "Meir Miyara",
+  "description": "Control what plays on a Spotify Connect speaker, with your own Spotify Premium account: play, pause, skip, seek, shuffle and repeat. Reports what it plays to the Hub: state, title, artist, album and time. Not made or endorsed by Spotify.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/spotify",
+  "entrypoint": "bin/spotify",
+  "requires_libs": [
+    "libbearssl.so.0"
+  ],
+  "apps": true,
+  "events": ["config_changed", "activity_state"],
+  "files": [
+    "manifest.json",
+    "bin/spotify"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": false,
+    "timeout_s": 30,
+    "title": "Connect to Spotify",
+    "button_label": "Connect",
+    "description": "Signs the Hub in to your Spotify account and looks for the speaker.",
+    "instructions": "Save the device with your Client ID first, then press Connect. The first time you get a link to sign in with."
+  },
+  "device_definition": {
+    "device_type": "spotify",
+    "display_name": "Speaker for Spotify",
+    "config_fields": [
+      { "key": "client_id", "label": "Client ID of your app on developer.spotify.com", "type": "string", "placeholder": "32 letters and digits" },
+      { "key": "sign_in", "label": "Address after signing in (Connect gives the link)", "type": "string", "placeholder": "http://127.0.0.1:8898/?code=..." },
+      { "key": "speaker", "label": "Speaker, by its name in Spotify (Connect lists them)", "type": "string", "placeholder": "Living Room" },
+      { "key": "seek_step", "label": "Seconds per seek (arrows, held Rewind / Fast Forward)", "type": "number", "default": 10 }
+    ],
+    "default_commands": [
+      { "name": "PlayPause", "keyCode": "PLUGIN:spotify:PlayPause" },
+      { "name": "Play", "keyCode": "PLUGIN:spotify:Play" },
+      { "name": "Pause", "keyCode": "PLUGIN:spotify:Pause" },
+      { "name": "Next", "keyCode": "PLUGIN:spotify:Next" },
+      { "name": "Previous", "keyCode": "PLUGIN:spotify:Previous" },
+      { "name": "SeekBack", "keyCode": "PLUGIN:spotify:SeekBack" },
+      { "name": "SeekForward", "keyCode": "PLUGIN:spotify:SeekForward" },
+      { "name": "Rewind", "keyCode": "PLUGIN:spotify:Rewind" },
+      { "name": "FastForward", "keyCode": "PLUGIN:spotify:FastForward" },
+      { "name": "ShuffleToggle", "keyCode": "PLUGIN:spotify:ShuffleToggle" },
+      { "name": "RepeatToggle", "keyCode": "PLUGIN:spotify:RepeatToggle" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:spotify:PowerOff" }
+    ]
+  }
+}
