@@ -434,6 +434,49 @@
       }
     },
     {
+      "id": "jmgo-n3-ultimate",
+      "name": "JMGO N3 Ultimate (BLE + LAN)",
+      "version": "0.3.3",
+      "min_harmony_version": "4.1.0",
+      "author": "ChronosWing",
+      "description": "Native BLE wake, TCP power-off, and paired Google TV Remote v2 direct HDMI1/HDMI2. No ADB or separate Android TV plugin required.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/jmgo-n3-ultimate",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/jmgo-n3-ultimate-v0.3.3/jmgo-n3-ultimate-plugin-v4-time64.tar.gz",
+      "sha256": "5d7233c6784df92f6bd2639e11ff98157fc625f2cecdcfb41f3b92e0ef12b21a",
+      "platform": "v4-time64",
+      "unpacked_bytes": 59428,
+      "next": [
+        {
+          "version": "0.3.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/jmgo-n3-ultimate-v0.3.3/jmgo-n3-ultimate-plugin-linux-arm64.tar.gz",
+          "sha256": "7ef371bf55cceaa0c104a910b422118cf7cc3533afe3b726516e56f5e3b6f565",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 190214
+        },
+        {
+          "version": "0.3.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/jmgo-n3-ultimate-v0.3.3/jmgo-n3-ultimate-plugin-linux-armhf.tar.gz",
+          "sha256": "52090aeb805c3e4fa5e681e36d6f843a3688e704dc810a46ddea83443d7930d3",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 173454
+        },
+        {
+          "version": "0.3.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/jmgo-n3-ultimate-v0.3.3/jmgo-n3-ultimate-plugin-linux-x86_64.tar.gz",
+          "sha256": "273f246ae63d1090120e286316ea3a87a71e7c02b8afd52ca3b269c126400fe6",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 190263
+        }
+      ],
+      "device_definition": {
+        "device_type": "jmgo_n3_ultimate",
+        "display_name": "JMGO N3 Ultimate"
+      }
+    },
+    {
       "id": "lg-webos",
       "name": "LG webOS TV",
       "version": "1.0.3",
