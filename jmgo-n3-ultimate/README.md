@@ -34,7 +34,10 @@ Upgrade the existing JMGO device in place (keep its ID and power commands).
 On the device editor use **Pair with JMGO** while the projector is powered on.
 Enter the six-character PIN shown on the projector. On first startup the plugin generates a private identity in the background.
 RSA generation can take minutes on the Hub; wait for "remote identity ready"
-in the plugin log before pairing. Native BLE/TCP controls remain available.
+in the plugin log before pairing. If the client identity cannot be saved, the
+worker keeps it in memory instead of generating more keys. Free Hub storage
+or restore write access, then retry pairing to save the same key; TLS commands
+are unavailable until it is saved. Native BLE/TCP controls remain available.
 
 Pair using the same hostname/IP as the device configuration. Credentials are
 separate from the Android TV plugin, and existing Android TV pairing is not

@@ -18,6 +18,7 @@ import time
 BIN, WORK, DAEMON = sys.argv[1], pathlib.Path(sys.argv[2]), sys.argv[3]
 WORK.mkdir(parents=True, exist_ok=True)
 subprocess.run([BIN, 'unit'], check=True)
+subprocess.run([BIN, 'identity-storage'], check=True)
 PLUGIN = 'jmgo-n3-ultimate'
 HOST = '127.0.0.1'
 STATUS = WORK / 'status'
@@ -168,6 +169,10 @@ def run():
             assert response['id'] == ident and response['ok'] is False, response
             assert reason.lower() in response['reason'].lower(), response
 
+        # A regular file blocks creation of the data directory even under root.
+        # Do not chmod a directory: root could still write it in CI.
+        data_dir = WORK / 'data'
+        data_dir.write_bytes(b'blocked')
         with LOG.open('w') as log:
             daemon = subprocess.Popen([DAEMON, str(plugin_path)], stdout=log,
                                       stderr=subprocess.STDOUT,
@@ -197,10 +202,48 @@ def run():
                     assert data == expected, (data, expected)
                 assert not (WORK / 'data/key.der').exists()
                 wait_for(lambda: 'remote identity ready' in LOG.read_text(), 20)
-                private_key = WORK / 'data/key.der'
+                assert 'ready in memory; storage unavailable' in LOG.read_text()
+                # Longer than the old 5-second restart interval: no second generation,
+                # no idle write retry; native and TLS failure paths remain responsive.
+                # Also outlast the 15s shutdown grace before the next PowerOff.
+                time.sleep(16)
+                assert LOG.read_text().count('generating this Hub') == 1
+                assert LOG.read_text().count('cannot save the client key') == 1
+                command('InputHdmi1', 'unsaved')
+                failure('unsaved', 'identity not saved')
+                pairing('start_pair')
+                wait_for(lambda: STATUS.exists() and 'Cannot save client identity' in STATUS.read_text())
+                assert json.loads(STATUS.read_text())['ok'] is False
+                # PowerOff after an unsuccessful pairing must not destroy the key.
+                command('PowerOff', 'off-unsaved')
+                for expected in (b'', bytes.fromhex('0912070a0508db0f1001'),
+                                 bytes.fromhex('0912070a0508db0f1000'),
+                                 bytes.fromhex('0812060a0408141001'),
+                                 bytes.fromhex('0812060a0408141000'),
+                                 bytes.fromhex('0812060a0408171001'),
+                                 bytes.fromhex('0812060a0408171000')):
+                    conn, _ = native.accept()
+                    with conn:
+                        data = b''
+                        while True:
+                            chunk = conn.recv(64)
+                            if not chunk:
+                                break
+                            data += chunk
+                    assert data == expected, (data, expected)
+                assert LOG.read_text().count('generating this Hub') == 1
+                data_dir.unlink()
+                # Storage recovers. Pairing retries only the write before TLS.
+                # No projector listener yet, so the first TLS connection fails.
+                pairing('start_pair')
+                wait_for(lambda: (data_dir / 'key.der').exists() and (data_dir / 'cert.der').exists())
+                wait_for(lambda: STATUS.exists() and json.loads(STATUS.read_text())['stage'] == 'error')
+                assert 'client key saved' in LOG.read_text()
+                assert LOG.read_text().count('generating this Hub') == 1
+                private_key = data_dir / 'key.der'
                 assert stat.S_IMODE(private_key.stat().st_mode) == 0o600
                 original_key = private_key.read_bytes()
-                print('PASS daemon startup creates a 0600 key despite concurrent native PowerOff')
+                print('PASS blocked storage, failed pairing and concurrent native PowerOff retain one identity; retry saves it')
                 # Real port-9005 Home: both frames use one socket, with the measured
                 # 100ms press and 1s grace before EOF. No pairing needed.
                 command('Home', 'native-home')

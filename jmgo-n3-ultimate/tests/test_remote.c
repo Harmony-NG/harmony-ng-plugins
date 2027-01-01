@@ -6,6 +6,34 @@ int main(int argc,char **argv){
     signal(SIGPIPE,SIG_IGN);
     if(argc<2)return 2;
     if(!strcmp(argv[1],"init"))return prepare_identity()!=0;
+    if(!strcmp(argv[1],"identity-storage")){
+        /* A non-directory at the configured data path denies writes even as root. */
+        int fd=open(ATV_DATA_DIR,O_WRONLY|O_CREAT|O_EXCL,0600);
+        assert(fd>=0);close(fd);
+        assert(prepare_identity()==0&&identity_ready&&!identity_saved);
+        unsigned char key[sizeof(s_key)],cert[sizeof(s_cert)],saved[sizeof(s_key)];
+        size_t key_len=s_key_len,cert_len=s_cert_len,n=0;
+        memcpy(key,s_key,key_len);memcpy(cert,s_cert,cert_len);
+        RemoteRequest r={.kind=R_PAIR_START,.host="127.0.0.1"};
+        assert(remote_run(&r)==REMOTE_IDENTITY_UNSAVED);
+        r.kind=R_HDMI1;assert(remote_run(&r)==REMOTE_IDENTITY_UNSAVED);
+        assert(prepare_identity()==0&&!identity_saved);
+        assert(s_key_len==key_len&&s_cert_len==cert_len);
+        assert(!memcmp(s_key,key,key_len)&&!memcmp(s_cert,cert,cert_len));
+        assert(unlink(ATV_DATA_DIR)==0&&mkdir(ATV_DATA_DIR,0700)==0);
+        /* Simulate a partial save: key succeeds, certificate cannot be written. */
+        assert(mkdir(ATV_DATA_DIR "/cert.der.tmp",0700)==0);
+        assert(save_identity()!=0&&!identity_saved);
+        assert(read_blob(ATV_DATA_DIR "/key.der",saved,sizeof(saved),&n)==0&&n==key_len&&!memcmp(saved,key,n));
+        assert(rmdir(ATV_DATA_DIR "/cert.der.tmp")==0);
+        assert(save_identity()==0&&identity_saved);
+        assert(read_blob(ATV_DATA_DIR "/key.der",saved,sizeof(saved),&n)==0&&n==key_len&&!memcmp(saved,key,n));
+        assert(read_blob(ATV_DATA_DIR "/cert.der",saved,sizeof(saved),&n)==0&&n==cert_len&&!memcmp(saved,cert,n));
+        struct stat st;assert(!stat(ATV_DATA_DIR "/key.der",&st)&&(st.st_mode&0777)==0600);
+        assert(unlink(ATV_DATA_DIR "/key.der")==0&&unlink(ATV_DATA_DIR "/cert.der")==0);
+        assert(rmdir(ATV_DATA_DIR)==0);
+        puts("PASS blocked storage retains exact key/certificate and saves them after recovery");return 0;
+    }
     if(!strcmp(argv[1],"fuzz")){
         uint32_t state=0x9a73f17bu;
         unsigned char buf[256];

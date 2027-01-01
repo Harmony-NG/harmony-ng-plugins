@@ -210,6 +210,7 @@ static RemoteJob rq[RQ_MAX], remote_active;
 static unsigned rq_count;
 static bool remote_busy;
 static bool remote_initializing __attribute__((unused));
+static bool remote_identity_unsaved, remote_cancel_after_reply;
 static uint64_t remote_retry_at __attribute__((unused));
 static int remote_fd=-1;
 static pid_t remote_pid __attribute__((unused))=-1;
@@ -260,7 +261,7 @@ static void remote_stop(const char *why) {
         if(remote_active.pairing)pair_error(&remote_active.req,why);
         else remote_result(&remote_active,false,why);
     }
-    remote_busy=false;remote_initializing=false;
+    remote_busy=false;remote_initializing=false;remote_identity_unsaved=false;remote_cancel_after_reply=false;
 #ifndef JMGO_TEST_REMOTE
     if(remote_fd>=0)close(remote_fd);
     if(remote_pid>0){kill(remote_pid,SIGKILL);pid_t r=waitpid(remote_pid,NULL,WNOHANG);if(r==remote_pid||(r<0&&errno==ECHILD))remote_pid=-1;}
@@ -278,7 +279,13 @@ static void remote_cancel_host(const Job *j,const char *why) {
     }
     /* Close the authenticated session when shutting down even if it is idle.
        A request for another host is left alone. */
-    if(!remote_initializing&&!strcmp(remote_active.req.host,h))remote_stop(why);
+    if(!remote_initializing&&!strcmp(remote_active.req.host,h)){
+        /* Preserve an unsaved key across PowerOff. If pairing is in flight,
+           cancel it after the worker reports whether persistence succeeded. */
+        if(remote_identity_unsaved){
+            if(remote_busy)remote_cancel_after_reply=true;
+        }else remote_stop(why);
+    }
 }
 static void remote_pump(void) {
 #ifndef JMGO_TEST_REMOTE
@@ -291,12 +298,14 @@ static void remote_pump(void) {
             else remote_result(&remote_active,false,"remote worker exited");
         }
         if(remote_initializing){remote_retry_at=now_ms()+5000;fprintf(stderr,"remote identity worker exited during initialization\n");}
-        remote_busy=false;remote_initializing=false;
+        remote_busy=false;remote_initializing=false;remote_identity_unsaved=false;remote_cancel_after_reply=false;
     }
     if(remote_initializing){
         RemoteResult result;ssize_t n=recv(remote_fd,&result,sizeof(result),MSG_DONTWAIT);
-        if(n==(ssize_t)sizeof(result)&&result.status==REMOTE_OK){
-            remote_initializing=false;puts("[+] remote identity ready");
+        if(n==(ssize_t)sizeof(result)&&(result.status==REMOTE_OK||result.status==REMOTE_IDENTITY_UNSAVED)){
+            remote_initializing=false;
+            remote_identity_unsaved=result.status==REMOTE_IDENTITY_UNSAVED;
+            puts(remote_identity_unsaved?"[!] remote identity ready in memory; storage unavailable":"[+] remote identity ready");
         }else if(n>=0||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)){
             fprintf(stderr,"remote identity initialization failed\n");
             remote_stop("remote identity initialization failed");remote_retry_at=now_ms()+5000;
@@ -314,6 +323,11 @@ static void remote_pump(void) {
     if(remote_busy){
         RemoteResult result;ssize_t n=recv(remote_fd,&result,sizeof(result),MSG_DONTWAIT);
         if(n==(ssize_t)sizeof(result)){
+            remote_identity_unsaved=result.status==REMOTE_IDENTITY_UNSAVED;
+            if(remote_cancel_after_reply){
+                remote_cancel_after_reply=false;
+                if(!remote_identity_unsaved){remote_stop("power-off in progress");return;}
+            }
             if(!remote_active.pairing){
                 const char *why;
                 switch(result.status){
@@ -322,6 +336,7 @@ static void remote_pump(void) {
                     case REMOTE_KEY_CHANGED:why="Projector key changed; pair again";break;
                     case REMOTE_WRITE_FAILED:why="TLS write failed; delivery uncertain";break;
                     case REMOTE_IDENTITY_FAILED:why="Remote identity unavailable";break;
+                    case REMOTE_IDENTITY_UNSAVED:why="Client identity not saved; free Hub storage and retry pairing";break;
                     default:why="Remote connection unavailable or timed out";break;
                 }
                 remote_result(&remote_active,result.status==REMOTE_OK,why);

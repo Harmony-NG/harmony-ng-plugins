@@ -144,6 +144,7 @@ static unsigned char s_cert[1536];
 static size_t s_cert_len = 0;
 static unsigned char s_key[2048];
 static size_t s_key_len = 0;
+static int identity_saved;
 
 static size_t der_len_size(size_t len) {
     return len < 0x80 ? 1 : (len < 0x100 ? 2 : 3);
@@ -344,6 +345,22 @@ static void make_data_dir(void) {
     mkdir(ATV_DATA_DIR, 0700);
 }
 
+/* Retry only persistence: never discard a valid generated key because storage is
+ * temporarily full or read-only. Do not pair using an identity that cannot survive
+ * a restart. */
+static int save_identity(void) {
+    if (identity_saved) return 0;
+    make_data_dir();
+    if (write_blob(ATV_DATA_DIR "/key.der", s_key, s_key_len, 0600) != 0 ||
+        write_blob(ATV_DATA_DIR "/cert.der", s_cert, s_cert_len, 0644) != 0) {
+        printf("[-] jmgo-tv: cannot save the client key to %s (retained in memory)\n", ATV_DATA_DIR);
+        return -1;
+    }
+    identity_saved = 1;
+    printf("[+] jmgo-tv: client key saved\n");
+    return 0;
+}
+
 /* Loads this Hub's identity, or makes one on the first start (a minute or more on the Hub).
  * Returns 1 when a new identity was made (TVs paired before must pair again), 0 when loaded,
  * -1 on error. */
@@ -356,20 +373,17 @@ static int load_identity(void) {
         int failed=fstat(fd,&st)||!S_ISREG(st.st_mode)||
             ((st.st_mode&0777)!=0600&&fchmod(fd,0600));
         close(fd);
-        return failed?-1:0;
+        if (failed) return -1;
+        identity_saved = 1;
+        return 0;
     }
     printf("[*] jmgo-tv: generating this Hub's %d-bit client key (one time, may take minutes)...\n", ATV_KEY_BITS);
     if (generate_identity() != 0) {
         printf("[-] jmgo-tv: key generation failed\n");
         return -1;
     }
-    make_data_dir();
-    if (write_blob(ATV_DATA_DIR "/key.der", s_key, s_key_len, 0600) != 0 ||
-        write_blob(ATV_DATA_DIR "/cert.der", s_cert, s_cert_len, 0644) != 0) {
-        printf("[-] jmgo-tv: cannot save the client key to %s\n", ATV_DATA_DIR);
-        return -1;
-    }
-    printf("[+] jmgo-tv: client key saved\n");
+    /* A generated identity is ready even if its first write failed. */
+    (void)save_identity();
     return 1;
 }
 
@@ -1228,6 +1242,7 @@ static int prepare_identity(void) {
 }
 static RemoteStatus remote_open(const char *host, uint64_t deadline) {
     if(!identity_ready)return REMOTE_IDENTITY_FAILED;
+    if(!identity_saved)return REMOTE_IDENTITY_UNSAVED;
     if(!has_pin(host))return REMOTE_NOT_PAIRED;
     if(s_ctl.connected&&!strcmp(s_ctl.host,host)) {
         io_deadline=mono_ms()+1500;
@@ -1251,10 +1266,18 @@ static RemoteStatus remote_run(const RemoteRequest *r) {
         if(!identity_ready){
             jmgo_pair_status("start","error","Cannot load remote identity",0,0,r->host);return REMOTE_IDENTITY_FAILED;
         }
+        if(save_identity()!=0){
+            jmgo_pair_status("start","error","Cannot save client identity; free Hub storage and retry pairing",0,0,r->host);
+            return REMOTE_IDENTITY_UNSAVED;
+        }
         ctl_disconnect("pairing");
         do_start_pair(r->host);return REMOTE_OK;
     }
     if(r->kind==R_PAIR_PIN){
+        if(!identity_saved){
+            jmgo_pair_status("pin","error","Client identity not saved; retry pairing",0,0,r->host);
+            return REMOTE_IDENTITY_UNSAVED;
+        }
         if(!s_polo.active||strcmp(s_polo.host,r->host)){
             jmgo_pair_status("pin","error","No active pairing for this projector",0,0,r->host);return REMOTE_UNAVAILABLE;
         }
@@ -1264,6 +1287,7 @@ static RemoteStatus remote_run(const RemoteRequest *r) {
        commands authenticated with an existing stored projector key. */
     if(s_polo.active&&time(NULL)-s_polo.started_at>90)polo_close();
     if(!identity_ready)return REMOTE_IDENTITY_FAILED;
+    if(!identity_saved)return REMOTE_IDENTITY_UNSAVED;
     if(!has_pin(r->host))return REMOTE_NOT_PAIRED;
     if(mono_ms()>=r->deadline)return REMOTE_UNAVAILABLE;
     RemoteStatus status=remote_open(r->host,r->deadline);
@@ -1286,8 +1310,10 @@ void jmgo_remote_worker(int fd, int parent_ipc, int parent_net,pid_t owner) {
     if(prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)||getppid()!=owner||owner==1)_exit(1);
     signal(SIGTERM,SIG_DFL);signal(SIGINT,SIG_DFL);signal(SIGPIPE,SIG_IGN);
     s_ctl.fd=s_polo.fd=-1;
-    RemoteResult ready={.status=prepare_identity()?REMOTE_IDENTITY_FAILED:REMOTE_OK};
-    if(send(fd,&ready,sizeof(ready),MSG_NOSIGNAL)!=(ssize_t)sizeof(ready)||ready.status!=REMOTE_OK)_exit(1);
+    RemoteResult ready={.status=prepare_identity()?REMOTE_IDENTITY_FAILED:
+        identity_saved?REMOTE_OK:REMOTE_IDENTITY_UNSAVED};
+    if(send(fd,&ready,sizeof(ready),MSG_NOSIGNAL)!=(ssize_t)sizeof(ready)||
+        ready.status==REMOTE_IDENTITY_FAILED)_exit(1);
     for(;;){
         struct pollfd p[2]={{.fd=fd,.events=POLLIN},{.fd=s_ctl.connected?s_ctl.fd:-1,.events=POLLIN}};
         int buffered=s_ctl.connected&&(br_ssl_engine_current_state(&s_ctl.sc.eng)&BR_SSL_RECVAPP);
