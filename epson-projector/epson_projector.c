@@ -328,7 +328,7 @@ static void job_pop(ep_dev_t *d) {
 }
 
 static int job_add(ep_dev_t *d, int op, int arg, const char *text, const char *id, uint64_t now) {
-    if (d->nq && d->q[0].op == OP_POLL && !d->q[0].detect) {
+    if (d->nq && d->q[0].op == OP_POLL && !d->q[0].detect && !d->q[0].pair) {
         ex_close(&d->ex);
         job_pop(d);
     }

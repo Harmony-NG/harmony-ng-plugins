@@ -39,6 +39,10 @@ The plugin links the Hub's BearSSL only for MD5 (PJLink authentication and Web C
 
 If you find this plugin useful, consider supporting development:
 
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-pink?style=for-the-badge&logo=github)](https://github.com/sponsors/mase1981)
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/meirmiyara)
+[![PayPal](https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/mmiyara)
+
 Your support helps maintain this plugin. Thank you!
 ---
 
@@ -66,11 +70,8 @@ Control is **fully local** over the projector's network connection. The Hub's de
 
 ## Installation
 
-1. Download the latest `epson-projector-v<version>-plugin-v4-time64.tar.gz` from the [**Releases**](https://github.com/mase1981/hng-intg-epson/releases) page, (the SHA-256 is in the `epson.hash` file of the same release).
-2. In the Hub's web app go to **Settings -> Plugins**, choose **Install another way** and **Upload an archive**, and select the `.tar.gz`. Enter the SHA-256 from the `epson.hash` file in the checksum field: an upload without one is treated as a development install, one with the checksum is verified.
-3. Add a device with the plugin **Epson Projector** (device type `projector`).
-
-Installing from a community repository (**Settings -> Plugins -> Repositories**) is coming soon.
+1. In the Hub's web app go to **Settings -> Plugins** and install **Epson Projector**.
+2. Add a device with the plugin **Epson Projector** (device type `projector`).
 
 ## Configuration
 

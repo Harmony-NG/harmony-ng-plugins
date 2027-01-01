@@ -637,6 +637,25 @@ stop(hub)
 src_ok = ('#define EXCHANGE_MS 1500' in src)
 check('EXCHANGE_MS is 1500 ms', src_ok)
 
+print('14: a command during a Check does not end it: the Check answers, then the command runs')
+slow = FakeProjector()
+on(slow)
+inventory[:] = [device('1', cfg_of(slow))]
+hub = new_hub('q14', cfg_of(slow))
+wait_state(hub, '1', power='on')
+slow.delay = 0.3
+if os.path.exists(hub.status_path):
+    os.unlink(hub.status_path)
+hub.send_raw(json.dumps({'plugin_id': ID, 'command': 'pair', 'action': 'start_pair', 'host': '127.0.0.1', 'port': slow.port,
+                         'timeout_s': 6}, separators=(',', ':')).encode())
+pump(hub, 0.4)
+r = ask(hub, 'AvMuteOff', cfg_of(slow), 8)
+st = wait_for(lambda: os.path.exists(hub.status_path) and json.load(open(hub.status_path)), 6)
+check('14: the Check answers (%s)' % (st and st['message']), st and st['ok'] is True and 'Found' in st['message'])
+check('14: the command sent during the Check is done', r and r['ok'] is True)
+stop(hub)
+slow.close()
+
 # ------------------------------------------------------------------------------------------------------------ the matrix
 print('the matrix: a command at the front of the queue, in the state the projector is in')
 

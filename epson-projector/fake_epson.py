@@ -17,6 +17,7 @@ class FakeProjector:
         self.strict_warm = False  # an input is refused (ERR3) while the projector warms up
         self.odd_set = False      # a command that sets something is answered with a word PJLink does not have
         self.set_delay = 0.0      # seconds before a command that sets something is answered
+        self.delay = 0.0          # seconds before anything is answered
         self.log = queue.Queue()  # commands that change something
         self.all = []             # every command received
         self.connections = 0
@@ -84,6 +85,7 @@ class FakeProjector:
                 line = line[32:]
             self.all.append(line)
             reply = self._answer(line)
+            time.sleep(self.delay)
             if self.set_delay and not line.endswith('?'):
                 time.sleep(self.set_delay)
             if self.mode == 'mute':
