@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "steam-machine",
+  "name": "Steam Machine",
+  "manufacturer": "Valve",
+  "model": "Steam Machine / SteamOS PC",
+  "category": "console",
+  "icon": "gamepad",
+  "description": "Wake a SteamOS system over Ethernet and suspend it over MQTT using Decky MQTT Status.",
+  "transports": {
+    "plugin": {
+      "label": "Wake-on-LAN (power on)",
+      "default": true,
+      "id": "wol",
+      "config": {
+        "mac": "{{mac}}"
+      },
+      "default_commands": false
+    },
+    "mqtt": {
+      "label": "MQTT (suspend)",
+      "default": true
+    }
+  },
+  "setup": {
+    "message": "Requires a Harmony-NG version with per-command MQTT overrides (core PR #1370). On SteamOS, install Decky Loader and MQTT Status (https://github.com/jjuuzzii/decky-ha-mqtt-plugin). Follow its Power buttons & Wake-on-LAN instructions, including the polkit permission rule, and enable Ethernet Wake-on-LAN. Connect MQTT Status and the Hub to the same MQTT broker; Home Assistant is optional. Enter the wired MAC address (ip -br link) and MQTT Status base topic without a leading or trailing slash or /power/set. Keep both transports enabled for activity power control. PowerOff suspends, not shuts down; the Hub does not verify actual power state.",
+    "fields": [
+      {
+        "key": "mac",
+        "label": "Wired Ethernet MAC address",
+        "type": "string",
+        "required": true,
+        "placeholder": "AA:BB:CC:DD:EE:FF"
+      },
+      {
+        "key": "base_topic",
+        "label": "Decky MQTT base topic",
+        "type": "string",
+        "required": true,
+        "default": "decky/steamdeck"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "name": "PowerOn",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:wol:{{mac}}"
+    },
+    {
+      "name": "PowerOff",
+      "transport": "mqtt",
+      "mqttTopic": "{{base_topic}}/power/set",
+      "mqttPayload": "suspend",
+      "mqttMode": "publish",
+      "mqttQos": 0,
+      "mqttRetain": false
+    }
+  ]
+}
