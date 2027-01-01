@@ -358,6 +358,26 @@ PART=keys build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 PART=song build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 build_tv yamaha-musiccast yamaha_musiccast.c test_fake_yamaha.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DPOLL_ACTIVE_MS=30000 -DPOLL_IDLE_MS=30000 -DOFFLINE_RETRY_MS=1500
 build_tv denon-avr denon_avr.c test_fake_denon.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DREPORT_SETTLE_MS=50 -DHTTP_POLL_ACTIVE_MS=300 -DHTTP_POLL_IDLE_MS=1000 -DCMD_ONLY_IDLE_MS=400
+EPSON=(-DHUB_API_PORT=18089 -DINVENTORY_MS=300 -DPOLL_MS=600 -DBURST_POLL_MS=250 -DBURST_MS=3000 -DREPORT_GAP_MS=150
+    -DSTILL_MS=400 -DCOOL_WAIT_MS=8000 -DHEARTBEAT_MS=2500 -DESCVP_PORT=19629 -DWEB_PORT=19080
+    '-DEP_WOL_BCAST="127.0.0.1"' -DEP_WOL_PORT=19009 -DWAKE_WAIT_MS=6000 -DWAKE_RETRY_MS=400 -DCMD_HOLD_MS=1000)
+build_tv epson-projector epson_projector.c test_fake_epson.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
+build_tv epson-projector epson_projector.c test_fake_epson_web.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
+build_tv epson-projector epson_projector.c test_fake_epson_rules.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
+if mine epson-projector:review; then
+    echo "[*] epson-projector review points against a fake device"
+    gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long"
+    rm -rf "$WORK/epson-projector_review"
+    timeout 400 python3 "$ROOT/epson-projector/test_fake_epson_review.py" "$WORK/epson-projector_long" "$WORK/epson-projector_review" || {
+        echo "--- plugin logs ---"; tail -n 60 "$WORK"/epson-projector_review/*/plugin.log 2>/dev/null; exit 1; }
+fi
+if mine epson-projector:round2; then
+    echo "[*] epson-projector second review points and the command matrix against a fake device"
+    gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long2"
+    rm -rf "$WORK/epson-projector_round2"
+    timeout 400 python3 "$ROOT/epson-projector/test_fake_epson_round2.py" "$WORK/epson-projector_long2" "$WORK/epson-projector_round2" || {
+        echo "--- plugin logs ---"; tail -n 60 "$WORK"/epson-projector_round2/*/plugin.log 2>/dev/null; exit 1; }
+fi
 if mine xbox; then
     echo "[*] xbox self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$BEARSSL_DIR/inc" -I"$ROOT/common" "$ROOT/xbox/test_xbox.c" "$LIB" -o "$WORK/xbox_selfcheck"

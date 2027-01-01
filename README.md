@@ -26,6 +26,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Onkyo / Pioneer / Integra AV Receiver (eISCP)](onkyo-eiscp/README.md)** | `onkyo-eiscp` | Onkyo, Pioneer (2016 and later) and Integra AV receivers over eISCP (TCP 60128): discrete power, volume, mute, inputs, and live power, volume, mute and input state. | `onkyo` | [@rylos](https://github.com/rylos) |
 | **[Yamaha MusicCast Receiver](yamaha-musiccast/README.md)** | `yamaha-musiccast` | Yamaha MusicCast receivers, soundbars, and speakers over YXC JSON REST with native UDP push events, NetUSB playback state, multi-zone, Wake-on-LAN, and SSDP discovery. | `yamahamusiccast` | [@avias8](https://github.com/avias8) |
 | **[Denon / Marantz AV Receiver](denon-avr/README.md)** | `denon-avr` | Denon and Marantz AV receivers (AVR-S/X, AVC-X, DRA, NR/SR/Cinema/AV): persistent Telnet push state (TCP 23) with HTTP XML fallback (8080/80), Wake-on-LAN, multi-zone, and SSDP discovery. | `denonavr` | [@avias8](https://github.com/avias8) |
+| **[Epson Projector](epson-projector/README.md)** | `epson-projector` | Epson projectors over PJLink, ESC/VP.net or Web Control (auto-detected): power, inputs, AV mute, Wake-on-LAN, and live power, input and mute state. | `projector` | [@mase1981](https://github.com/mase1981) |
 | **[JMGO N3 Ultimate](jmgo-n3-ultimate/README.md)** | `jmgo-n3-ultimate` | Native BLE wake and TCP keys; direct HDMI1/HDMI2 via built-in paired Google TV Remote v2. | `jmgo_n3_ultimate` | [@ChronosWing](https://github.com/ChronosWing) |
 | **[Wake-on-LAN](wol/README.md)** | `wol` | Wake PCs, NAS, TVs and consoles: a Wake-on-LAN device, or `PLUGIN:wol:<MAC>` on any device. Find MAC from the IP. | `wol` | [@iranl](https://github.com/iranl) |
 | **[PS3 Blu-ray remote](ps3-bd-remote/README.md)** | `ps3-bd-remote` | Use a Sony PS3 Blu-ray remote as a Hub input over Bluetooth. Data only (`manifest.json`), every Hub platform. | remote | [@avias8](https://github.com/avias8) |
@@ -105,6 +106,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── mantelmount-udp/             # MantelMount MM860 UDP plugin, test against a fake mount
 ├── xbox/                        # Xbox state, app and media keys (SmartGlass), self-check and fake console test
 ├── hdmi-cec/                    # HDMI-CEC plugin (Linux only), test against a fake CEC bus
+├── epson-projector/             # Epson projectors over PJLink, ESC/VP.net and Web Control, tests against fake projectors
 ├── wol/                         # Wake-on-LAN plugin
 ├── harmony-matter/              # Matter bridge (Rust), test against a fake Hub
 ├── weather/                     # Weather from Open-Meteo for the remotes' Weather app, test against a fake Open-Meteo

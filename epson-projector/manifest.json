@@ -1,0 +1,140 @@
+{
+  "id": "epson-projector",
+  "name": "Epson Projector",
+  "version": "0.1.2",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.1.0",
+  "author": "Meir Miyara",
+  "description": "Control Epson projectors over the network (PJLink, ESC/VP.net, Web Control): power, inputs, AV mute and Wake-on-LAN, with live power, input and mute state.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/epson-projector",
+  "entrypoint": "bin/epson_projector",
+  "requires_libs": [
+    "libbearssl.so.0"
+  ],
+  "files": [
+    "manifest.json",
+    "bin/epson_projector"
+  ],
+  "events": [
+    "config_changed",
+    "command_sent"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 6,
+    "title": "Check projector",
+    "button_label": "Check",
+    "host_label": "IP Address or Host Name",
+    "instructions": "Enter the projector's address and press Check. Nothing is changed on the projector."
+  },
+  "device_definition": {
+    "device_type": "projector",
+    "display_name": "Epson Projector",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "IP Address or Host Name",
+        "type": "string",
+        "placeholder": "projector.local"
+      },
+      {
+        "key": "port",
+        "label": "Port (0 = default of the protocol)",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "key": "protocol",
+        "label": "Protocol (auto, pjlink, escvpnet or webcontrol)",
+        "type": "string",
+        "default": "auto"
+      },
+      {
+        "key": "pjlink_password",
+        "label": "PJLink password (if set on the projector)",
+        "type": "password"
+      },
+      {
+        "key": "web_password",
+        "label": "Web Control password (if set on the projector)",
+        "type": "password"
+      },
+      {
+        "key": "mac",
+        "label": "MAC address (Wake-on-LAN from deep standby)",
+        "type": "string",
+        "placeholder": "AA:BB:CC:DD:EE:FF"
+      }
+    ],
+    "default_commands": [
+      {
+        "name": "PowerOn",
+        "keyCode": "PLUGIN:epson-projector:PowerOn"
+      },
+      {
+        "name": "PowerOff",
+        "keyCode": "PLUGIN:epson-projector:PowerOff"
+      },
+      {
+        "name": "PowerToggle",
+        "keyCode": "PLUGIN:epson-projector:PowerToggle"
+      },
+      {
+        "name": "InputHdmi1",
+        "keyCode": "PLUGIN:epson-projector:InputHdmi1"
+      },
+      {
+        "name": "InputHdmi2",
+        "keyCode": "PLUGIN:epson-projector:InputHdmi2"
+      },
+      {
+        "name": "AvMuteOn",
+        "keyCode": "PLUGIN:epson-projector:AvMuteOn"
+      },
+      {
+        "name": "AvMuteOff",
+        "keyCode": "PLUGIN:epson-projector:AvMuteOff"
+      },
+      {
+        "name": "AvMuteToggle",
+        "keyCode": "PLUGIN:epson-projector:AvMuteToggle"
+      }
+    ],
+    "optional_commands": [
+      {
+        "name": "InputComputer1",
+        "keyCode": "PLUGIN:epson-projector:InputComputer1"
+      },
+      {
+        "name": "InputComputer2",
+        "keyCode": "PLUGIN:epson-projector:InputComputer2"
+      },
+      {
+        "name": "InputVideo",
+        "keyCode": "PLUGIN:epson-projector:InputVideo"
+      },
+      {
+        "name": "InputUsb",
+        "keyCode": "PLUGIN:epson-projector:InputUsb"
+      },
+      {
+        "name": "InputLan",
+        "keyCode": "PLUGIN:epson-projector:InputLan"
+      },
+      {
+        "name": "InputScreenMirroring",
+        "keyCode": "PLUGIN:epson-projector:InputScreenMirroring"
+      },
+      {
+        "name": "InputHdbaset",
+        "keyCode": "PLUGIN:epson-projector:InputHdbaset"
+      },
+      {
+        "name": "InputSVideo",
+        "keyCode": "PLUGIN:epson-projector:InputSVideo"
+      }
+    ]
+  }
+}
