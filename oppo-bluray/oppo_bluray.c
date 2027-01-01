@@ -705,7 +705,7 @@ static void on_command(int ipc_fd, const char *buf) {
     }
 
     if (strcmp(code, "PON") == 0) {
-        if (wol_wake(ID, d->host, d->mac[0] ? d->mac : NULL) == 0) {
+        if (wol_wake(plg_data_dir(ID), d->host, d->mac[0] ? d->mac : NULL, NULL, 9) == 0) {
             d->wol_pending = 1;
             d->wol_until_ms = plg_mono_ms() + 60000;
             d->wol_next_ms = plg_mono_ms() + 1000;
@@ -844,7 +844,7 @@ int main(int argc, char **argv) {
                 ssize_t n = recv(ipc_fd, buf, sizeof(buf) - 1, 0);
                 if (n > 0) {
                     buf[n] = '\0';
-                    if (plg_is_event(buf)) on_event(buf);
+                    char ev[32]; if (plg_event(buf, ev, sizeof(ev))) on_event(buf);
                     else on_command(ipc_fd, buf);
                 }
             } else if (kind == 1 && s_inv.fd >= 0) {

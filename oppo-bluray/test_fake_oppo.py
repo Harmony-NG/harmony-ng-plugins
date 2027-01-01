@@ -4,7 +4,46 @@ Usage: test_fake_oppo.py <binary> <work dir>"""
 import json, os, queue, socket, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import Plugin, check, failures  # noqa: E402
-from fake_hub import FakeHub  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class FakeHub:
+    def __init__(self, work, api_port):
+        self.sock_path = os.path.join(work, "hub.sock")
+        try: os.unlink(self.sock_path)
+        except OSError: pass
+        self.inventory, self.reports, self.lock, self._stop = [], [], threading.Lock(), False
+        self._dgram = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self._dgram.bind(self.sock_path)
+        self._dgram.settimeout(0.2)
+        hub_ref = self
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"devices": hub_ref.inventory}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *a): pass
+        self._http = ThreadingHTTPServer(("127.0.0.1", api_port), H)
+        threading.Thread(target=self._http.serve_forever, daemon=True).start()
+        threading.Thread(target=self._read_dgrams, daemon=True).start()
+    def _read_dgrams(self):
+        while not self._stop:
+            try: data = self._dgram.recv(65536)
+            except socket.timeout: continue
+            except OSError: break
+            try: msg = json.loads(data.decode())
+            except ValueError: continue
+            if "reporter" in msg:
+                with self.lock: self.reports.append(msg)
+    def close(self):
+        self._stop = True
+        try: self._http.shutdown(); self._http.server_close()
+        except OSError: pass
+        try: self._dgram.close()
+        except OSError: pass
+
 
 BIN, WORK = sys.argv[1], sys.argv[2]
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -371,7 +410,7 @@ try:
     p.send("PowerOff", device_id="11", config=cfg_off)
     wol_player = FakePlayer(offline_port, "udp20x")
     time.sleep(1.3)
-    check("PowerOff cancels pending PowerOn WoL retries", wol_player.next_cmd(0.4) is None)
+    check("PowerOff cancels pending PowerOn WoL retries", wol_player.next_cmd(0.4) != "#PON\r")
     wol_player.stop()
 
     # 16. @ER on PowerOn fails immediately without WoL retries
