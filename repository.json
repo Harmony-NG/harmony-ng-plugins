@@ -1838,43 +1838,43 @@
       "name": "Weather",
       "version": "1.0.0",
       "min_harmony_version": "4.1.0",
-      "author": "guyp2k",
+      "author": "Meir Miyara",
       "description": "The weather of a town from Open-Meteo (free, no account), for the Weather app on the touchscreen remotes: now, the next 6 hours and the next 5 days. The Hub sends the town's rounded position to open-meteo.com four times an hour.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/weather",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.0/weather-plugin.tar.gz",
       "sha256": "9adf94e882cbbb6892fab4b930818bf9b3576c5952b9db01af13ab68592447c3",
       "next": [
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-v4-time64.tar.gz",
-          "sha256": "bcb4dd9f43e3d28d2248ec598ee5bbd245214b360fa7c41b6fbfa92a8b752b1f",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-v4-time64.tar.gz",
+          "sha256": "15a839a6d29bdd1fb518a59a6520a594a05a6334432ece786fd0208e46eab95a",
           "min_harmony_version": "4.1.0",
           "platform": "v4-time64",
-          "unpacked_bytes": 76708
+          "unpacked_bytes": 39805
         },
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-arm64.tar.gz",
-          "sha256": "3d6d7ca47451693ae252161b1e8b022a87c3c2f77733017abb18134eb8f76fe5",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-linux-arm64.tar.gz",
+          "sha256": "3487db415497beb7fced1ca620d17a338e754f8950e142a32925b306d3b5d772",
           "min_harmony_version": "4.1.0",
           "platform": "linux-arm64",
-          "unpacked_bytes": 109338
+          "unpacked_bytes": 109427
         },
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-armhf.tar.gz",
-          "sha256": "633e1002acea217b3f1cb635aa16e89cbe3e693073519ee0613d69901aa8aacb",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-linux-armhf.tar.gz",
+          "sha256": "c39327babbad594c146ded6bcbb9e98d51863c08c7a331134d119e5689cbe0a2",
           "min_harmony_version": "4.1.0",
           "platform": "linux-armhf",
-          "unpacked_bytes": 92586
+          "unpacked_bytes": 92675
         },
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-x86_64.tar.gz",
-          "sha256": "7fb3cad68a128f235de6f4516a16c7a2b867ca34a76ca67b26bf43a4ce79df69",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-linux-x86_64.tar.gz",
+          "sha256": "fc423526abaf824cf0b74a6b887088c4d19e4ba25957a09548531ad5233594c8",
           "min_harmony_version": "4.1.0",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 97107
+          "unpacked_bytes": 97196
         }
       ],
       "device_definition": {
