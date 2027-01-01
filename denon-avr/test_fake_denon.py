@@ -104,6 +104,18 @@ class FakeDenon:
             if cmd == "Z2OFF":
                 self.z2 = "OFF"
                 return ["Z2OFF"]
+            if cmd == "Z2UP":
+                self.z2_vol = f"{min(80, int(self.z2_vol[:2]) + 1):02d}"
+                return [f"Z2{self.z2_vol}"]
+            if cmd == "Z2DOWN":
+                self.z2_vol = f"{max(0, int(self.z2_vol[:2]) - 1):02d}"
+                return [f"Z2{self.z2_vol}"]
+            if cmd == "Z2MUON":
+                self.z2_mute = "MUON"
+                return ["Z2MUON"]
+            if cmd == "Z2MUOFF":
+                self.z2_mute = "MUOFF"
+                return ["Z2MUOFF"]
             if cmd == "Z3ON":
                 self.z3 = "ON"
                 return ["Z3ON"]
@@ -113,6 +125,8 @@ class FakeDenon:
             if cmd.startswith("Z2") and len(cmd) > 2:
                 self.z2_in = cmd[2:]
                 return [f"Z2{self.z2_in}"]
+            if cmd.startswith("Z3") and len(cmd) > 2:
+                return [cmd]
         return []
 
     def xml_status(self):
@@ -228,6 +242,20 @@ def main():
                 "commands": [{"name": f"C{i}", "raw": "x" * 200} for i in range(40)],
             },
             {
+                "id": "51",
+                "name": "Denon dB",
+                "plugin": "denon-avr",
+                "stateSource": "plugin",
+                "config": {"host": "127.0.0.1", "port": t_port, "http_port": h_port, "zone": 1, "volume_display": "db"},
+            },
+            {
+                "id": "52",
+                "name": "Denon Pct",
+                "plugin": "denon-avr",
+                "stateSource": "plugin",
+                "config": {"host": "127.0.0.1", "port": t_port, "http_port": h_port, "zone": 1, "volume_display": "percent"},
+            },
+            {
                 "id": "97",
                 "name": "Assumed Denon",
                 "plugin": "denon-avr",
@@ -298,17 +326,26 @@ def main():
                     time.sleep(0.03)
                 return pred()
 
-            # Streaming inventory + ']' in input name + strict stateSource filter
-            assert wait_for(lambda: latest_states.get("5", {}).get("input") == "Cable [Box]"), latest_states
+            # Streaming inventory + ']' in input name + strict stateSource filter + volumeText / soundMode
+            assert wait_for(lambda: latest_states.get("5", {}).get("input") == "Cable [Box]"
+                            and latest_states.get("51", {}).get("volumeText") == "-40 dB"
+                            and "52" in latest_states), latest_states
             assert abs(latest_states["5"]["volume"] - 0.5) < 0.01
+            assert latest_states["5"].get("volumeText") == "40", latest_states["5"]
+            assert latest_states["5"].get("soundMode") == "MOVIE", latest_states["5"]
+            assert "volumeText" not in latest_states["52"], latest_states["52"]
             assert "97" not in reported_ids, reported_ids
 
-            # Unsolicited push from receiver (half-dB MV455 + MUON + SIMPLAY)
-            avr.broadcast("PWON\rZMON\rMV455\rMUON\rSIMPLAY")
+            # Unsolicited push from receiver (half-dB MV455 + MUON + SIMPLAY + MSSTEREO)
+            avr.broadcast("PWON\rZMON\rMV455\rMUON\rSIMPLAY\rMSSTEREO")
             assert wait_for(lambda: latest_states.get("5", {}).get("power") == "on"
                             and latest_states.get("5", {}).get("muted") is True
-                            and latest_states.get("5", {}).get("input") == "Apple TV"), latest_states
+                            and latest_states.get("5", {}).get("input") == "Apple TV"
+                            and latest_states.get("5", {}).get("volumeText") == "45.5"
+                            and latest_states.get("5", {}).get("soundMode") == "STEREO"
+                            and latest_states.get("51", {}).get("volumeText") == "-34.5 dB"), latest_states
             assert abs(latest_states["5"]["volume"] - (45.5 / 80.0)) < 0.01
+            assert "volumeText" not in latest_states["52"], latest_states["52"]
 
             tx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
@@ -360,9 +397,23 @@ def main():
             assert send_cmd("d5", "5", "SystemStandby")["ok"] is True
             assert wait_for(lambda: "PWSTANDBY" in avr.telnet_cmds)
 
-            # Optional explicit Zone2On/Off and Zone3On/Off commands from Zone 1 device
+            # Optional explicit Zone2/Zone3 power, volume, mute, and source selection commands from Zone 1 device
             assert send_cmd("z2on", "5", "Zone2On")["ok"] is True
             assert wait_for(lambda: avr.z2 == "ON")
+            avr.telnet_cmds.clear()
+            for req_id, cmd_name, wire in [
+                ("z2aux1", "Zone2InputAux1", "Z2AUX1"),
+                ("z2aux2", "Zone2InputAux2", "Z2AUX2"),
+                ("z2usb", "Zone2InputUSB", "Z2USB/IPOD"),
+                ("z2heos", "Zone2InputHEOS", "Z2HEOS"),
+                ("z2src", "Zone2InputSource", "Z2SOURCE"),
+                ("z2vup", "Zone2VolumeUp", "Z2UP"),
+                ("z2mute", "Zone2MuteOn", "Z2MUON"),
+                ("z3heos", "Zone3InputHEOS", "Z3HEOS"),
+            ]:
+                assert send_cmd(req_id, "5", cmd_name)["ok"] is True
+                assert wait_for(lambda w=wire: w in avr.telnet_cmds), avr.telnet_cmds
+            assert avr.z2_in == "SOURCE" and avr.z2_mute == "MUON"
             assert send_cmd("z2off", "5", "Zone2Off")["ok"] is True
             assert wait_for(lambda: avr.z2 == "OFF")
             assert send_cmd("z3on", "5", "Zone3On")["ok"] is True
@@ -376,8 +427,8 @@ def main():
             assert send_cmd("z2", "6", "InputBluRay", zone=2)["ok"] is True
             assert wait_for(lambda: avr.z2_in == "BD")
             # Command-only Telnet socket must close after CMD_ONLY_IDLE_MS (400 ms in test build)
-            # while the stateSource=plugin device keeps its single persistent slot open.
-            assert wait_for(lambda: len(avr.clients) == 1, timeout=3.0), f"expected 1 client, got {len(avr.clients)}"
+            # while the 3 stateSource=plugin devices keep their persistent slots open.
+            assert wait_for(lambda: len(avr.clients) == 3, timeout=3.0), f"expected 3 clients, got {len(avr.clients)}"
             # Sending another command reopens cleanly.
             assert send_cmd("z3", "6", "InputDVD", zone=2)["ok"] is True
             assert wait_for(lambda: avr.z2_in == "DVD")
@@ -387,7 +438,7 @@ def main():
             assert send_cmd("w1", "8", "PowerOn", port=dead_port, http_port=dead_port, mac="11:22:33:44:55:66")["ok"] is True
             assert send_cmd("b1", "5", "BogusCmd")["ok"] is False
             time.sleep(0.4)
-            assert reported_ids == {"5"}, f"unexpected devices in state reports: {reported_ids}"
+            assert reported_ids == {"5", "51", "52"}, f"unexpected devices in state reports: {reported_ids}"
 
             tx.close()
             print("[+] ALL denon-avr fake Denon/Marantz E2E tests passed!")

@@ -1,8 +1,10 @@
-# Roon Plugin
+# Player for Roon
 
 Controls a [Roon](https://roon.app) zone over Roon's own extension API
 ([node-roon-api](https://github.com/RoonLabs/node-roon-api) is its reference), straight from the Hub:
 no Home Assistant or other bridge needed. The zone's state, title, artist, album and time go to the Hub.
+
+An independent, unofficial project: not made or endorsed by Roon Labs.
 
 ## Setup
 
@@ -72,7 +74,7 @@ Set the device's **State source** to the plugin (`"stateSource": "plugin"`).
 | `elapsed` `duration` | Seconds; live radio has none |
 | `volume` `muted` `input` `app` | Always null |
 
-## The Roon app on a screen remote
+## The app Player for Roon on a screen remote
 
 A remote with a screen can show what plays with its cover, choose a zone, move the music and browse. That is
 a separate app for the remote; it asks this plugin through the Hub's `plugin.call` (Hub software that has it;

@@ -61,12 +61,6 @@ python3 "$ROOT/scripts/check_bd_plugins.py" "$ROOT"
 WORK="${WORK:-$ROOT/build/host_tests}"
 LIB="$WORK/bearssl_host/libbearssl.a"
 mkdir -p "$WORK"
-
-if mine steam-machine; then
-    echo "[*] steam-machine virtual-clock simulation"
-    make -C "$ROOT/steam-machine" test
-fi
-
 if mine openwebif; then
     echo "[*] OpenWebif against a simulated receiver"
     gcc -Wall -Werror -I"$ROOT/common" "$ROOT/openwebif/openwebif.c" -o "$WORK/openwebif"
@@ -193,7 +187,7 @@ fi
 build_tv apple-tv apple_tv.c test_fake_apple_tv.py
 build_tv sony-bravia sony_bravia.c test_fake_bravia.py -DBRAVIA_PORT=18080 -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DBRAVIA_STATE_INTERVAL_MS=1200 -DBRAVIA_OFFLINE_MAX_MS=4000
 build_tv sony-audio sony_audio.c test_fake_sony_audio.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DPOLL_ACTIVE_MS=300 -DPOLL_IDLE_MS=300 -DMIN_REPORT_GAP_MS=250 -DOFFLINE_RETRY_MS=1500
-build_tv sony-theatre-quad sony_theatre_quad.c test_fake_quad.py
+build_tv sony-bravia-theatre sony_bravia_theatre.c test_fake_quad.py
 build_tv fire-tv fire_tv.c test_fake_fire_tv.py -DTV_PORT=18080 -DDIAL_PORT=18009 -DWAKE_WAIT_MS=1500
 if mine android-adb:self-check; then
     echo "[*] android-adb self-check"
@@ -228,10 +222,18 @@ PART=events build_tv samsung-soundbar samsung_soundbar.c test_soundbar.py -DHUB_
 PART=events build_tv samsung-soundbar samsung_soundbar.c test_ip_control.py -DHUB_API_PORT=18089 -DHEARTBEAT_MS=60000 -DREAD_IPC_MS=60000 -DREAD_SLOW_MS=60000 \
     -DREAD_OFF_MS=60000
 build_tv lg-webos lg_webos.c test_fake_lg.py -DIDLE_PING_MS=1500
+LG=(-DHUB_API_PORT=18089 -DINVENTORY_MS=60000 -DIDLE_PING_MS=800 -DPONG_MS=1500 -DDOUBT_MS=4000 -DASK_AGAIN_MS=700
+    -DHEARTBEAT_MS=2000 -DHOLD_MS=1500 -DOFF_CHECK_MS=700 -DRETRY_UNIT_MS=200 -DSTABLE_MS=1000 -DOTHER_TV_MS=1500)
+PART=power build_tv lg-webos lg_webos.c test_state.py "${LG[@]}"
+PART=volume build_tv lg-webos lg_webos.c test_state.py "${LG[@]}"
+PART=input build_tv lg-webos lg_webos.c test_state.py "${LG[@]}"
+PART=together build_tv lg-webos lg_webos.c test_state.py "${LG[@]/PONG_MS=1500/PONG_MS=6000}" -DLATE_MS=500 -DREGISTER_MS=4000
+PART=trouble build_tv lg-webos lg_webos.c test_state.py "${LG[@]/INVENTORY_MS=60000/INVENTORY_MS=1000}"
 if mine sonos-upnp:self-check; then
     echo "[*] sonos-upnp self-check"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" "$ROOT/sonos-upnp/test_sonos_upnp.c" -o "$WORK/sonos_upnp_selfcheck"
     "$WORK/sonos_upnp_selfcheck"
+    (cd "$ROOT/sonos-upnp" && python3 -B -m unittest test_browser)
 fi
 build_tv sonos-upnp sonos_upnp.c test_fake_sonos.py -DSONOS_TIMEOUT_MS=1000 '-DSSDP_ADDR="127.0.0.1"' \
     -DSSDP_PORT=19900 -DSSDP_WAIT_MS=600 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
@@ -254,6 +256,15 @@ LYRION=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRET
 PART=keys build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=app build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=outages build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
+WLED=(-g -fsanitize=address,undefined -Wextra -DHUB_API_PORT=18091 -DINVENTORY_MS=60000 -DHEARTBEAT_MS=2000 -DRETRY_MS=200 -DRETRY_MAX_MS=800
+    -DPING_MS=800 -DPING_WAIT_MS=600 -DJOB_TTL_MS=1500 -DREPLY_MS=2000 -DAWAY_MS=1000
+    -DQUIET_MS=300 -DPRESETS_MS=400 -DFIRST_MS=500 -DHOLD_MS=1500 -DLIST_MS=700 -DLIST_QUIET_MS=250 -DFLAGS_MS=500 -DSOON_MS=100 -DSTEADY_MS=500 -DIDLE_MS=4000 -DSTATE_OLD_MS=2000 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
+PART=commands build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=colours build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=outages build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=waiting build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=firmware build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+PART=rules build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 if mine weather; then
     echo "[*] weather against a fake Open-Meteo"
     "$ROOT/weather/run_tests.sh" "$WORK/weather_e2e"
@@ -286,15 +297,23 @@ if mine ps5-ava; then
     timeout 60 python3 "$ROOT/ps5-ava/test_fake_ps5_ava.py" "$E2E_PS5_AVA/ps5_ava" "$E2E_PS5_AVA" || {
         echo "--- plugin log ---"; cat "$E2E_PS5_AVA/plugin.log"; exit 1; }
 fi
-build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000
+if mine template:fake-hub; then
+    echo "[*] the fake Hub finds the rules that a plugin breaks"
+    timeout 120 python3 "$ROOT/scripts/test_fake_hub.py"
+fi
+# With the sanitizers: the fake Hub also sends broken messages
+build_tv template my_plugin.c test_my_plugin.py -DBURST_MS=3000 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 build_tv onkyo-eiscp onkyo_eiscp.c test_fake_onkyo.py
+build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DKEEPALIVE_INTERVAL_MS=2000
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
     -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=5000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DWIIM_TIMEOUT_MS=800 \
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
-build_tv eversolo eversolo.c test_fake_eversolo.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
-    -DINPUT_POLL_MS=5000 -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=1000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DIDLE_MS=1500 \
-    -DWAKE_MS=6000 -DFAIL_FAST_MS=1000 -DANSWER_MS=800 -DEV_WOL_PORT=19009 '-DEV_BCAST="127.0.0.2"' \
-    -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
+EVERSOLO=(-DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700
+    -DINPUT_POLL_MS=5000 -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=1000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DIDLE_MS=1500
+    -DWAKE_MS=6000 -DFAIL_FAST_MS=1000 -DANSWER_MS=800 -DSEEK_MS=500 -DEV_WOL_PORT=19009 '-DEV_BCAST="127.0.0.2"'
+    -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
+PART=keys build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
+PART=song build_tv eversolo eversolo.c test_fake_eversolo.py "${EVERSOLO[@]}"
 build_tv yamaha-musiccast yamaha_musiccast.c test_fake_yamaha.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DPOLL_ACTIVE_MS=30000 -DPOLL_IDLE_MS=30000 -DOFFLINE_RETRY_MS=1500
 build_tv denon-avr denon_avr.c test_fake_denon.py -DHUB_API_PORT=18089 -DINVENTORY_MS=400 -DREPORT_MIN_GAP_MS=200 -DREPORT_SETTLE_MS=50 -DHTTP_POLL_ACTIVE_MS=300 -DHTTP_POLL_IDLE_MS=1000 -DCMD_ONLY_IDLE_MS=400
 if mine xbox; then

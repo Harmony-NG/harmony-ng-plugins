@@ -4,6 +4,8 @@ Controls Eversolo streamers over their local HTTP API on port 9529, without the 
 cloud. Tested on a DMP-A6 and a DMP-A10 (firmware 1.6.40) and a DMP-A8 Gen 2 (firmware 1.2.15). Other
 models are untested.
 
+An independent, unofficial project: not made or endorsed by Eversolo.
+
 ## Setup
 
 Turn the Eversolo on. Then Device Studio > Add Device > **Eversolo Streamer**, enter its IP address and
@@ -68,6 +70,21 @@ A device whose state source is the plugin is read every 4 seconds:
 - `volume` (percent of the device's range), `muted`
 - `app`: for the internal player what the device names as the source, otherwise the name of the input
 
+On a Hub that takes media fields (capability `device_state_media`, Harmony-NG 4.1.0 and later; the
+plugin asks the Hub at start and logs the answer), from the same read:
+
+- `title`, `artist`, `album`: the song of the device's own player while it plays or is paused. Cut to
+  127 bytes; control characters become spaces
+- `elapsed`, `duration` in seconds, for a track with a length: a live station has none, so both are `null`. The
+  Hub counts the position on while it plays, so the plugin reports a position that only ran on with the
+  next heartbeat, and a jump (a seek) at once
+
+There is no song while something else plays through the device, such as Roon or HQPlayer over the
+network: the device then still names the last song of its own player, which is not the one you hear. An
+external input has none either.
+
+An older Hub gets the report without these fields, as before.
+
 ## How it works
 
 - Every request is a connection of its own: the device answers without headers and closes it.
@@ -81,7 +98,8 @@ A device whose state source is the plugin is read every 4 seconds:
 ## Not covered
 
 - Outputs: switching from a fixed to a variable output can change the level by a lot.
-- Seeking, setting a volume, the title and artist of the track.
+- Seeking, setting a volume.
+- The song of anything but the device's own player, and covers.
 - Finding the device on the network: it is found by its address.
 - Zidoo players have a similar API and are untested.
 

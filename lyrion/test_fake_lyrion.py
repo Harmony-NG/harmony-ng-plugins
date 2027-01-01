@@ -624,6 +624,19 @@ if PART in ('', 'outages'):
     lms.players[DEN] = gone
     lms.changed()
 
+    print('Malformed lists')
+    s = lms.streams[0]
+    players = next(ch for ch, (pid, cmd) in s['subs'].items() if 'players_loop' in (lms.run(pid, cmd) or {}))
+    for what, b in (('of players', b'[{"channel":"%s","data":{"players_loop":[}]}]' % players.encode()), ('of messages', b'[}')):
+        s['c'].sendall(b'%X\r\n' % len(b) + b + b'\r\n')
+        time.sleep(.3)
+        ok = bool(send('Pause'))
+        check('one %s does not hang it' % what, ok)
+        if not ok:
+            p.proc.kill()  # it would not end by itself
+            sys.exit(1)
+    check('and the next good one counts', hub.shows('7', available=True))
+
     print('Outages')
     n = len(hub.reports)
     lms.drop()
