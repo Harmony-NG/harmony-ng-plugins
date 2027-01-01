@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """gen_repository.py keeps the release every Hub runs at the top level and the releases that need
 a newer Harmony-NG in "next": run from run_host_tests.sh."""
+import gzip
 import hashlib
 import io
 import json
@@ -43,7 +44,8 @@ with tempfile.TemporaryDirectory() as tmp:
     raw = (Path(__file__).resolve().parents[1] / "ps3-bd-remote" / "manifest.json").read_bytes()
     (root / "ps3-bd-remote" / "manifest.json").write_bytes(raw)
     (root / "repository.json").write_text('{"repo_name": "t", "plugins": []}')
-    with tarfile.open(dist / "ps3-bd-remote-plugin.tar.gz", "w:gz") as tar:
+    with gzip.GzipFile(dist / "ps3-bd-remote-plugin.tar.gz", "wb", mtime=0) as gz, \
+            tarfile.open(fileobj=gz, mode="w") as tar:
         member = tarfile.TarInfo("manifest.json")
         member.size = len(raw)
         tar.addfile(member, io.BytesIO(raw))
@@ -122,7 +124,8 @@ def gen(manifests, archives, previous=None):
                 json.dump(dict({'id': pid, 'name': pid, 'version': '1.0.0'}, **extra), f)
         os.makedirs(os.path.join(root, 'dist'))
         for name in archives:
-            with tarfile.open(os.path.join(root, 'dist', name), 'w:gz') as tar:
+            with gzip.GzipFile(os.path.join(root, 'dist', name), 'wb', mtime=0) as gz, \
+                    tarfile.open(fileobj=gz, mode='w') as tar:
                 data = name.encode()
                 member = tarfile.TarInfo('payload')
                 member.size = len(data)
