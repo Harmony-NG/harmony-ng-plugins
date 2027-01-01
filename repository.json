@@ -103,7 +103,7 @@
       "version": "1.1.4",
       "min_harmony_version": "4.0.0",
       "author": "Harmony-NG Community",
-      "description": "Control Apple TV HD and 4K (tvOS 13+) over local network via Companion Link (4-digit PIN pairing, mDNS port discovery, remote holds, apps, power, Wake-on-LAN). Protocol based on pyatv documentation (pyatv.dev/documentation/, MIT).",
+      "description": "Control Apple TV HD and 4K (tvOS 13+) over local network via Companion Link, with live power status. Includes 4-digit PIN pairing, mDNS port discovery, remote holds, apps, power and Wake-on-LAN. Protocol based on pyatv documentation (pyatv.dev/documentation/, MIT).",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/apple-tv",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.1.4/apple-tv-plugin.tar.gz",
       "sha256": "89e60086733a1655546586142d9f57207ab0960036d2690b1e4312cea25e1f95",
@@ -117,12 +117,28 @@
           "unpacked_bytes": 74745
         },
         {
+          "version": "1.2.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.2.2/apple-tv-plugin-v4-time64.tar.gz",
+          "sha256": "b33d9d8ceeb794248d3730b552d28cb26662363ada581acd74bb89617448ed09",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 87032
+        },
+        {
           "version": "1.1.4",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.1.4/apple-tv-plugin-linux-arm64.tar.gz",
           "sha256": "2b4c8c650758bf114131a9c28af4cb3a12389870bd473fabdba76864d97d8e5c",
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 156419
+        },
+        {
+          "version": "1.2.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.2.2/apple-tv-plugin-linux-arm64.tar.gz",
+          "sha256": "0f704eb1b4f32ae5fe181a1c6a212797319997a8948c8ef3c545a8234b25820f",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 181070
         },
         {
           "version": "1.1.4",
@@ -133,12 +149,28 @@
           "unpacked_bytes": 143763
         },
         {
+          "version": "1.2.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.2.2/apple-tv-plugin-linux-armhf.tar.gz",
+          "sha256": "bd0ac83694697b7542046a35ba61ea5bb5cad4316fdad086f4fbb24a32c696e3",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 164318
+        },
+        {
           "version": "1.1.4",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.1.4/apple-tv-plugin-linux-x86_64.tar.gz",
           "sha256": "0f25af9c03c29c583f7943bfff1f1ad566507f95ec3eff707c34af7ab622490d",
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 148276
+        },
+        {
+          "version": "1.2.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/apple-tv-v1.2.2/apple-tv-plugin-linux-x86_64.tar.gz",
+          "sha256": "42aa2a24c83756daea437e3f5b56c708c789acfd710865eace66263d31550b51",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 168831
         }
       ],
       "device_definition": {
