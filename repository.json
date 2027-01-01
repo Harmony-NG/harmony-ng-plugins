@@ -847,39 +847,39 @@
     {
       "id": "oppo-bluray",
       "name": "OPPO / Magnetar Blu-ray IP Control",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "min_harmony_version": "4.0.1",
       "author": "residualimages",
-      "description": "TCP/IP network control for OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players.",
+      "description": "TCP/IP network control and two-way power state reporting for OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/oppo-bluray",
-      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-v4-time64.tar.gz",
-      "sha256": "c355d7f0d12547a1512aafce8f00db1fd97adeb6ef24d7d3b4486d18e2b05a9c",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.1.0/oppo-bluray-plugin-v4-time64.tar.gz",
+      "sha256": "7acb522a2d8f42f1361c35d07126feda0d9ef02aa92c5331d8328108035a0428",
       "platform": "v4-time64",
-      "unpacked_bytes": 72852,
+      "unpacked_bytes": 44262,
       "next": [
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-linux-arm64.tar.gz",
-          "sha256": "700060184faf2aad7ef7bc3088097b12a354ac0db1bd08355393d05167f4d7c8",
+          "version": "1.1.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.1.0/oppo-bluray-plugin-linux-arm64.tar.gz",
+          "sha256": "e7395dc37a68df3f60229d6454a14697f4644edc8e0497e61fa3434ce183b24a",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 117758
+          "unpacked_bytes": 138420
         },
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-linux-armhf.tar.gz",
-          "sha256": "deed7636e75a4f379cafd308073fc336ab8117cedf9bae689369c7b39f05f797",
+          "version": "1.1.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.1.0/oppo-bluray-plugin-linux-armhf.tar.gz",
+          "sha256": "29728d8c7108f89b4faebdacbf530a56146273e226bbad678ec5a3f0de3bbeee",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 101022
+          "unpacked_bytes": 121668
         },
         {
-          "version": "1.0.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.0.0/oppo-bluray-plugin-linux-x86_64.tar.gz",
-          "sha256": "345aa95e50dddba38a4b08a2f04ba4f056266320c95685bcb3d65906a6ae8909",
+          "version": "1.1.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/oppo-bluray-v1.1.0/oppo-bluray-plugin-linux-x86_64.tar.gz",
+          "sha256": "e643a8561258d9f44a9e8756f71fea0cff07ecec072b9c0974dcce7836ca76f6",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 105519
+          "unpacked_bytes": 126189
         }
       ],
       "device_definition": {
@@ -1270,12 +1270,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "1.0.4",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-v4-time64.tar.gz",
-          "sha256": "47d6a504f39bf35adfe9ef0238e1b3fe7f63a14af87c8a897336e9b29e019d6a",
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.5/samsung-soundbar-plugin-v4-time64.tar.gz",
+          "sha256": "9df6a0943516bb731d9b2fe9177acb3887a9fb06e96ff776b66fca18aae94e8c",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 122692
+          "unpacked_bytes": 122750
         },
         {
           "version": "1.0.1",
@@ -1285,12 +1285,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "1.0.4",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-linux-arm64.tar.gz",
-          "sha256": "bb66560cde2bdb903cd482370c140328636dd80d19f4cb789369b1d42beb6bbc",
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.5/samsung-soundbar-plugin-linux-arm64.tar.gz",
+          "sha256": "4225b2024de420bc0cfb7b935b6856716d4af4316aa9c927f2aa8af80d488a50",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 286262
+          "unpacked_bytes": 286320
         },
         {
           "version": "1.0.1",
@@ -1300,12 +1300,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "1.0.4",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-linux-armhf.tar.gz",
-          "sha256": "5acb4b481a1099c140c466cb6a12a6ae69bdf17778991472e2e81b0e6c037f1b",
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.5/samsung-soundbar-plugin-linux-armhf.tar.gz",
+          "sha256": "f82a7622335c5d40e20efc640acbbc1687fc2730f7e4e3c0538503b698ecb52b",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 261302
+          "unpacked_bytes": 261360
         },
         {
           "version": "1.0.1",
@@ -1315,12 +1315,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "1.0.4",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.4/samsung-soundbar-plugin-linux-x86_64.tar.gz",
-          "sha256": "99de49e943e03c247c630b0af689bb1430100dc46ab5c2122e0e3588a5a09f50",
+          "version": "1.0.5",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/samsung-soundbar-v1.0.5/samsung-soundbar-plugin-linux-x86_64.tar.gz",
+          "sha256": "6eaa78fbfef2b7e9ed5059c4278b872159d3f81f484173166690c1a260a9fef5",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 286351
+          "unpacked_bytes": 286409
         }
       ],
       "device_definition": {
@@ -1507,12 +1507,12 @@
           "unpacked_bytes": 83160
         },
         {
-          "version": "0.3.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-v4-time64.tar.gz",
-          "sha256": "6e379df5acab19c67c4b750d0519a573015b74423c910ea20c9c2a75b8fa518a",
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.1/sonos-upnp-plugin-v4-time64.tar.gz",
+          "sha256": "daa2ded6b72757f4faabebb8b34e271184c788592a58d3a0e99d361ffb313d2d",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 81498
+          "unpacked_bytes": 81540
         },
         {
           "version": "0.2.0",
@@ -1523,12 +1523,12 @@
           "unpacked_bytes": 168978
         },
         {
-          "version": "0.3.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-arm64.tar.gz",
-          "sha256": "bcad236cc7f96cc2204ad386a6678b9ba88333c13d01e575e48bf4a06b4c9809",
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.1/sonos-upnp-plugin-linux-arm64.tar.gz",
+          "sha256": "ff1ba0d96671fcf801456bfee95200ad58ede05762bcbe10237a71b22f56e79b",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 177186
+          "unpacked_bytes": 177244
         },
         {
           "version": "0.2.0",
@@ -1539,12 +1539,12 @@
           "unpacked_bytes": 148114
         },
         {
-          "version": "0.3.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-armhf.tar.gz",
-          "sha256": "344090148434f4a50cbffc34c93045655fb28f183c4ad0221f8f5efce3ee00a3",
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.1/sonos-upnp-plugin-linux-armhf.tar.gz",
+          "sha256": "e5ad3609912f8412cafcc8b1232428e7aa19d22d3715241c81f3168c259bd875",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 156322
+          "unpacked_bytes": 156380
         },
         {
           "version": "0.2.0",
@@ -1555,12 +1555,12 @@
           "unpacked_bytes": 160859
         },
         {
-          "version": "0.3.0",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-x86_64.tar.gz",
-          "sha256": "221146e6897d28e4c012347df52bc01c144733e3dca5fff99d00d593280789c4",
+          "version": "0.3.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.1/sonos-upnp-plugin-linux-x86_64.tar.gz",
+          "sha256": "95e0736a1bc0b9d391e9310d1ef2ff81b14d537ac4cb11ede4fc6dd032f35dfe",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 164971
+          "unpacked_bytes": 165029
         }
       ],
       "device_definition": {
