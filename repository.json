@@ -256,6 +256,49 @@
       }
     },
     {
+      "id": "epson-projector",
+      "name": "Epson Projector",
+      "version": "0.1.2",
+      "min_harmony_version": "4.1.0",
+      "author": "Meir Miyara",
+      "description": "Control Epson projectors over the network (PJLink, ESC/VP.net, Web Control): power, inputs, AV mute and Wake-on-LAN, with live power, input and mute state.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/epson-projector",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/epson-projector-v0.1.2/epson-projector-plugin-v4-time64.tar.gz",
+      "sha256": "7f5083ecc756f412f9417a4c86d748fff0fbab3a897fb2cb54b61221998f07fb",
+      "platform": "v4-time64",
+      "unpacked_bytes": 68342,
+      "next": [
+        {
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/epson-projector-v0.1.2/epson-projector-plugin-linux-arm64.tar.gz",
+          "sha256": "7c5bba31778a3f9da3c6296b3daf0643208ad36836504aecd35bc930b6401a25",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 158328
+        },
+        {
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/epson-projector-v0.1.2/epson-projector-plugin-linux-armhf.tar.gz",
+          "sha256": "4ee7c7c064048f3019c9c2d3c7fd9e3b48a98c431052ee57afa7e1b819fae6ec",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 145672
+        },
+        {
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/epson-projector-v0.1.2/epson-projector-plugin-linux-x86_64.tar.gz",
+          "sha256": "70c4d81b4db7087e5f61047921811211d4d7a721dafd6207480caed9c9bd6309",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 150185
+        }
+      ],
+      "device_definition": {
+        "device_type": "projector",
+        "display_name": "Epson Projector"
+      }
+    },
+    {
       "id": "eversolo",
       "name": "Eversolo",
       "version": "0.1.0",
