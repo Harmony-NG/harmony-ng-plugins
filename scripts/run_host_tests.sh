@@ -61,6 +61,15 @@ python3 "$ROOT/scripts/check_bd_plugins.py" "$ROOT"
 WORK="${WORK:-$ROOT/build/host_tests}"
 LIB="$WORK/bearssl_host/libbearssl.a"
 mkdir -p "$WORK"
+
+if mine jmgo-n3-ultimate; then
+    echo "[*] jmgo-n3-ultimate virtual-clock simulation"
+    mkdir -p "$ROOT/jmgo-n3-ultimate/build"
+    gcc -std=c99 -Wall -Wextra -Werror -I"$ROOT/common" -I"$ROOT/jmgo-n3-ultimate/vendor" "$ROOT/jmgo-n3-ultimate/tests/test_sim.c" -o "$ROOT/jmgo-n3-ultimate/build/test_sim"
+    "$ROOT/jmgo-n3-ultimate/build/test_sim"
+    timeout 180 python3 "$ROOT/jmgo-n3-ultimate/tests/test_plugin.py"
+fi
+
 if mine openwebif; then
     echo "[*] OpenWebif against a simulated receiver"
     gcc -Wall -Werror -I"$ROOT/common" "$ROOT/openwebif/openwebif.c" -o "$WORK/openwebif"
@@ -74,6 +83,18 @@ if [ "$HOST_GROUP" != rust ] && [ -n "$PLUGINS" ] && [ ! -f "$LIB" ]; then
     (cd "$BEARSSL_DIR" && find src -name '*.c' -print0 | OUT="$WORK/bearssl_host/o" xargs -0 -n 1 -P "$(nproc)" \
         sh -c 'gcc -O2 -Iinc -Isrc -c "$1" -o "$OUT/$(echo "$1" | tr / _).o"' sh)
     ar rcs "$LIB" "$WORK"/bearssl_host/o/*.o
+fi
+
+if mine jmgo-n3-ultimate; then
+    E2E="$WORK/jmgo_remote"
+    rm -rf "$E2E" && mkdir -p "$E2E"
+    gcc -Wall -Wextra -Werror -DATV_DATA_DIR="\"$E2E/data\"" -DATV_STATUS="\"$E2E/status\"" -I"$BEARSSL_DIR/inc" -I"$ROOT/common" "$ROOT/jmgo-n3-ultimate/tests/test_remote.c" "$LIB" -o "$E2E/test_remote"
+    gcc -Wall -Wextra -Werror -DJMGO_TEST_PORT_OVERRIDE -DATV_DATA_DIR="\"$E2E/data\"" -DATV_STATUS="\"$E2E/status\"" \
+        -I"$BEARSSL_DIR/inc" -I"$ROOT/common" "$ROOT/jmgo-n3-ultimate/jmgo.c" "$ROOT/jmgo-n3-ultimate/remote_worker.c" \
+        "$ROOT/jmgo-n3-ultimate/tests/slow_key.c" "$ROOT/jmgo-n3-ultimate/tests/socketpair_ipc.c" "$LIB" \
+        -Wl,--wrap=br_rsa_i31_keygen,--wrap=socket,--wrap=bind,--wrap=sendto -o "$E2E/jmgo"
+    "$E2E/test_remote" fuzz
+    timeout 150 python3 "$ROOT/jmgo-n3-ultimate/tests/test_remote_tls.py" "$E2E/test_remote" "$E2E" "$E2E/jmgo"
 fi
 
 if mine android-tv; then

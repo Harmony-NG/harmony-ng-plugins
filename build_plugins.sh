@@ -214,6 +214,7 @@ build_c() {
     $STRIP "$OUT/$1/bin/$3"
     echo "[+] $3 binary built: $(ls -lh "$OUT/$1/bin/$3" | awk '{print $5}')"
 }
+build_c jmgo-n3-ultimate jmgo.c jmgo "$PLUGINS_ROOT/jmgo-n3-ultimate/remote_worker.c $BEARSSL_LINK"
 build_c wol wol.c wol
 build_c sony-bravia sony_bravia.c sony_bravia
 build_c sony-audio sony_audio.c sony_audio
@@ -294,7 +295,7 @@ fi
 # The plugins run on the Linux 6.18 Hub system (shared uClibc-ng, the toolchain's own C library):
 # the stock uClibc 0.9.30 limits (no <ctype.h>, __ctype_*_loc) are gone. (harmony-matter is static
 # and needs no library.)
-for b in openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
+for b in jmgo-n3-ultimate/bin/jmgo openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
          sony-bravia/bin/sony_bravia sony-audio/bin/sony_audio sony-bravia-theatre/bin/sony_bravia_theatre onkyo-eiscp/bin/onkyo_eiscp yamaha-musiccast/bin/yamaha_musiccast denon-avr/bin/denon_avr fire-tv/bin/fire_tv android-adb/bin/android_adb samsung-tv/bin/samsung_tv samsung-soundbar/bin/samsung_soundbar lg-webos/bin/lg_webos ps5-remote/bin/ps5_remote \
          ps5-ava/bin/ps5_ava android-tv/bin/android_tv apple-tv/bin/apple_tv sonos-upnp/bin/sonos_upnp sky-q/bin/skyq wiim/bin/wiim eversolo/bin/eversolo weather/bin/weather wled/bin/wled music-assistant/bin/music_assistant roon/bin/roon lyrion/bin/lyrion mantelmount-udp/bin/mantelmount_udp oppo-bluray/bin/oppo_bluray xbox/bin/xbox \
          $(for p in ${ONLY_SOME/harmony-matter/}; do ls "$OUT/$p/bin/" | sed "s|^|$p/bin/|"; done); do
@@ -319,7 +320,7 @@ done
 # 7. Package into dist/. The archives are reproducible (sorted names, no times or owners, modes
 # not taken from the umask: 0644/0755), so the same binaries always give the same SHA-256.
 mkdir -p "$PLUGINS_ROOT/dist"
-for p in openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion mantelmount-udp oppo-bluray xbox $ONLY_SOME; do
+for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion mantelmount-udp oppo-bluray xbox $ONLY_SOME; do
     wants "$p" || continue
     echo "[*] Packaging $p..."
     # The manifest names the platform: the Hub refuses a plugin of another platform, or of none.
