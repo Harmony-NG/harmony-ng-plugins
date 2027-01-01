@@ -1026,10 +1026,26 @@
           "unpacked_bytes": 146042
         },
         {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-v4-time64.tar.gz",
+          "sha256": "c54525602af7bbb50ee45ec182086c139dab1a8444faa373259b38066a42bc88",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 31105
+        },
+        {
           "version": "1.5.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.0/ps5-wake-plugin-linux-arm64.tar.gz",
           "sha256": "78fd93831718693e61c32669a821f5ad9b0d9a0c21613080e07554aa15064e27",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 133872
+        },
+        {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-linux-arm64.tar.gz",
+          "sha256": "aec7247100988df035ecd822448dd61127d1d6a1e655927ffe05f60c1975d48f",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
           "unpacked_bytes": 133872
         },
@@ -1042,10 +1058,26 @@
           "unpacked_bytes": 108580
         },
         {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-linux-armhf.tar.gz",
+          "sha256": "874c1af3a7ae7fc15d708dbb28957c173eae4b4b5c0d485c810656b1bc11db16",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 108580
+        },
+        {
           "version": "1.5.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.0/ps5-wake-plugin-linux-x86_64.tar.gz",
           "sha256": "de8441f54a362bae323f8fa8f32bbbf6d8c0c11039c2da83ee15be5b063109bd",
           "min_harmony_version": "4.0.0",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 121689
+        },
+        {
+          "version": "1.5.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/ps5-wake-v1.5.1/ps5-wake-plugin-linux-x86_64.tar.gz",
+          "sha256": "757d2cb3c6411536b141e337a9d82074568b59aae1f7a8c04e7cf577202c9a75",
+          "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
           "unpacked_bytes": 121689
         }
