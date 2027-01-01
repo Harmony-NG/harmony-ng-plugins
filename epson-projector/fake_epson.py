@@ -1,5 +1,5 @@
 """A fake Epson projector for the host tests: PJLink class 2 on a loopback port."""
-import hashlib, queue, socket, threading, time
+import hashlib, os, queue, socket, threading, time
 
 OFF, ON, COOL, WARM = 0, 1, 2, 3
 
@@ -174,12 +174,14 @@ class FakeEsc:
         self.password = password
         self.mode = mode          # ok, standby (hello status 0x45), idle_drop (closes after each answer)
         self.stale = False        # a stray answer follows every answer
+        self.chunk = bool(os.environ.get('EP_ESC_CHUNK'))  # every reply goes out byte by byte, its ':' 50 ms after the rest
+        self.sources = {'30', 'A0', '10', '80'}
         self.refuse_set = False   # PWR ON is answered with ERR
         self.delay = {}           # a command line -> seconds before its answer
         self.hellos = []          # the bytes of every hello received
         self.overlap = 0          # commands that came while another was not answered yet
         self.warm_s, self.cool_s = warm_s, cool_s
-        self.power, self.source, self.mute, self.cmode = OFF, '30', 'OFF', '07'
+        self.power, self.source, self.mute = OFF, '30', 'OFF'
         self.log = queue.Queue()
         self.all = []
         self.connections = 0
@@ -192,6 +194,10 @@ class FakeEsc:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
+        try:
+            self.srv.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.srv.close()
 
     def _accept(self):
@@ -270,7 +276,7 @@ class FakeEsc:
                                 return
                             self.overlap += 1
                         c.settimeout(None)
-                    c.sendall(answer)
+                    self._send(c, answer, True)
                     served += 1
                     if self.stale:
                         time.sleep(0.02)
@@ -281,6 +287,22 @@ class FakeEsc:
             pass
         finally:
             c.close()
+
+    def _send(self, c, data, reply=False):
+        """A reply as it leaves the projector. In chunk mode every byte is a packet of its own, the ':' of a reply follows the rest after
+        50 ms, and a set (which has only the ':') is led by a CR: the guide gives a CR before the ':' of an answer."""
+        if not self.chunk:
+            c.sendall(data)
+            return
+        head, colon = (data[:-1], b':') if reply and data.endswith(b':') else (data, b'')
+        if reply and not head:
+            head = b'\r'
+        for i in range(len(head)):
+            c.sendall(head[i:i + 1])
+            time.sleep(0.003)
+        if colon:
+            time.sleep(0.05)
+            c.sendall(colon)
 
     def _answer(self, line):
         with self.lock:
@@ -299,8 +321,6 @@ class FakeEsc:
                     return b'SOURCE=' + self.source.encode() + b'\r:'
                 if k == 'MUTE':
                     return b'MUTE=' + self.mute.encode() + b'\r:'
-                if k == 'CMODE':
-                    return b'CMODE=' + self.cmode.encode() + b'\r:'
                 return b'ERR\r:'
             self.log.put(line)
             if self.refuse_set and line == 'PWR ON':
@@ -321,14 +341,11 @@ class FakeEsc:
                 return b'ERR\r:'
             if self.power != ON:
                 return b'ERR\r:'
-            if key == 'SOURCE' and arg in ('30', 'A0', '10'):
+            if key == 'SOURCE' and arg in self.sources:
                 self.source = arg
                 return b':'
             if key == 'MUTE' and arg in ('ON', 'OFF'):
                 self.mute = arg
-                return b':'
-            if key == 'CMODE':
-                self.cmode = arg
                 return b':'
             return b'ERR\r:'
 

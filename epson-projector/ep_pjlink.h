@@ -103,7 +103,7 @@ static int pj_plan(ep_dev_t *d, const job_t *j) {
     switch (j->op) {
     case OP_TOGGLE:
         if (j->step) return 0;
-        snprintf(c, n, "%%1POWR ?");
+        snprintf(c, n, j->arg ? "%%1AVMT ?" : "%%1POWR ?");
         return 1;
     case OP_POLL:
         if (j->step == 0) snprintf(c, n, "%%1POWR ?");

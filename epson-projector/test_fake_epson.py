@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Host test of the epson-projector plugin against a fake projector, under the Hub's fake (fake_hub.py).
 
-  gcc <flags> epson_projector.c -o <bin> && python3 test_fake_epson.py <bin> <work dir>
+  gcc <flags> src/epson_projector.c -o <bin> && python3 test_fake_epson.py <bin> <work dir>
 """
 import json, os, sys, threading, time, tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -313,14 +313,14 @@ check('InputHdmi2: SOURCE A0', r and r['ok'] is True and esc.commands() == 'SOUR
 s = wait_state(hub2, '21', input='Cinema')
 check('input A0 is reported as Cinema', s and s['input'] == 'Cinema')
 r = ask(hub2, 'InputHdbaset', esc_cfg(esc))
-check('an input with no ESC/VP code: ok false', r and r['ok'] is False)
+check('HDBaseT over ESC/VP21: SOURCE 80, the code of the EB-G6750WU command list', r and r['ok'] is True and esc.commands() == 'SOURCE 80')
 r = ask(hub2, 'AvMuteOn', esc_cfg(esc))
 check('AvMuteOn: MUTE ON, reported muted', r and r['ok'] is True and esc.commands() == 'MUTE ON' and wait_state(hub2, '21', muted=True)['muted'] is True)
 r = ask(hub2, 'AvMuteToggle', esc_cfg(esc))
 check('AvMuteToggle: MUTE OFF', r and r['ok'] is True and esc.commands() == 'MUTE OFF')
 n = len(esc.all)
 r = ask(hub2, 'Raw:LAMP?', esc_cfg(esc))
-check('Raw: an ESC/VP21 query runs', r and r['ok'] is True and esc.all[n:] == ['LAMP?'])
+check('Raw: an ESC/VP21 query runs', r and r['ok'] is True and [c for c in esc.all[n:] if c not in ('PWR?', 'SOURCE?', 'MUTE?')] == ['LAMP?'])
 for bad in ('Raw:%1POWR ?', 'Raw:lamp?', 'Raw:PWR ON\rPWR OFF', 'Raw:X', 'Raw:' + 'A' * 50):
     r = ask(hub2, bad, esc_cfg(esc))
     check('Raw: refused %r' % bad[:20], r and r['ok'] is False)

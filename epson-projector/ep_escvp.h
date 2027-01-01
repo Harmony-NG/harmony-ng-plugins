@@ -44,14 +44,14 @@ static int esc_complete(const ex_t *x) {
     const char *c = x->cmd, *e = strpbrk(c, "? "), *p;
     char key[24];
     size_t n = e ? (size_t)(e - c) : strlen(c);
-    if (strstr(x->rx, "ERR")) return 1;
+    if ((p = strstr(x->rx, "ERR")) != NULL) return strchr(p, ':') != NULL;
     if (!e || *e != '?') return strchr(x->rx, ':') != NULL;
     if (n >= sizeof(key) - 1) return 1;
     memcpy(key, c, n);
     key[n] = '=';
     key[n + 1] = '\0';
     p = strstr(x->rx, key);
-    return p && strpbrk(p, "\r:");
+    return p && strchr(p, ':');
 }
 
 static int esc_finish(ep_dev_t *d) {
@@ -131,7 +131,7 @@ static int esc_plan(ep_dev_t *d, const job_t *j) {
     switch (j->op) {
     case OP_TOGGLE:
         if (j->step) return 0;
-        snprintf(c, n, "PWR?");
+        snprintf(c, n, j->arg ? "MUTE?" : "PWR?");
         return 1;
     case OP_POLL:
         if (j->step == 0) snprintf(c, n, "PWR?");
@@ -161,6 +161,8 @@ static int esc_plan(ep_dev_t *d, const job_t *j) {
     case OP_RAW:
         if (j->step) return 0;
         snprintf(c, n, "%s", j->text);
+        d->ex.exch_ms = plg_prefix(j->text, "PWR ON") ? ESC_PWR_ON_MS : plg_prefix(j->text, "PWR OFF") ? ESC_PWR_OFF_MS
+                        : plg_prefix(j->text, "SOURCE ") ? ESC_SOURCE_MS : ESC_OTHER_MS;
         return 1;
     }
     return 0;

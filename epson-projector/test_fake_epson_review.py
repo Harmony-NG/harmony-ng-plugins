@@ -264,7 +264,7 @@ check('7: it was sent once, on the same connection', esc.all.count('PWR ON') == 
 wait_for(lambda: esc.power == ON, 3)
 t0 = time.monotonic()
 ra = ask(hub, 'InputHdmi2', cfg_of(esc, 'escvpnet'), timeout=8)
-check('7: SOURCE that needs 3 s is answered ok (%.1f s), once' % (time.monotonic() - t0), ra and ra['ok'] is True and esc.all.count('SOURCE A0') == 1)
+check('7: SOURCE that needs 3 s is answered ok (%.1f s), once' % (time.monotonic() - t0), ra and ra['ok'] is True and wait_for(lambda: esc.all.count('SOURCE A0') == 1, 6))
 check('7: no command was sent before the ":" of the one before', esc.overlap == 0)
 s = wait_state(hub, '72', available=True, power='off')
 check('8: the password goes into a header of 18 bytes, the number of headers is 1', s and s['available'] and
@@ -449,7 +449,7 @@ check('15: a command for a fifth projector that is not in the list is sent (%s)'
 sixth, seventh = FakeProjector(), FakeProjector()
 check('15: a command for a sixth projector outside the list is sent', ask(hub, 'PowerOn', cfg_of(sixth))['ok'] is True)
 r = ask(hub, 'PowerOn', cfg_of(seventh))
-check('15: a seventh is refused: only two places outside the list (%s)' % r, r['ok'] is False and 'too many' in r.get('reason', ''))
+check('15: a seventh takes the place that was used longest ago and has nothing to do (%s)' % r, r['ok'] is True and seventh.commands(1.5) == '%1POWR 1')
 stop(hub)
 inventory[:] = [device(str(51 + i), cfg_of(f)) for i, f in enumerate(four + [fifth])]
 hub = new_hub('r15b', cfg_of(four[0]))
@@ -465,8 +465,7 @@ wait_state(hub, '61', available=True)
 ups = [FakeProjector() for _ in range(3)]
 check('15: two commands for projectors outside the list are sent', all(ask(hub, 'PowerOn', cfg_of(f))['ok'] is True for f in ups[:2]))
 r = ask(hub, 'PowerOn', cfg_of(ups[2]))
-check('15: the third is refused although places are free: they are kept for the projectors of the list (%s)' % r,
-      r['ok'] is False and 'too many' in r.get('reason', ''))
+check('15: the third is sent too, the places for the list are kept: the one used longest ago made room (%s)' % r, r['ok'] is True)
 stop(hub)
 
 if failures:

@@ -61,4 +61,5 @@ epson-projector/test_fake_epson.py 40
 epson-projector/test_fake_epson_web.py 10
 epson-projector/test_fake_epson_rules.py 55
 epson-projector:review 120
+epson-projector:round2 110
 oppo-bluray/test_fake_oppo.py 3

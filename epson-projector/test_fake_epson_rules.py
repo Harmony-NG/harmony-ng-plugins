@@ -49,8 +49,10 @@ PJ_IN = {'InputHdmi1': '32', 'InputHdmi2': '33', 'InputComputer1': '11', 'InputC
 #   https://files.support.epson.com/docid/cpd6/cpd65864/EN/Monitoring/Reference/esc_vp21_command_list.html
 # and for S-Video (42; 41 is Video, 40 steps through the video inputs) the home projector guide
 #   https://www.epson.com.au/d/pub/epson/drivers/h_escvp21_e_h.pdf
+# and for HDBaseT (80, EB-G6750WU only) page 150 of the manual of that projector
+#   https://fitness.manualsonline.com/manuals/mfg/epson/ebg6150.html?p=150
 ESC_IN = {'InputHdmi1': '30', 'InputHdmi2': 'A0', 'InputComputer1': '10', 'InputComputer2': '20', 'InputVideo': '41', 'InputSVideo': '42',
-          'InputUsb': '52', 'InputLan': '53', 'InputScreenMirroring': '56'}
+          'InputUsb': '52', 'InputLan': '53', 'InputScreenMirroring': '56', 'InputHdbaset': '80'}
 
 def wire(proto, cmd, state_on=True):
     if cmd == 'PowerOn':
@@ -135,10 +137,10 @@ code_inputs = set(re.findall(r'\{"(Input\w+)", "[^"]+", (?:"\w+"|NULL), (?:"\w+"
 manifest_inputs = {n for n in commands if n.startswith('Input')}
 print('the manifest and the code')
 check('every input command of the manifest is in the code, and the other way round', manifest_inputs == code_inputs and len(code_inputs) == 10)
-check('the other commands are the power, mute and colour commands', set(commands) - manifest_inputs == {'PowerOn', 'PowerOff', 'PowerToggle', 'AvMuteOn', 'AvMuteOff', 'AvMuteToggle'})
+check('the other commands are the power and mute commands', set(commands) - manifest_inputs == {'PowerOn', 'PowerOff', 'PowerToggle', 'AvMuteOn', 'AvMuteOff', 'AvMuteToggle'})
 check('no command name twice, every keyCode is PLUGIN:<id>:<name>', len(commands) == len(dd['default_commands']) + len(dd['optional_commands'])
       and all(c['keyCode'] == 'PLUGIN:%s:%s' % (ID, n) for n, c in commands.items()))
-check('manifest: the first Hub with command_sent events, the Hub platform', manifest['min_harmony_version'] == MIN_VERSION and manifest['platform'] == 'v4-time64')
+check('manifest: the plugin works from 4.1.0 without the command_sent event (Hubs from 4.1.3 send it), the Hub platform', manifest['min_harmony_version'] == MIN_VERSION and manifest['platform'] == 'v4-time64')
 check('the report gap and the heartbeat of the defaults', int(re.search(r'#define REPORT_GAP_MS (\d+)', ep_h).group(1)) >= 1000
       and int(re.search(r'#define HEARTBEAT_MS (\d+)', ep_h).group(1)) <= 30000)
 

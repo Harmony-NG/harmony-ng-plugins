@@ -326,7 +326,14 @@ if mine epson-projector:review; then
     gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long"
     rm -rf "$WORK/epson-projector_review"
     timeout 400 python3 "$ROOT/epson-projector/test_fake_epson_review.py" "$WORK/epson-projector_long" "$WORK/epson-projector_review" || {
-        echo "--- plugin log ---"; cat "$WORK/epson-projector_review/plugin.log"; exit 1; }
+        echo "--- plugin logs ---"; tail -n 60 "$WORK"/epson-projector_review/*/plugin.log 2>/dev/null; exit 1; }
+fi
+if mine epson-projector:round2; then
+    echo "[*] epson-projector second review points and the command matrix against a fake device"
+    gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long2"
+    rm -rf "$WORK/epson-projector_round2"
+    timeout 400 python3 "$ROOT/epson-projector/test_fake_epson_round2.py" "$WORK/epson-projector_long2" "$WORK/epson-projector_round2" || {
+        echo "--- plugin logs ---"; tail -n 60 "$WORK"/epson-projector_round2/*/plugin.log 2>/dev/null; exit 1; }
 fi
 if mine xbox; then
     echo "[*] xbox self-check"

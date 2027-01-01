@@ -2,7 +2,7 @@
 #define EP_H
 
 #define MAX_DEVS 4
-#define MAX_ADHOC 2
+#define MAX_ADHOC 5
 #define MAX_SLOTS (MAX_DEVS + MAX_ADHOC)
 #define MAX_IN 16
 #define MAX_Q 4
@@ -90,6 +90,8 @@ typedef struct {
  *   https://files.support.epson.com/docid/cpd6/cpd65864/EN/Monitoring/Reference/esc_vp21_command_list.html
  *   (10 Computer 1, 20 Computer 2, 30 HDMI 1, A0 HDMI 2, 41 Video, 52 USB, 53 LAN, 56 Miracast), and for S-Video the guide of
  *   the home projectors https://www.epson.com.au/d/pub/epson/drivers/h_escvp21_e_h.pdf (40 steps through the video inputs, 41 RCA, 42 S-Video).
+ * HDBaseT: SOURCE 80 is in the ESC/VP21 command list of the EB-G6750WU (page 150 of its manual, marked "EB-G6750WU only"):
+ *   https://fitness.manualsonline.com/manuals/mfg/epson/ebg6150.html?p=150
  * Left out, no single code in Epson's documents: Component (14 or 15, or 23 or 24, by model), HDMI 3 and 4, SDI, WirelessHD. */
 static const input_t s_inputs[] = {
     {"InputHdmi1", "HDMI 1", "32", "30"},
@@ -101,7 +103,7 @@ static const input_t s_inputs[] = {
     {"InputUsb", "USB", "41", "52"},
     {"InputLan", "LAN", "52", "53"},
     {"InputScreenMirroring", "Screen Mirroring", "57", "56"},
-    {"InputHdbaset", "HDBaseT", "56", NULL},
+    {"InputHdbaset", "HDBaseT", "56", "80"},
 };
 #define N_INPUTS ((int)(sizeof(s_inputs) / sizeof(s_inputs[0])))
 
@@ -109,6 +111,7 @@ typedef struct {
     int op, arg, step, pair;
     int detect, detected;       /* a poll that finds the protocol before a command; a command that had one */
     int wake, prev_power;       /* a PowerOn after a magic packet; the power state before an open power command, plus 1 */
+    int decided;                /* a PowerOn that was judged at the front of the queue: held or sent */
     uint64_t since, retry_at, wake_until;
     char id[32], text[48];
 } job_t;
@@ -143,7 +146,7 @@ typedef struct {
     unsigned w_nc;
     int w_have;
     char w_realm[64], w_nonce[96], w_opaque[64], w_qop[16], w_alg[16];
-    uint64_t next_poll, burst_until, still_at, pend_until, last_cmd;
+    uint64_t next_poll, burst_until, still_at, pend_until, last_cmd, seen_at;
     int pend_on, pend_in, pend_in_idx;
     uint64_t pend_in_until;
     int rep_power, rep_avail, rep_muted;

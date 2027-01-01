@@ -152,4 +152,4 @@ if failures:
     print('[-] %d check(s) failed' % len(failures))
     print(open(hub.log_path, errors='replace').read())
     sys.exit(1)
-print('[+] epson-projector web control and colour mode checks passed')
+print('[+] epson-projector web control checks passed')

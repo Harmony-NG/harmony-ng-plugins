@@ -1,7 +1,7 @@
 {
   "id": "epson-projector",
   "name": "Epson Projector",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "Meir Miyara",

@@ -15,7 +15,7 @@ class FakeWeb:
         self.expire = False       # the next authenticated request gets a 401 with a new nonce
         self.refuse_directsend = False  # a command that sets something gets status 200 and a "403 Forbidden" page
         self.drop_n = 0           # the next n authenticated requests are closed without an answer
-        self.power, self.source, self.mute, self.cmode = OFF, '30', 'OFF', '07'
+        self.power, self.source, self.mute = OFF, '30', 'OFF'
         self.nonce = '0118db:0001cafe'
         self.nonce_n = 1
         self.requests = []        # (path, status)
@@ -122,8 +122,8 @@ class FakeWeb:
         if path.startswith('/cgi-bin/json_query?jsoncallback='):
             key = path.split('=', 1)[1].replace('%3F', '')
             val = {'PWR': '0%d' % {OFF: 0, ON: 1, WARM: 2, COOL: 3}[self.power], 'SOURCE': self.source,
-                   'MUTE': self.mute, 'CMODE': self.cmode, 'LAMP': '1234'}.get(key)
-            if key in ('SOURCE', 'MUTE', 'CMODE') and self.power not in (ON, WARM):
+                   'MUTE': self.mute, 'LAMP': '1234'}.get(key)
+            if key in ('SOURCE', 'MUTE') and self.power not in (ON, WARM):
                 val = None
             if val is None:
                 return b'{"projector":{"feature":{"reply":"ERR"}}}'
@@ -142,8 +142,6 @@ class FakeWeb:
                 self.source = arg
             elif self.power == ON and key == 'MUTE':
                 self.mute = arg
-            elif self.power == ON and key == 'CMODE':
-                self.cmode = arg
             return b'{}'
         return b''
 

@@ -130,11 +130,25 @@ static ep_dev_t *dev_find(const char *host, int port) {
     return NULL;
 }
 
-/* The projectors of the Hub's list have MAX_DEVS places; a Check or a command for one that is not in the list has MAX_ADHOC more */
+/* A projector outside the list that has nothing to do: no job, nothing held, no open exchange */
+static int adhoc_idle(const ep_dev_t *d) {
+    return d->used && !d->reported && !d->nq && !d->pend_on && !d->pend_in && !d->ex.stage;
+}
+
+/* The projectors of the Hub's list have MAX_DEVS places; a Check or a command for one that is not in the list has MAX_ADHOC more.
+ * When both are taken, the one that was used longest ago and has nothing to do gives its place up. */
 static ep_dev_t *dev_alloc(int listed) {
     int adhoc = 0;
-    for (int i = 0; i < MAX_SLOTS; i++) adhoc += s_dev[i].used && !s_dev[i].reported;
-    if (!listed && adhoc >= MAX_ADHOC) return NULL;
+    ep_dev_t *old = NULL;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        adhoc += s_dev[i].used && !s_dev[i].reported;
+        if (adhoc_idle(&s_dev[i]) && (!old || s_dev[i].last_cmd < old->last_cmd)) old = &s_dev[i];
+    }
+    if (!listed && adhoc >= MAX_ADHOC) {
+        if (!old) return NULL;
+        dev_free(old);
+        return old;
+    }
     for (int i = 0; i < MAX_SLOTS; i++)
         if (!s_dev[i].used) return &s_dev[i];
     return NULL;
@@ -334,7 +348,7 @@ static int job_add(ep_dev_t *d, int op, int arg, const char *text, const char *i
 }
 
 /* The answer to the pairing button: what was found, read only */
-static void pair_done(ep_dev_t *d, int err) {
+static void pair_done(ep_dev_t *d, int err, const char *note) {
     static const char *const names[] = {"PJLink", "ESC/VP.net", "Web Control"};
     char msg[160], ip[16] = "", mac[18] = "", cfg[48] = "";
     if (err != ER_NONE) {
@@ -347,17 +361,17 @@ static void pair_done(ep_dev_t *d, int err) {
     }
     if (d->lk.ip.s_addr && inet_ntop(AF_INET, &d->lk.ip, ip, sizeof(ip)) && wol_arp_lookup(ip, mac) == 0)
         snprintf(cfg, sizeof(cfg), "\"mac\": \"%s\"", mac);
-    if (d->model[0]) snprintf(msg, sizeof(msg), "Found %.60s over %s", d->model, names[cur_xp(d)]);
-    else snprintf(msg, sizeof(msg), "Found a projector over %s", names[cur_xp(d)]);
+    if (d->model[0]) snprintf(msg, sizeof(msg), "Found %.60s over %s%s", d->model, names[cur_xp(d)], note);
+    else snprintf(msg, sizeof(msg), "Found a projector over %s%s", names[cur_xp(d)], note);
     plg_status(ID, 1, "start_pair", "done", msg, cfg);
 }
 
 static void job_finish(ep_dev_t *d, int err, uint64_t now) {
     job_t *j = &d->q[0];
     int ok = err == ER_NONE;
-    if (j->pair) pair_done(d, err);
+    if (j->pair) pair_done(d, err, "");
     if (err != ER_SILENT) reply(j->id, ok, ok ? NULL : pj_reason(err, d->ex.code));
-    if (!ok && j->prev_power && (j->op == OP_POWER_ON || j->op == OP_POWER_OFF)) d->power = j->prev_power - 1;
+    if (!ok && d->reach && j->prev_power && (j->op == OP_POWER_ON || j->op == OP_POWER_OFF)) d->power = j->prev_power - 1;
     if (j->op == OP_POLL) {
         int busy = now < d->burst_until || d->power == PW_WARM || d->power == PW_COOL || pending(d);
         d->next_poll = now + (busy ? BURST_POLL_MS : POLL_MS);
@@ -371,7 +385,17 @@ static void job_finish(ep_dev_t *d, int err, uint64_t now) {
     if (detect_failed && d->nq && d->q[0].detected && !d->q[0].wake) job_finish(d, err, now);
 }
 
-static void cmd_power(ep_dev_t *d, const plg_msg_t *m, int on, uint64_t now);
+/* PowerToggle and AvMuteToggle: the job becomes the command for the state that was read (arg 1 is the mute) */
+static void toggle_resolve(ep_dev_t *d, job_t *j) {
+    if (j->arg) {
+        j->op = OP_MUTE;
+        j->arg = d->muted != 1;
+    } else {
+        j->op = d->power != PW_ON && d->power != PW_WARM ? OP_POWER_ON : OP_POWER_OFF;
+    }
+    j->step = 0;
+    j->prev_power = j->decided = 0;
+}
 
 static void exchange_failed(ep_dev_t *d, uint64_t now) {
     if (d->ex.stale) {
@@ -405,6 +429,7 @@ static void exchange_failed(ep_dev_t *d, uint64_t now) {
     }
     if (++d->fails >= FAIL_MAX) {
         d->reach = 0;
+        d->power = PW_UNKNOWN;
         d->locked = 0;
         d->cand = 0;
         esc_drop(d);
@@ -424,6 +449,7 @@ static void exchange_done(ep_dev_t *d, uint64_t now) {
     d->fails = d->tried = d->auth_seen = 0;
     d->locked = 1;
     d->reach = 1;
+    d->seen_at = now;
     d->auth_logged = 0;
     dev_learn(d);
     /* A refused question ends the poll only when it is the power state: the others are still asked */
@@ -432,11 +458,7 @@ static void exchange_done(ep_dev_t *d, uint64_t now) {
         return;
     }
     if (j->op == OP_TOGGLE) {
-        plg_msg_t m;
-        memset(&m, 0, sizeof(m));
-        snprintf(m.id, sizeof(m.id), "%s", j->id);
-        job_pop(d);
-        cmd_power(d, &m, d->power != PW_ON && d->power != PW_WARM, now);
+        toggle_resolve(d, j);
         note_state(d);
         return;
     }
@@ -455,6 +477,10 @@ static int raw_valid(int xp, const char *text) {
     return esc_raw_ok(text) && (xp != XP_WEB || web_raw(text, tmp, sizeof(tmp)));
 }
 
+static int state_trusted(const ep_dev_t *d, uint64_t now);
+static int wake_up(ep_dev_t *d, uint64_t now);
+static void cancel_held(ep_dev_t *d);
+
 /* An input that waits for the end of a warm-up; the reply is ok now, as for a PowerOn that waits for a cool-down */
 static void hold_input(ep_dev_t *d, int idx, const char *id, uint64_t now) {
     d->pend_in = 1;
@@ -472,7 +498,7 @@ static void dev_go(ep_dev_t *d, uint64_t now) {
         return;
     }
     if (d->pend_on) {
-        if (d->power == PW_OFF) {
+        if (d->power == PW_OFF || d->power == PW_UNKNOWN) {
             d->pend_on = 0;
             job_add(d, OP_POWER_ON, 0, NULL, NULL, now);
         } else if (d->power == PW_ON || d->power == PW_WARM || now >= d->pend_until) {
@@ -497,6 +523,23 @@ static void dev_go(ep_dev_t *d, uint64_t now) {
             return;
         }
         j->retry_at = 0;
+        /* A toggle of a projector that is polled is decided with the state it has now */
+        if (j->op == OP_TOGGLE && d->reported) toggle_resolve(d, j);
+        if (j->op == OP_POWER_OFF) cancel_held(d);
+        if (j->op == OP_POWER_ON && !j->decided) {
+            j->decided = 1;
+            if (d->power == PW_COOL) {
+                /* A projector that cools down refuses a PowerOn: it waits for the end of the cool-down, whenever the PowerOn came */
+                d->pend_on = 1;
+                d->pend_until = now + COOL_WAIT_MS;
+                d->next_poll = now;
+                d->burst_until = now + BURST_MS;
+                reply(j->id, 1, NULL);
+                job_pop(d);
+                continue;
+            }
+            if (!state_trusted(d, now)) j->wake = wake_up(d, now), j->wake_until = now + WAKE_WAIT_MS;
+        }
         /* Before the first command of a projector whose protocol is not known: a poll finds it, so that the command is checked and sent for it */
         if (j->op != OP_POLL && !j->detected && !d->locked && d->ncand > 1 && d->nq < MAX_Q) {
             memmove(&d->q[1], &d->q[0], (size_t)d->nq * sizeof(d->q[0]));
@@ -519,6 +562,7 @@ static void dev_go(ep_dev_t *d, uint64_t now) {
             continue;
         }
         if (j->op == OP_INPUT && !input_code(cur_xp(d), j->arg)) {
+            if (!j->id[0]) printf("[-] " ID ": the input was not set, the projector has no code for it\n");
             d->ex.code = 2;
             job_finish(d, ER_REFUSED, now);
             continue;
@@ -529,7 +573,7 @@ static void dev_go(ep_dev_t *d, uint64_t now) {
             continue;
         }
         /* A projector that warms up refuses an input: it waits for the end of the warm-up, however close to the PowerOn it came */
-        if (j->op == OP_INPUT && d->power == PW_WARM) {
+        if (j->op == OP_INPUT && (d->power == PW_WARM || d->pend_on)) {
             hold_input(d, j->arg, j->id, now);
             job_pop(d);
             continue;
@@ -571,35 +615,44 @@ static uint64_t dev_due(const ep_dev_t *d) {
 
 /* ---- Commands ---- */
 
-static void cmd_power(ep_dev_t *d, const plg_msg_t *m, int on, uint64_t now) {
-    int woke = 0;
+/* The state of a projector counts for a command only while it is read now and then: the answers of a projector that is polled, or
+ * of one that a command has just made busy, are no older than two poll times */
+static int state_trusted(const ep_dev_t *d, uint64_t now) {
+    return d->reach && now < d->seen_at + 2 * POLL_MS && (d->power == PW_ON || d->power == PW_WARM);
+}
+
+/* The magic packet of a PowerOn for a projector that is not known to be on; 1 when it went out */
+static int wake_up(ep_dev_t *d, uint64_t now) {
+    char ip[16] = "", learned[200];
+    (void)now;
+    if (d->lk.ip.s_addr) inet_ntop(AF_INET, &d->lk.ip, ip, sizeof(ip));
+    wol_mac_path(s_data, d->c.host, learned, sizeof(learned));
+    if (!d->c.mac[0] && access(learned, F_OK) != 0) wol_learn_at(s_data, d->c.host, ip);
+    return (d->c.mac[0] || access(learned, F_OK) == 0) && wol_wake(s_data, d->c.host, d->c.mac, EP_WOL_BCAST, EP_WOL_PORT) == 0;
+}
+
+/* A PowerOff after a PowerOn that is not on the wire yet: the last button wins. The PowerOn was answered ok, the log says why it is gone */
+static void cancel_held(ep_dev_t *d) {
+    if (d->pend_on) printf("[*] " ID ": power on dropped, a power off came after it\n");
+    if (d->pend_in) printf("[*] " ID ": the input was not set, a power off came after it\n");
     d->pend_on = d->pend_in = 0;
-    if (!on) {
-        if (!job_add(d, OP_POWER_OFF, 0, NULL, m->id, now)) reply(m->id, 0, "busy");
-        return;
+}
+
+static void power_off_wins(ep_dev_t *d) {
+    cancel_held(d);
+    for (int i = d->nq - 1; i >= 0; i--) {
+        if (d->q[i].op != OP_POWER_ON || (i == 0 && d->ex.stage)) continue;
+        reply(d->q[i].id, 1, NULL);
+        printf("[*] " ID ": power on dropped, a power off came after it\n");
+        memmove(&d->q[i], &d->q[i + 1], (size_t)(d->nq - i - 1) * sizeof(d->q[0]));
+        d->nq--;
     }
-    if (d->power == PW_COOL) {
-        d->pend_on = 1;
-        d->pend_until = now + COOL_WAIT_MS;
-        d->next_poll = now;
-        d->burst_until = now + BURST_MS;
-        reply(m->id, 1, NULL);
-        return;
-    }
-    if (d->power != PW_ON && d->power != PW_WARM) {
-        char ip[16] = "";
-        if (d->lk.ip.s_addr) inet_ntop(AF_INET, &d->lk.ip, ip, sizeof(ip));
-        char learned[200];
-        wol_mac_path(s_data, d->c.host, learned, sizeof(learned));
-        if (!d->c.mac[0] && access(learned, F_OK) != 0) wol_learn_at(s_data, d->c.host, ip);
-        woke = (d->c.mac[0] || access(learned, F_OK) == 0) && wol_wake(s_data, d->c.host, d->c.mac, EP_WOL_BCAST, EP_WOL_PORT) == 0;
-    }
-    if (!job_add(d, OP_POWER_ON, 0, NULL, m->id, now)) {
-        reply(m->id, 0, "busy");
-        return;
-    }
-    d->q[d->nq - 1].wake = woke;
-    d->q[d->nq - 1].wake_until = now + WAKE_WAIT_MS;
+}
+
+/* The power commands are judged when they are at the front of the queue (dev_go): the state may have changed by then */
+static void cmd_power(ep_dev_t *d, const plg_msg_t *m, int on, uint64_t now) {
+    if (!on) power_off_wins(d);
+    if (!job_add(d, on ? OP_POWER_ON : OP_POWER_OFF, 0, NULL, m->id, now)) reply(m->id, 0, "busy");
 }
 
 static int input_known(const ep_dev_t *d, const input_t *in) {
@@ -614,17 +667,17 @@ static void command(ep_dev_t *d, const plg_msg_t *m) {
     const input_t *in;
     if (plg_streq(c, "PowerOn")) cmd_power(d, m, 1, now);
     else if (plg_streq(c, "PowerOff")) cmd_power(d, m, 0, now);
-    else if (plg_streq(c, "PowerToggle")) {
-        /* The state of a device that is not polled is the last one known, however old: ask first */
-        if (d->reported) cmd_power(d, m, d->power != PW_ON && d->power != PW_WARM, now);
-        else if (!job_add(d, OP_TOGGLE, 0, NULL, m->id, now)) reply(m->id, 0, "busy");
-    } else if (plg_streq(c, "AvMuteOn") || plg_streq(c, "AvMuteOff") || plg_streq(c, "AvMuteToggle")) {
-        int mute = plg_streq(c, "AvMuteOn") || (plg_streq(c, "AvMuteToggle") && d->muted != 1);
-        if (!job_add(d, OP_MUTE, mute, NULL, m->id, now)) reply(m->id, 0, "busy");
+    else if (plg_streq(c, "PowerToggle") || plg_streq(c, "AvMuteToggle")) {
+        /* The state of a device that is not polled is the last one known, however old: ask first. One that is polled is read at the front. */
+        if (!job_add(d, OP_TOGGLE, plg_streq(c, "AvMuteToggle"), NULL, m->id, now)) reply(m->id, 0, "busy");
+    } else if (plg_streq(c, "AvMuteOn") || plg_streq(c, "AvMuteOff")) {
+        if (!job_add(d, OP_MUTE, plg_streq(c, "AvMuteOn"), NULL, m->id, now)) reply(m->id, 0, "busy");
     } else if ((in = input_by_cmd(c)) != NULL) {
         if (!input_known(d, in)) {
             reply(m->id, 0, "input not available on this connection");
-        } else if (d->power == PW_WARM || d->pend_on) {
+        } else if (d->locked && !input_code(cur_xp(d), (int)(in - s_inputs))) {
+            reply(m->id, 0, pj_reason(ER_REFUSED, 2));
+        } else if (!d->nq && (d->power == PW_WARM || d->pend_on)) {
             hold_input(d, (int)(in - s_inputs), m->id, now);
         } else if (!job_add(d, OP_INPUT, (int)(in - s_inputs), NULL, m->id, now)) reply(m->id, 0, "busy");
     } else if (plg_prefix(c, "Raw:")) {
@@ -663,7 +716,13 @@ static void pair(const char *buf, const plg_msg_t *m) {
         plg_status(ID, 0, "start_pair", "error", "Enter the projector's address first", "");
         return;
     }
-    if (!(d = dev_for_pair(buf, m)) || !job_add(d, OP_POLL, 0, NULL, NULL, now)) {
+    if ((d = dev_for_pair(buf, m)) && d->nq && d->q[0].op == OP_POWER_ON && (d->ex.stage || d->q[0].wake)) {
+        /* The projector is starting: its answer to a poll is behind the PowerOn, longer than the Hub waits for a Check */
+        if (d->locked || d->ex.sent) pair_done(d, ER_NONE, ", the projector is starting");
+        else plg_status(ID, 0, "start_pair", "error", "The projector is starting, try again in a minute", "");
+        return;
+    }
+    if (!d || !job_add(d, OP_POLL, 0, NULL, NULL, now)) {
         plg_status(ID, 0, "start_pair", "error", "The plugin is busy, try again", "");
         return;
     }
