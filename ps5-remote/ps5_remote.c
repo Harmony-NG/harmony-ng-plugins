@@ -58,7 +58,7 @@ typedef struct {
     ps5_pend_kind_t kind;
     uint32_t btn;
     uint64_t gap_ms;
-    char text[512];
+    char *text;
 } ps5_pending_t;
 
 typedef struct {
@@ -106,6 +106,10 @@ static int g_stream_port = PS5_STREAM_PORT;
 static int g_disc_port = PS5_DISCOVERY_PORT;
 
 static void clear_pending(void) {
+    for (int i = 0; i < PS5_PEND_MAX; i++) {
+        free(g_pend_q[i].text);
+        g_pend_q[i].text = NULL;
+    }
     memset(g_pend_q, 0, sizeof(g_pend_q));
     g_pend_head = 0;
     g_pend_count = 0;
@@ -160,6 +164,8 @@ static void enqueue_pending(ps5_pend_kind_t kind, uint32_t btn, const char *text
     if (g_pend_count >= PS5_PEND_MAX) {
         /* Queue full: drop oldest item so the newest command still runs. */
         printf("[-] %s: command queue full, dropping oldest queued command\n", PS5_PLUGIN_ID);
+        free(g_pend_q[g_pend_head].text);
+        g_pend_q[g_pend_head].text = NULL;
         g_pend_head = (g_pend_head + 1) % PS5_PEND_MAX;
         g_pend_count--;
     }
@@ -169,7 +175,7 @@ static void enqueue_pending(ps5_pend_kind_t kind, uint32_t btn, const char *text
     g_pend_q[idx].btn = btn;
     g_pend_q[idx].gap_ms = gap;
     if (text && text[0]) {
-        ps5_copy_str(g_pend_q[idx].text, sizeof(g_pend_q[idx].text), text);
+        g_pend_q[idx].text = strndup(text, 511);
     }
     g_pend_count++;
 }
@@ -383,7 +389,7 @@ static void exec_pending_item(const ps5_pending_t *p, uint64_t now) {
             usleep(120000);
         }
         ps5_session_close(&g_sess);
-    } else if (p->kind == PS5_PEND_TEXT && p->text[0]) {
+    } else if (p->kind == PS5_PEND_TEXT && p->text && p->text[0]) {
         (void)ps5_session_send_text(&g_sess, p->text, 1);
     }
 }
@@ -429,10 +435,12 @@ static void step_pending_queue(void) {
     if (now < g_pend_next_ms) return;
 
     ps5_pending_t p = g_pend_q[g_pend_head];
+    g_pend_q[g_pend_head].text = NULL;
     g_pend_head = (g_pend_head + 1) % PS5_PEND_MAX;
     g_pend_count--;
     g_sess.last_cmd_ms = now;
     exec_pending_item(&p, now);
+    free(p.text);
     schedule_next_pending(now);
 }
 
@@ -454,9 +462,11 @@ static void flush_pending_on_connect(void) {
     }
     if (!pending_queue_blocked()) {
         ps5_pending_t p = g_pend_q[g_pend_head];
+        g_pend_q[g_pend_head].text = NULL;
         g_pend_head = (g_pend_head + 1) % PS5_PEND_MAX;
         g_pend_count--;
         exec_pending_item(&p, now);
+        free(p.text);
         schedule_next_pending(now);
     }
 }
