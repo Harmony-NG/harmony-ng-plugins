@@ -1,7 +1,7 @@
 {
   "id": "samsung-soundbar",
   "name": "Samsung Soundbar",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "platform": "v4-time64",
   "author": "alexdelprete",
   "description": "Control Samsung soundbars over the local network: power, volume, inputs, sound modes, equalizer and woofer, as far as the model offers them, with the state for the Hub.",
