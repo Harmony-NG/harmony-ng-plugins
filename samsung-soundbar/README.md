@@ -61,12 +61,15 @@ turning on IP control. After a firmware update the plugin checks by itself, when
 | Command | Action |
 |---|---|
 | `PowerOn` `PowerOff` `PowerToggle` | on already, or off already: nothing. `PowerOn` with a soundbar that does not answer: Wake-on-LAN, again every 5 s for up to 45 s |
-| `VolumeUp` `VolumeDown` `Volume` 0-100 | held buttons repeat, and the steps add up when the soundbar is slower |
+| `VolumeUp` `VolumeDown` | held buttons repeat, and the steps add up when the soundbar is slower |
+| `Volume` 0-100 | a slider: sets the volume to a number, for example in an activity step, up to the highest volume set above |
 | `MuteOn` `MuteOff` `MuteToggle` | |
 | `InputTV` | the sound of the TV over eARC or ARC plays through the soundbar. The older API calls that input "optical" |
 | `InputHDMI1` `InputHDMI2` `InputBluetooth` | |
 | `SoundStandard` `SoundSurround` `SoundGame` `SoundAdaptive` | sound mode, see below |
 | `WooferUp` `WooferDown` | |
+
+`Volume` is a slider on a Hub with the capability `plugin_controls`: an activity step or a key can send a fixed volume, such as 25 when a film starts. A Hub without it still takes the command from the API with a value.
 
 Optional ones, which you add in Device Studio:
 
