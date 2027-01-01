@@ -1432,12 +1432,28 @@
           "unpacked_bytes": 83160
         },
         {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-v4-time64.tar.gz",
+          "sha256": "6e379df5acab19c67c4b750d0519a573015b74423c910ea20c9c2a75b8fa518a",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 81498
+        },
+        {
           "version": "0.2.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.2.0/sonos-upnp-plugin-linux-arm64.tar.gz",
           "sha256": "0de39df2482e7cb92b91777f7a3ee5281c09fd80d9aaf111d6c3f0b7f74bc55b",
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 168978
+        },
+        {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-arm64.tar.gz",
+          "sha256": "bcad236cc7f96cc2204ad386a6678b9ba88333c13d01e575e48bf4a06b4c9809",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 177186
         },
         {
           "version": "0.2.0",
@@ -1448,12 +1464,28 @@
           "unpacked_bytes": 148114
         },
         {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-armhf.tar.gz",
+          "sha256": "344090148434f4a50cbffc34c93045655fb28f183c4ad0221f8f5efce3ee00a3",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 156322
+        },
+        {
           "version": "0.2.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.2.0/sonos-upnp-plugin-linux-x86_64.tar.gz",
           "sha256": "2b07d65842e5797e6a4b215e81aae67f152bf53e777f26f45c70c812b3b3c1ce",
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 160859
+        },
+        {
+          "version": "0.3.0",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/sonos-upnp-v0.3.0/sonos-upnp-plugin-linux-x86_64.tar.gz",
+          "sha256": "221146e6897d28e4c012347df52bc01c144733e3dca5fff99d00d593280789c4",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 164971
         }
       ],
       "device_definition": {
