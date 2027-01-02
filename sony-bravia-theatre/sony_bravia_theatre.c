@@ -201,7 +201,7 @@ typedef struct {
     int subwoofer;            /* 1: a bass level was seen that exists only with one. 0 says nothing */
 } tquad_t;
 
-static tquad_t s_devs[MAX_DEVS];
+static tquad_t *s_devs;
 static int s_ndevs, s_hub = -1, s_dirty;
 static uint64_t s_last_report, s_reload_ms, s_session, s_seq;
 
@@ -1472,6 +1472,9 @@ static tquad_t *dev_find(const char *id) {
 
 static tquad_t *dev_add(const char *id) {
     if (s_ndevs >= MAX_DEVS) return NULL;
+    tquad_t *next = realloc(s_devs, (size_t)(s_ndevs + 1) * sizeof(*s_devs));
+    if (!next) return NULL;
+    s_devs = next;
     tquad_t *d = &s_devs[s_ndevs++];
     dev_init(d);
     snprintf(d->device_id, sizeof(d->device_id), "%s", id);
@@ -1499,48 +1502,55 @@ static void dev_from_file(const tquad_t *t) {
 }
 
 static int parse_devices(jcur *j) {
-    static tquad_t found[MAX_DEVS];
+    tquad_t *found = calloc(MAX_DEVS, sizeof(*found));
+    if (!found) return -1;
     int n = 0;
     j_ws(j);
-    if (*j->p != '{') return -1;
+    if (*j->p != '{') { free(found); return -1; }
     j->p++;
     j_ws(j);
     if (*j->p == '}') j->p++;
     else for (;;) {
         char key[64];
-        if (j_str(j, key, sizeof(key)) != 0) return -1;
+        if (j_str(j, key, sizeof(key)) != 0) { free(found); return -1; }
         j_ws(j);
-        if (*j->p++ != ':') return -1;
+        if (*j->p++ != ':') { free(found); return -1; }
         j_ws(j);
         if (strcmp(key, "devices") == 0 && *j->p == '[') {
             j->p++;
             j_ws(j);
             if (*j->p == ']') j->p++;
-            else for (;;) {
-                static tquad_t t;
-                int r = parse_device(j, &t);
-                if (r < 0) return -1;
-                if (r && t.device_id[0] && n < MAX_DEVS) found[n++] = t;
-                j_ws(j);
-                char c = *j->p;
-                if (c != ',' && c != ']') return -1;
-                j->p++;
-                if (c == ']') break;
+            else {
+                tquad_t *t = calloc(1, sizeof(*t));
+                if (!t) { free(found); return -1; }
+                for (;;) {
+                    int r = parse_device(j, t);
+                    if (r < 0) { free(t); free(found); return -1; }
+                    if (r && t->device_id[0] && n < MAX_DEVS) found[n++] = *t;
+                    j_ws(j);
+                    char c = *j->p;
+                    if (c != ',' && c != ']') { free(t); free(found); return -1; }
+                    j->p++;
+                    if (c == ']') break;
+                }
+                free(t);
             }
-        } else if (j_skip_value(j) != 0) return -1;
+        } else if (j_skip_value(j) != 0) { free(found); return -1; }
         j_ws(j);
         char c = *j->p;
-        if (c != ',' && c != '}') return -1;
+        if (c != ',' && c != '}') { free(found); return -1; }
         j->p++;
         if (c == '}') break;
     }
     for (int i = 0; i < s_ndevs; i++) s_devs[i].seen = 0;
     for (int i = 0; i < n; i++) dev_from_file(&found[i]);
+    free(found);
     for (int i = s_ndevs - 1; i >= 0; i--) {
         if (!s_devs[i].from_file || s_devs[i].seen) continue;
         dev_close(&s_devs[i], "device removed");
         s_devs[i] = s_devs[--s_ndevs];
     }
+    if (!s_ndevs) { free(s_devs); s_devs = NULL; }
     return 0;
 }
 
@@ -1688,6 +1698,7 @@ int main(int argc, char **argv) {
         }
     }
     for (int i = 0; i < s_ndevs; i++) dev_close(&s_devs[i], "plugin stopped");
+    free(s_devs);
     close(s_hub);
     unlink(path);
     printf("[*] " ID ": stopped\n");
