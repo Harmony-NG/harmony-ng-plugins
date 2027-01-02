@@ -1,0 +1,62 @@
+{
+  "id": "zigbee2mqtt",
+  "name": "Zigbee2MQTT",
+  "version": "0.1.0",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.2.0",
+  "author": "Harmony-NG Community",
+  "description": "Control Zigbee2MQTT lights, plugs and covers directly over MQTT (TCP or TLS) without Home Assistant.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/zigbee2mqtt",
+  "events": ["config_changed"],
+  "entrypoint": "bin/zigbee2mqtt",
+  "requires_libs": ["libbearssl.so.0"],
+  "files": ["manifest.json", "bin/zigbee2mqtt"],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 8,
+    "title": "Test MQTT broker",
+    "button_label": "Test Connection",
+    "description": "Connect to your MQTT broker (TCP or TLS) to verify reachability and credentials.",
+    "host_label": "MQTT Broker Host",
+    "instructions": "Enter the broker IP or hostname (and port/credentials if configured), then press Test Connection."
+  },
+  "device_definition": {
+    "device_type": "zigbee2mqtt",
+    "display_name": "Zigbee2MQTT Device",
+    "config_fields": [
+      { "key": "host", "label": "MQTT broker address", "type": "string", "placeholder": "192.168.1.50" },
+      { "key": "port", "label": "Port", "type": "number", "default": 1883 },
+      { "key": "use_tls", "label": "Use TLS (auto-enabled on port 8883)", "type": "boolean", "default": false },
+      { "key": "username", "label": "Username (optional)", "type": "string", "placeholder": "" },
+      { "key": "password", "label": "Password (optional)", "type": "string", "placeholder": "" },
+      { "key": "base_topic", "label": "Base topic", "type": "string", "default": "zigbee2mqtt" },
+      { "key": "friendly_name", "label": "Friendly name (device or group)", "type": "string", "placeholder": "Living Room Lamp" },
+      { "key": "brightness_step", "label": "Brightness step in percent, per press and per repeat while held", "type": "number", "default": 10 },
+      { "key": "transition", "label": "Transition time in seconds (0 = instant)", "type": "number", "default": 0 }
+    ],
+    "default_commands": [
+      { "name": "PowerOn", "keyCode": "PLUGIN:zigbee2mqtt:PowerOn" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:zigbee2mqtt:PowerOff" },
+      { "name": "PowerToggle", "keyCode": "PLUGIN:zigbee2mqtt:PowerToggle" },
+      { "name": "Brightness", "keyCode": "PLUGIN:zigbee2mqtt:Brightness", "kind": "slider", "stateField": "level", "range": [0, 100], "by": true },
+      { "name": "BrightnessUp", "keyCode": "PLUGIN:zigbee2mqtt:BrightnessUp" },
+      { "name": "BrightnessDown", "keyCode": "PLUGIN:zigbee2mqtt:BrightnessDown" },
+      { "name": "White", "keyCode": "PLUGIN:zigbee2mqtt:White", "kind": "slider", "stateField": "color_temp", "range": [2000, 6500], "by": true },
+      { "name": "Color", "keyCode": "PLUGIN:zigbee2mqtt:Color", "kind": "slider", "stateField": "hue" }
+    ],
+    "optional_commands": [
+      { "name": "BrightnessMin", "keyCode": "PLUGIN:zigbee2mqtt:BrightnessMin" },
+      { "name": "BrightnessMax", "keyCode": "PLUGIN:zigbee2mqtt:BrightnessMax" },
+      { "name": "ColorTempWarm", "keyCode": "PLUGIN:zigbee2mqtt:ColorTempWarm" },
+      { "name": "ColorTempNeutral", "keyCode": "PLUGIN:zigbee2mqtt:ColorTempNeutral" },
+      { "name": "ColorTempCool", "keyCode": "PLUGIN:zigbee2mqtt:ColorTempCool" },
+      { "name": "Blink", "keyCode": "PLUGIN:zigbee2mqtt:Blink" },
+      { "name": "Breathe", "keyCode": "PLUGIN:zigbee2mqtt:Breathe" },
+      { "name": "Open", "keyCode": "PLUGIN:zigbee2mqtt:Open" },
+      { "name": "Close", "keyCode": "PLUGIN:zigbee2mqtt:Close" },
+      { "name": "StopCover", "keyCode": "PLUGIN:zigbee2mqtt:StopCover" }
+    ]
+  }
+}
