@@ -374,7 +374,8 @@ typedef struct {
 } hdev_t;
 static hdev_t s_dev[MAX_DEVS], *s_new; /* s_new: the list being read */
 static int s_ndev, s_nnew;
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static uint64_t s_reported;
 
 static void inv_device(const char *dev, const char *cfg) {
@@ -392,7 +393,7 @@ static void inv_device(const char *dev, const char *cfg) {
     if (!d->host[0]) plg_json_str(cfg, "ip_address", d->host, sizeof(d->host));
     for (int i = 0; i < s_nnew; i++) if (strcmp(s_new[i].id, d->id) == 0) return; /* refused with the whole report */
     const char *name, *cmd;
-    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(&s_inv, i, &cmd)); i++) {
+    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(s_inv, i, &cmd)); i++) {
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in++].cmd, sizeof(d->in[0].cmd), "%s", cmd);
     }
@@ -654,7 +655,7 @@ static int tv_switched(const char *id, const char *power) {
 /* What happened on the Hub without this plugin. Only reads follow, never a command. */
 static void on_event(const char *name, const char *buf) {
     char id[64], cmd[64], power[8], input[64];
-    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv.next = plg_mono_ms();
+    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv_next = plg_mono_ms();
     int state = strcmp(name, "device_state") == 0;
     if (!state && strcmp(name, "command_sent") != 0) return;
     plg_json_str(buf, "device", id, sizeof(id));
@@ -756,14 +757,14 @@ int main(int argc, char **argv) {
         struct pollfd pfd[P_COUNT];
         uint64_t now = plg_mono_ms(), wake = now + 1000;
         pfd[P_SOCK] = (struct pollfd){.fd = fd, .events = POLLIN};
-        pfd[P_INV] = (struct pollfd){.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT};
+        pfd[P_INV] = (struct pollfd){.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT};
         pfd[P_UPNP] = (struct pollfd){.fd = s_upnp.fd, .events = s_upnp.events};
         pfd[P_DESC] = (struct pollfd){.fd = s_desc.fd, .events = s_desc.events};
         pfd[P_IPC] = (struct pollfd){.fd = s_ipc.fd, .events = s_ipc.events};
         pfd[P_KEY] = (struct pollfd){.fd = s_key.fd, .events = s_key.sent ? POLLIN : POLLOUT};
         for (int k = 0; k < 2; k++) pfd[P_SSDP + k] = (struct pollfd){.fd = s_find.fd[k], .events = POLLIN};
         if (reports && report_at() < wake) wake = report_at();
-        if (reports && s_inv.fd < 0 && s_inv.next < wake) wake = s_inv.next;
+        if (reports && (!s_inv || s_inv->fd < 0) && s_inv_next < wake) wake = s_inv_next;
         if (upnp_due(&s_upnp) < wake) wake = upnp_due(&s_upnp);
         if (upnp_due(&s_desc) < wake) wake = upnp_due(&s_desc);
         if (ipc_due(&s_ipc) < wake) wake = ipc_due(&s_ipc);
@@ -821,15 +822,23 @@ int main(int argc, char **argv) {
             const short r[2] = {pfd[P_SSDP].revents, pfd[P_SSDP + 1].revents};
             find_step(r, pfd[P_DESC].revents);
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[P_INV].revents, inv_device)) inv_done();
-        if (reports && s_inv.fd < 0 && plg_mono_ms() >= s_inv.next) {
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pfd[P_INV].revents, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
+        if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) {
             s_nnew = 0;
             if (!s_new) s_new = calloc(MAX_DEVS, sizeof(*s_new));
-            if (s_new) {
-                inv_start(&s_inv);
-                if (s_inv.fd < 0) { free(s_new); s_new = NULL; }
+            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (s_new && s_inv) {
+                inv_start(s_inv);
+                s_inv_next = s_inv->next;
+                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_new); s_new = NULL; }
             } else {
-                s_inv.next = plg_mono_ms() + 5000;
+                free(s_inv); s_inv = NULL;
+                free(s_new); s_new = NULL;
+                s_inv_next = plg_mono_ms() + 5000;
             }
         }
         int got = pr > 0 && (pfd[P_SOCK].revents & POLLIN) && plg_recv(fd, buf, 8192, 0) > 0;
@@ -846,7 +855,8 @@ int main(int argc, char **argv) {
         return b && b->found ? 0 : 1;
     }
     for (int i = 0; i < N_BARS; i++) if (s_bars[i]) { bar_close(s_bars[i]); lookup_stop(&s_bars[i]->name); free(s_bars[i]); }
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
     upnp_stop(&s_desc);
     ipc_stop(&s_ipc);
     close(fd);
