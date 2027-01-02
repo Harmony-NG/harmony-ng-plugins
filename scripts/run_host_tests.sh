@@ -124,7 +124,9 @@ fi
 
 if mine roku-ecp; then
     echo "[*] roku-ecp fake Roku"
-    gcc -Wall -Werror "$ROOT/roku-ecp/roku_ecp.c" -o "$WORK/roku_ecp"
+    gcc -Wall -Werror -I"$ROOT/common" -DHUB_API_PORT=18089 -DINVENTORY_MS=400 \
+        -DROKU_STATE_INTERVAL_MS=1000 -DROKU_OFFLINE_MAX_MS=4000 -DROKU_REPORT_GAP_MS=150 \
+        "$ROOT/roku-ecp/roku_ecp.c" -o "$WORK/roku_ecp"
     timeout 60 python3 "$ROOT/roku-ecp/test_fake_roku.py" "$WORK/roku_ecp" "$WORK/roku_e2e" || {
         echo "--- plugin log ---"; cat "$WORK/roku_e2e/plugin.log"; exit 1; }
 fi

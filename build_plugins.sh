@@ -178,7 +178,7 @@ fi
 if wants roku-ecp; then
     echo "[*] Compiling roku-ecp..."
     mkdir -p "$OUT/roku-ecp/bin"
-    $CC $CFLAGS "$PLUGINS_ROOT/roku-ecp/roku_ecp.c" -o "$OUT/roku-ecp/bin/roku_ecp"
+    $CC $CFLAGS -I"$PLUGINS_ROOT/common" "$PLUGINS_ROOT/roku-ecp/roku_ecp.c" -o "$OUT/roku-ecp/bin/roku_ecp"
     $STRIP "$OUT/roku-ecp/bin/roku_ecp"
     echo "[+] roku_ecp binary built: $(ls -lh "$OUT/roku-ecp/bin/roku_ecp" | awk '{print $5}')"
 fi
