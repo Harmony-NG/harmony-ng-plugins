@@ -16,6 +16,13 @@
 #include "upnp_volume.h"
 #include "ws.h"
 #include "wol.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "samsung-tv"
 #define CONNECT_MS 2000
@@ -28,7 +35,7 @@
 #define DEFAULT_HUB_NAME "Harmony-NG Hub"
 static char s_hub_name[64] = DEFAULT_HUB_NAME;
 
-static tls_conn_t s_tls;
+static tls_conn_t *s_tls;
 static ws_t s_ws = { .fd = -1 };
 static struct {
     char host[64];
@@ -87,6 +94,8 @@ static void path_for(const char *kind, const char *host, char *out, size_t sz) {
 
 static void tv_close(void) {
     ws_close(&s_ws);
+    tmp_free(s_tls, sizeof(*s_tls));
+    s_tls = NULL;
     s_tv.ready = 0;
     s_tv.host[0] = '\0';
 }
@@ -189,23 +198,25 @@ static void on_msg(const char *msg) {
 
 /* Reads every frame waiting (socket and TLS buffer) */
 static void pump(int wait_ms) {
-    static char msg[24576]; /* the list of apps is the longest */
+    char *msg = tmp_alloc(24576); /* the list of apps is the longest */
+    if (!msg) return;
     uint64_t end = plg_mono_ms() + (uint64_t)wait_ms;
     do {
         struct pollfd pfd = { .fd = s_ws.fd, .events = POLLIN };
         int left = (int)(end - plg_mono_ms());
-        if (s_ws.fd < 0) return;
+        if (s_ws.fd < 0) break;
         if (!ws_pending(&s_ws) && poll(&pfd, 1, left > 0 ? left : 0) <= 0) {
             if (wait_ms) continue;
-            return;
+            break;
         }
-        if (ws_recv(&s_ws, msg, sizeof(msg)) < 0) {
+        if (ws_recv(&s_ws, msg, 24576) < 0) {
             printf("[*] " ID ": the TV closed the connection\n");
             tv_close();
-            return;
+            break;
         }
         on_msg(msg);
     } while (!s_tv.ready && plg_mono_ms() < end);
+    tmp_free(msg, 24576);
 }
 
 /* Connection to host (TLS on 8002, plain on 8001), with the saved token. 0 when the TV takes
@@ -230,9 +241,13 @@ static int tv_connect(const char *host, int port) {
     strncat(pin, ".pin", sizeof(pin) - strlen(pin) - 1);
     snprintf(s_tv.host, sizeof(s_tv.host), "%s", host);
     s_tv.port = port;
-    s_tls.x.got[0] = '\0';
-    int r = ws_connect(&s_ws, ip, port, path, secure ? &s_tls : NULL, pin, CONNECT_MS);
-    if (r != 0 && secure && pairing_remote(host) && s_tls.x.got[0] && s_tls.x.expect[0] && strcmp(s_tls.x.got, s_tls.x.expect) != 0) {
+    if (secure) {
+        if (!s_tls) s_tls = tmp_alloc(sizeof(*s_tls));
+        if (!s_tls) { s_tv.host[0] = '\0'; return -1; }
+        s_tls->x.got[0] = '\0';
+    }
+    int r = ws_connect(&s_ws, ip, port, path, secure ? s_tls : NULL, pin, CONNECT_MS);
+    if (r != 0 && secure && pairing_remote(host) && s_tls->x.got[0] && s_tls->x.expect[0] && strcmp(s_tls->x.got, s_tls->x.expect) != 0) {
         /* the user pairs: a TV with a new key is taken, but it does not get the token of the old one */
         unlink(pin);
         path_for("token", host, pin, sizeof(pin));
@@ -240,9 +255,10 @@ static int tv_connect(const char *host, int port) {
         path_for("tv", host, pin, sizeof(pin));
         strncat(pin, ".pin", sizeof(pin) - strlen(pin) - 1);
         path[strcspn(path, "&")] = '\0';
-        r = ws_connect(&s_ws, ip, port, path, &s_tls, pin, CONNECT_MS);
+        r = ws_connect(&s_ws, ip, port, path, s_tls, pin, CONNECT_MS);
     }
     if (r != 0) {
+        tmp_free(s_tls, sizeof(*s_tls)); s_tls = NULL;
         lookup_doubt(name_of(host));
         s_tv.host[0] = '\0';
         return -1;
@@ -403,13 +419,13 @@ typedef struct {
     char cmd_id[32], mac[32];
     uint64_t wake_until, wake_next; /* Wake-on-LAN is repeated */
     size_t len;
-    char buf[4096];
+    char *buf;
 } watch_t;
 
 typedef struct {
     char id[64], host[64];
     int n_in;
-    struct { char name[64], value[32]; } in[12]; /* its inputs: the name on the Hub, and the TV's */
+    struct { char name[64], value[32]; } in[16]; /* its inputs: the name on the Hub, and the TV's */
     char links[sizeof(((inv_t *)0)->links)];     /* the devices linked to it, as in the list */
 } hdev_t;
 
@@ -420,13 +436,16 @@ static set_t s_set[16], s_set_new[16];
 static int s_nset, s_nset_new;
 #define MAX_WATCH (MAX_DEVS + 2)
 static watch_t s_watch[MAX_WATCH]; /* one per host: two devices may be the same TV */
-static hdev_t s_dev[MAX_DEVS], s_new[MAX_DEVS]; /* s_new: the list being read */
+static hdev_t *s_dev, *s_new; /* s_new: the list being read */
 static int s_ndev, s_nnew;
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static int s_dirty; /* there is something new to report */
 static uint64_t s_reported;
 
 static void watch_close(watch_t *t) {
+    tmp_free(t->buf, 4096);
+    t->buf = NULL;
     if (t->stage == ST_IDLE) return;
     close(t->fd);
     if (t->stage == ST_LOOKUP) {
@@ -464,8 +483,8 @@ static void model_seen(const char *host, const char *page);
 
 /* A poll ended. "on" and "standby" count at once, anything else after POLL_MISSES in a row. */
 static void poll_end(watch_t *t, int how) {
+    if (how == A_ON && t->buf) model_seen(t->host, t->buf);
     watch_close(t);
-    if (how == A_ON) model_seen(t->host, t->buf);
     t->due = 0;
     if (t->cmd) power_decide(t, how);
     else if (t->wake_until) wake_poll(t, how);
@@ -499,6 +518,7 @@ static void poll_end(watch_t *t, int how) {
 /* What the answer in t->buf says */
 static int answer_of(const watch_t *t) {
     char st[16];
+    if (!t->buf) return A_NO_STATE;
     const char *sp = strchr(t->buf, ' ');
     if (strncmp(t->buf, "HTTP/", 5) != 0 || !sp || atoi(sp + 1) != 200) return A_NO_STATE;
     plg_json_str(t->buf, "PowerState", st, sizeof(st));
@@ -506,6 +526,12 @@ static int answer_of(const watch_t *t) {
 }
 
 static void dial(watch_t *t) {
+    if (!t->buf) t->buf = tmp_alloc(4096);
+    if (!t->buf) {
+        poll_end(t, A_NOT_ASKED);
+        return;
+    }
+    t->buf[0] = '\0';
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family = AF_INET;
@@ -559,6 +585,8 @@ static void address_end(watch_t *t, const char *ip) {
 static void poll_start(watch_t *t, uint64_t now) {
     t->asked_at = now;
     t->len = 0;
+    if (!t->buf) t->buf = tmp_alloc(4096);
+    if (!t->buf) { poll_end(t, A_NOT_ASKED); return; }
     t->buf[0] = '\0';
     if (plg_parse_ipv4(t->host, &t->ip) != 0 && now >= t->lookup_at && (!t->ip.s_addr || t->power != PW_ON)) {
         if (address_start(t) != 0) address_end(t, "");
@@ -589,11 +617,12 @@ static void watch_event(watch_t *t) {
         t->stage = ST_ANSWER;
         t->deadline = plg_mono_ms() + POLL_WAIT_MS;
     } else if (t->stage == ST_ANSWER) {
-        ssize_t n = recv(t->fd, t->buf + t->len, sizeof(t->buf) - 1 - t->len, 0);
+        if (!t->buf) { poll_end(t, A_NOT_ASKED); return; }
+        ssize_t n = recv(t->fd, t->buf + t->len, 4096 - 1 - t->len, 0);
         if (n < 0 && (errno == EAGAIN || errno == EINTR)) return;
         if (n > 0) t->buf[t->len += (size_t)n] = '\0';
         int how = answer_of(t);
-        if (how != A_NO_STATE || n <= 0 || t->len == sizeof(t->buf) - 1) poll_end(t, how);
+        if (how != A_NO_STATE || n <= 0 || t->len == 4096 - 1) poll_end(t, how);
     }
 }
 
@@ -631,17 +660,21 @@ static void inv_device(const char *dev, const char *cfg) {
         plg_json_str(cfg, "art_mode_off", v, sizeof(v));
         e->art_off = !v[0] || plg_json_true(cfg, "art_mode_off");
     }
-    if (s_nnew == MAX_DEVS) return;
-    hdev_t *d = &s_new[s_nnew];
-    memset(d, 0, sizeof(*d));
     plg_json_str(dev, "stateSource", v, sizeof(v));
     if (strcmp(v, "plugin") != 0) return;
+    if (!s_new || s_nnew == MAX_DEVS) {
+        static int warned;
+        if (s_nnew == MAX_DEVS && !warned) { printf("[-] " ID ": more than %d devices configured, ignoring extras\n", MAX_DEVS); warned = 1; }
+        return;
+    }
+    hdev_t *d = &s_new[s_nnew];
+    memset(d, 0, sizeof(*d));
     plg_json_str(dev, "id", d->id, sizeof(d->id));
     snprintf(d->host, sizeof(d->host), "%s", host);
-    snprintf(d->links, sizeof(d->links), "%s", s_inv.links);
+    snprintf(d->links, sizeof(d->links), "%s", s_inv->links);
     for (int i = 0; i < s_nnew; i++) if (strcmp(s_new[i].id, d->id) == 0) return; /* refused with the whole report */
     const char *name, *cmd, *value;
-    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(&s_inv, i, &cmd)); i++) {
+    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(s_inv, i, &cmd)); i++) {
         value = input_value(cmd);
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in++].value, sizeof(d->in[0].value), "%.31s", value ? value : "");
@@ -669,7 +702,11 @@ static void inv_done(void) {
     int same = s_nnew == s_ndev;
     for (int i = 0; same && i < s_ndev; i++) same = !memcmp(&s_new[i], &s_dev[i], sizeof(s_new[i]));
     if (same) return;
-    memcpy(s_dev, s_new, sizeof(s_dev));
+    hdev_t *next = s_nnew ? malloc((size_t)s_nnew * sizeof(*s_dev)) : NULL;
+    if (s_nnew && !next) return;
+    if (next) memcpy(next, s_new, (size_t)s_nnew * sizeof(*s_dev));
+    free(s_dev);
+    s_dev = next;
     s_ndev = s_nnew;
     s_dirty = 1;
     linked_again();
@@ -708,15 +745,25 @@ static uint64_t report_at(void) {
 }
 
 static void state_report(const hdev_t *d, const watch_t *t, hub_state_t *h);
+static void state_report_audio(const hdev_t *d, const watch_t *t, const hub_state_t *h, size_t prev_len, size_t keep_free);
 /* Every device each time; none left: an empty report, once */
 static void report(int fd) {
+    static int s_audio = -1;
+    static uint64_t s_audio_next;
+    uint64_t now = plg_mono_ms();
+    if (s_audio < 0 && now >= s_audio_next) {
+        s_audio = hub_capability("device_state_audio");
+        if (s_audio < 0) s_audio_next = plg_mono_ms() + 10000;
+    }
     for (int i = 0; i < s_ndev; i++) {
         const watch_t *t = watch_of(s_dev[i].host);
         if (!t) continue;
         hub_state_t h = {.id = s_dev[i].id, .available = t->available, .volume = -1, .muted = -1,
                          .power = t->power == PW_ON ? "on" : t->power == PW_OFF ? "off" : "unknown"};
         state_report(&s_dev[i], t, &h);
+        size_t at = s_states_len;
         hub_state_add(&h);
+        if (s_audio == 1) state_report_audio(&s_dev[i], t, &h, at, (size_t)(s_ndev - 1 - i) * 320);
     }
     errno = 0; /* hub_state_send() does not say whether the Hub took it */
     hub_state_send(fd, ID);
@@ -726,10 +773,21 @@ static void report(int fd) {
 }
 
 static void list_read(void) {
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
     s_nnew = s_nset_new = 0;
-    inv_start(&s_inv);
-    if (s_inv.fd >= 0 && plg_event_on("config_changed")) s_inv.next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    if (!s_new) s_new = tmp_alloc(MAX_DEVS * sizeof(*s_new));
+    else memset(s_new, 0, MAX_DEVS * sizeof(*s_new));
+    if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
+    if (!s_new || !s_inv) {
+        tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
+        tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+        s_inv_next = plg_mono_ms() + 5000;
+        return;
+    }
+    inv_start(s_inv);
+    if (s_inv->fd >= 0 && plg_event_on("config_changed")) s_inv->next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    s_inv_next = s_inv->next;
+    if (s_inv->fd < 0) { tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL; tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; }
 }
 
 /* ---- Pairing ---- */
@@ -854,7 +912,7 @@ static void pair_step(void) {
         pair_end(1, msg);
         return;
     }
-    if (s_pair.stage != PAIR_LIST || s_inv.fd >= 0 || ipc_busy(&s_ipc) || s_njobs) return;
+    if (s_pair.stage != PAIR_LIST || (s_inv && s_inv->fd >= 0) || ipc_busy(&s_ipc) || s_njobs) return;
     s_pair.ports[0] = 1516; /* 2020 and later */
     s_pair.ports[1] = 1515;
     s_pair.port = 0;
@@ -871,7 +929,6 @@ static void pair_step(void) {
 }
 
 static void pair_start(const char *host, int port, long timeout_s) {
-    static char body[4096];
     char model[32], ip[16];
     if (s_pair.host[0] && (s_pair.stage == PAIR_LOOK || s_pair.stage == PAIR_ASK)) ipc_stop(&s_ipc);
     memset(&s_pair, 0, sizeof(s_pair));
@@ -879,14 +936,17 @@ static void pair_start(const char *host, int port, long timeout_s) {
         pair_end(0, "Enter the TV's address (IPv4 or a host name the Hub can resolve)");
         return;
     }
-    if (plg_http(ip, 8001, "GET", "/api/v2/", "", NULL, body, sizeof(body), 1500) == 200) {
+    char *body = tmp_alloc(4096);
+    if (body && plg_http(ip, 8001, "GET", "/api/v2/", "", NULL, body, 4096, 1500) == 200) {
         plg_json_str(body, "modelName", model, sizeof(model));
         if (plg_prefix(model, "HW-")) {
+            tmp_free(body, 4096);
             pair_end(0, "This is a soundbar. Use the Samsung Soundbar plugin");
             return;
         }
         model_seen(host, body);
     }
+    tmp_free(body, 4096);
     snprintf(s_pair.host, sizeof(s_pair.host), "%s", host);
     s_pair.until_ms = plg_mono_ms() + (uint64_t)(timeout_s > 5 ? timeout_s - 2 : 3) * 1000;
     list_read(); /* the settings may be as new as this press */
@@ -899,7 +959,7 @@ static void pair_start(const char *host, int port, long timeout_s) {
 /* What happened on the Hub without this plugin. Only reads follow, never a command. */
 static void on_event(const char *name, const char *buf) {
     char id[64], cmd[64], power[8], input[64], action[12];
-    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv.next = 0; /* also after a read that is under way */
+    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv_next = 0; /* also after a read that is under way */
     if (strcmp(name, "device_state") == 0) linked_event(buf);
     if (strcmp(name, "command_sent") != 0) return;
     plg_json_str(buf, "device", id, sizeof(id));
@@ -925,6 +985,155 @@ static void on_event(const char *name, const char *buf) {
     }
 }
 
+static void setup_reply_checked(int fd, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(fd, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(fd, req_id, 0, "Setup reply too large", NULL);
+}
+
+static void handle_setup(const char *buf) {
+    char req_id[64], action[64], pobj[1024];
+    plg_json_str(buf, "request_id", req_id, sizeof(req_id));
+    plg_json_str(buf, "action", action, sizeof(action));
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
+    if (plg_streq(action, "get_config")) {
+        setup_reply_checked(s_sock, req_id, 1, NULL,
+                            "{\"message\":\"Enter TV address and options to inspect cached pairing/state, IP Control, UPnP, sound/picture mode, and cached apps.\"}");
+        return;
+    }
+    char host[256] = "", mac[32] = "";
+    int port = 8002, ipc_port = 0, ip_ctrl = 1, art_off = 1;
+    if (has_params) {
+        plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "mac", mac, sizeof(mac));
+        port = (int)plg_json_num(pobj, "port", 8002, 1, 65535);
+        ipc_port = (int)plg_json_num(pobj, "ip_control_port", 0, 0, 65535);
+        char b[16] = "";
+        plg_json_str(pobj, "ip_control", b, sizeof(b));
+        if (strcmp(b, "false") == 0 || strcmp(b, "0") == 0) ip_ctrl = 0;
+        b[0] = '\0';
+        plg_json_str(pobj, "art_mode_off", b, sizeof(b));
+        if (strcmp(b, "false") == 0 || strcmp(b, "0") == 0) art_off = 0;
+    }
+    size_t hlen = strlen(host);
+    if (hlen >= 64 || !plg_host_name_ok(host)) {
+        setup_reply_checked(s_sock, req_id, 0, "Enter a valid hostname or IP address", NULL);
+        return;
+    }
+    char mac_norm[32] = "";
+    if (mac[0]) {
+        unsigned char mraw[6];
+        char mfmt[18];
+        if (wol_parse_mac(mac, mraw) != 0) {
+            setup_reply_checked(s_sock, req_id, 0, "Invalid MAC address", NULL);
+            return;
+        }
+        wol_format_mac(mraw, mfmt);
+        snprintf(mac_norm, sizeof(mac_norm), "%s", mfmt);
+    }
+    if (plg_streq(action, "list_apps")) {
+        if (!plg_streq(s_list.host, host) || s_list.n <= 0) {
+            setup_reply_checked(s_sock, req_id, 1, NULL,
+                                "{\"message\":\"No installed app list cached for this TV yet. Connect or launch an app while the TV is on and paired.\"}");
+            return;
+        }
+        char *list = tmp_alloc(4096);
+        char *summary = tmp_alloc(4400);
+        char *esc = tmp_alloc(7600);
+        char *data = tmp_alloc(7900);
+        if (!list || !summary || !esc || !data) {
+            tmp_free(list, 4096); tmp_free(summary, 4400); tmp_free(esc, 7600); tmp_free(data, 7900);
+            setup_reply_checked(s_sock, req_id, 0, "Out of memory", NULL);
+            return;
+        }
+        list[0] = '\0';
+        size_t pos = 0;
+        int count = 0, truncated = 0;
+        for (int i = 0; i < s_list.n; i++) {
+            int w = snprintf(list + pos, 4096 - pos, "%s%s: app:%s",
+                             count ? "; " : "", s_list.app[i].name, s_list.app[i].id);
+            if (w < 0 || (size_t)w >= 4096 - pos) {
+                list[pos] = '\0';
+                truncated = 1;
+                break;
+            }
+            pos += (size_t)w;
+            count++;
+        }
+        snprintf(summary, 4400, "Cached apps (%d%s): %s", count, truncated ? ", truncated" : "", list);
+        tmp_free(list, 4096);
+        plg_json_escape(summary, esc, 7600);
+        tmp_free(summary, 4400);
+        snprintf(data, 7900, "{\"message\":\"%s\"}", esc);
+        tmp_free(esc, 7600);
+        setup_reply_checked(s_sock, req_id, 1, NULL, data);
+        tmp_free(data, 7900);
+        return;
+    }
+    int is_apply = plg_streq(action, "apply_config");
+    if (plg_streq(action, "probe") || is_apply) {
+        /* Read-only lookup so probing an arbitrary host never evicts a live s_tvs slot. */
+        tv_t local;
+        tv_t *tv = tv_find(host);
+        if (!tv) {
+            memset(&local, 0, sizeof(local));
+            memcpy(local.host, host, hlen + 1);
+            local.art_off = 1;
+            state_clear(&local);
+            caps_load(&local);
+            tv_setting(&local);
+            tv = &local;
+        }
+        int use_ipc_port = ipc_port > 0 ? ipc_port : tv->port;
+        char tbuf[128], ppath[200];
+        path_for("token", host, ppath, sizeof(ppath));
+        int has_ws_tok = plg_read_file(ppath, tbuf, sizeof(tbuf)) > 0;
+        int has_ipc_tok = ipc_token(host, tbuf, sizeof(tbuf));
+        char msg[600], msg_esc[1200], h_esc[256], m_esc[64], data[2400];
+        snprintf(msg, sizeof(msg),
+                 "Model: %s%s; WS token: %s; IP Control: %s (port %d, token %s); UPnP port: %d; "
+                 "input: %s, app: %s, soundMode: %s, pictureMode: %s, vol: %d, muted: %d",
+                 tv->model[0] ? tv->model : "unknown",
+                 tv->frame ? " (The Frame)" : "",
+                 has_ws_tok ? "yes" : "no",
+                 ip_ctrl ? "on" : "off", use_ipc_port, has_ipc_tok ? "yes" : "no",
+                 tv->upnp.port,
+                 tv->st.input[0] ? tv->st.input : "-",
+                 tv->st.app[0] ? tv->st.app : "-",
+                 tv->st.sound_mode[0] ? tv->st.sound_mode : "-",
+                 tv->st.picture_mode[0] ? tv->st.picture_mode : "-",
+                 tv->upnp.port ? tv->st.volume : tv->st.ipc_volume,
+                 tv->upnp.port ? tv->st.muted : tv->st.ipc_muted);
+        plg_json_escape(msg, msg_esc, sizeof(msg_esc));
+        plg_json_escape(host, h_esc, sizeof(h_esc));
+        plg_json_escape(mac_norm, m_esc, sizeof(m_esc));
+        char port_kv[32] = "", port_val[32] = "";
+        if (use_ipc_port > 0) {
+            snprintf(port_val, sizeof(port_val), ",\"ip_control_port\":%d", use_ipc_port);
+            snprintf(port_kv, sizeof(port_kv), ",\"ip_control_port\":%d", use_ipc_port);
+        }
+        if (is_apply) {
+            snprintf(data, sizeof(data),
+                     "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\","
+                     "\"ip_control\":%s%s,\"art_mode_off\":%s},"
+                     "\"device_config\":{\"host\":\"%s\",\"port\":%d,\"ip_control\":%s,\"art_mode_off\":%s%s%s%s%s}}",
+                     msg_esc, h_esc, port, m_esc,
+                     ip_ctrl ? "true" : "false", port_val, art_off ? "true" : "false",
+                     h_esc, port, ip_ctrl ? "true" : "false", art_off ? "true" : "false",
+                     m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "",
+                     port_kv);
+        } else {
+            snprintf(data, sizeof(data),
+                     "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\","
+                     "\"ip_control\":%s%s,\"art_mode_off\":%s}}",
+                     msg_esc, h_esc, port, m_esc,
+                     ip_ctrl ? "true" : "false", port_val, art_off ? "true" : "false");
+        }
+        setup_reply_checked(s_sock, req_id, 1, NULL, data);
+        return;
+    }
+    setup_reply_checked(s_sock, req_id, 0, "unknown setup action", NULL);
+}
+
 static void handle(const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) { /* first: an event is never a command */
@@ -933,6 +1142,10 @@ static void handle(const char *buf) {
     }
     plg_msg_t m;
     plg_parse(buf, &m);
+    if (plg_streq(m.command, "setup")) {
+        handle_setup(buf);
+        return;
+    }
     take_hub_name(buf);
     int port = (int)plg_json_int(buf, "port", 8002);
     if (port <= 0 || port > 65535) port = 8002;
@@ -1019,14 +1232,14 @@ static void handle(const char *buf) {
 /* samsung_tv --probe <host>: what a TV has, for a report about a model we do not have. It only reads, uses
  * the tokens that are there and never asks for one, and prints no address, MAC, token or ID. */
 static int probe_start(const char *host) {
-    static char body[4096];
     char v[48];
     tv_t *tv;
     if (plg_resolve_ipv4(host, &s_pair.ip) != 0) {
         printf("No address for this name\n");
         return -1;
     }
-    if (plg_http(host, 8001, "GET", "/api/v2/", "", NULL, body, sizeof(body), 1500) == 200) {
+    char *body = tmp_alloc(4096);
+    if (body && plg_http(host, 8001, "GET", "/api/v2/", "", NULL, body, 4096, 1500) == 200) {
         static const char *const field[] = {"modelName", "model", "type", "PowerState", "FrameTVSupport", "TokenAuthSupport", "OS", "firmwareVersion"};
         model_seen(host, body);
         for (size_t i = 0; i < sizeof(field) / sizeof(field[0]); i++) {
@@ -1036,6 +1249,7 @@ static int probe_start(const char *host) {
     } else {
         printf("Port 8001 does not answer\n");
     }
+    tmp_free(body, 4096);
     for (int port = 8001; port <= 8002; port++) {
         int s = plg_tcp_connect(host, port, 1500);
         printf("Port %d: %s\n", port, s >= 0 ? "open" : "closed");
@@ -1070,7 +1284,9 @@ static int probe_step(const char *host, int out) {
 }
 
 /* Datagrams for a TV whose address is being looked up, in their order */
-static struct { char host[64], buf[4096]; } s_wait[6];
+#define MAX_WAIT 6
+typedef struct { char host[64], buf[4096]; } wait_t;
+static wait_t *s_wait;
 static int s_nwait;
 
 static void take(const char *buf) {
@@ -1082,6 +1298,10 @@ static void take(const char *buf) {
         return;
     }
     plg_parse(buf, &m);
+    if (plg_streq(m.command, "setup")) {
+        handle_setup(buf);
+        return;
+    }
     if (m.host[0]) {
         if (plg_streq(m.action, "start_pair")) name_of(m.host)->fresh = 1; /* the user checks the address */
         wait = lookup_ip(name_of(m.host)) == 0;
@@ -1091,9 +1311,14 @@ static void take(const char *buf) {
         handle(buf);
     } else if (m.is_repeat) {
         return; /* the press is waiting */
-    } else if (s_nwait == (int)(sizeof(s_wait) / sizeof(s_wait[0]))) {
+    } else if (s_nwait == MAX_WAIT) {
         if (plg_once(&m)) plg_reply(s_sock, &m, 0, "Too many commands at once");
     } else {
+        if (!s_wait) s_wait = tmp_alloc(MAX_WAIT * sizeof(*s_wait));
+        if (!s_wait) {
+            if (plg_once(&m)) plg_reply(s_sock, &m, 0, "Out of memory");
+            return;
+        }
         snprintf(s_wait[s_nwait].host, sizeof(s_wait[0].host), "%s", m.host);
         snprintf(s_wait[s_nwait++].buf, sizeof(s_wait[0].buf), "%s", buf);
     }
@@ -1102,16 +1327,19 @@ static void take(const char *buf) {
 /* 1: one of them was taken */
 static int take_waiting(void) {
     int n = s_nwait;
-    static char buf[sizeof(s_wait[0].buf)];
+    char *buf = tmp_alloc(sizeof(s_wait[0].buf));
+    if (!buf) return 0;
     for (int i = 0; i < s_nwait;) {
         if (lookup_ip(name_of(s_wait[i].host)) == 0) {
             i++;
             continue;
         }
-        memcpy(buf, s_wait[i].buf, sizeof(buf));
+        memcpy(buf, s_wait[i].buf, sizeof(s_wait[0].buf));
         memmove(&s_wait[i], &s_wait[i + 1], (size_t)(--s_nwait - i) * sizeof(s_wait[0]));
         handle(buf);
     }
+    tmp_free(buf, sizeof(s_wait[0].buf));
+    if (!s_nwait) { tmp_free(s_wait, MAX_WAIT * sizeof(*s_wait)); s_wait = NULL; }
     return s_nwait < n;
 }
 
@@ -1137,16 +1365,16 @@ int main(int argc, char **argv) {
     while (plg_running) {
         if (s_probe && probe_step(argv[2], out)) return 0;
         struct pollfd pfd[7 + MAX_WATCH + N_NAMES] = { { .fd = fd, .events = POLLIN }, { .fd = s_ws.fd, .events = POLLIN },
-                                            { .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT },
+                                            { .fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT },
                                             { .fd = s_ipc.fd, .events = s_ipc.events },
                                             { .fd = s_upnp.fd, .events = s_upnp.events },
                                             { .fd = s_http.fd, .events = s_http.events } };
         int busy = s_held.key[0] || s_pair.host[0];
         uint64_t now = plg_mono_ms(), wake = ws_pending(&s_ws) ? now : now + (busy ? 100 : 1000);
         if (reports && report_at() < wake) wake = report_at();
-        if (reports && s_inv.fd < 0 && s_inv.next < wake) wake = s_inv.next;
+        if (reports && (!s_inv || s_inv->fd < 0) && s_inv_next < wake) wake = s_inv_next;
         if (reports && linked_due() < wake) wake = linked_due();
-        pfd[6 + MAX_WATCH + N_NAMES] = (struct pollfd){ .fd = s_states_of.fd, .events = s_states_of.sent ? POLLIN : POLLOUT };
+        pfd[6 + MAX_WATCH + N_NAMES] = (struct pollfd){ .fd = s_states_of ? s_states_of->fd : -1, .events = s_states_of && s_states_of->sent ? POLLIN : POLLOUT };
         if (ipc_due(&s_ipc) < wake) wake = ipc_due(&s_ipc);
         if (upnp_due(&s_upnp) < wake) wake = upnp_due(&s_upnp);
         if (upnp_due(&s_http) < wake) wake = upnp_due(&s_http);
@@ -1192,14 +1420,27 @@ int main(int argc, char **argv) {
             if (pfd[6 + i].revents) watch_event(&s_watch[i]);
             if (s_watch[i].host[0]) watch_step(&s_watch[i], plg_mono_ms());
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[2].revents, inv_device)) {
-            memcpy(s_set, s_set_new, sizeof(s_set));
-            s_nset = s_nset_new;
-            for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) if (s_tvs[i].host[0]) tv_setting(&s_tvs[i]);
-            if (reports) inv_done();
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pfd[2].revents, inv_device)) {
+                memcpy(s_set, s_set_new, sizeof(s_set));
+                s_nset = s_nset_new;
+                for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) if (s_tvs[i].host[0]) tv_setting(&s_tvs[i]);
+                if (reports) inv_done();
+            }
+            if (s_inv->fd < 0) {
+                if (s_inv_next) s_inv_next = s_inv->next;
+                tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            }
         }
-        if (reports && s_inv.fd < 0 && plg_mono_ms() >= s_inv.next) list_read();
-        if (s_states_of.fd >= 0 && inv_step(&s_states_of, pfd[6 + MAX_WATCH + N_NAMES].revents, linked_state)) linked_done();
+        if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) list_read();
+        if (s_states_of && s_states_of->fd >= 0) {
+            if (inv_step(s_states_of, pfd[6 + MAX_WATCH + N_NAMES].revents, linked_state)) linked_done();
+            if (s_states_of->fd < 0) {
+                if (s_states_next) s_states_next = s_states_of->next;
+                tmp_free(s_states_of, sizeof(*s_states_of)); s_states_of = NULL;
+            }
+        }
         if (reports && plg_mono_ms() >= linked_due()) linked_read();
         /* a report only when no command waits: it could be a power command, and the report older */
         if (pr > 0 && (pfd[0].revents & POLLIN)) {
@@ -1216,8 +1457,13 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < MAX_WATCH; i++) watch_close(&s_watch[i]);
     for (int i = 0; i < N_NAMES; i++) lookup_stop(&s_name[i]);
-    if (s_inv.fd >= 0) close(s_inv.fd);
-    if (s_states_of.fd >= 0) close(s_states_of.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    if (s_states_of && s_states_of->fd >= 0) close(s_states_of->fd);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(s_states_of, sizeof(*s_states_of));
+    tmp_free(s_new, MAX_DEVS * sizeof(*s_new));
+    free(s_dev);
+    tmp_free(s_wait, MAX_WAIT * sizeof(*s_wait));
     ipc_stop(&s_ipc);
     upnp_stop(&s_upnp);
     upnp_stop(&s_http);

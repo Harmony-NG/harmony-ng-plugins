@@ -23,6 +23,7 @@ enum { V_SET, V_MUTE, V_STEP, V_TOGGLE }; /* volume_job(): the last two read the
 /* The state for the Hub (state.h) */
 typedef struct {
     char input[32], app[36];     /* as the TV names them. input counts only with app_known and no app */
+    char sound_mode[24], picture_mode[24]; /* from getTVStates */
     int app_known, external;     /* external: another speaker than the TV's own is selected */
     int volume, muted;           /* over UPnP; -1: not known */
     int ipc_volume, ipc_muted;   /* over IP Control */
@@ -127,6 +128,14 @@ static const char *tv_name(const char *host) {
     snprintf(name, sizeof(name), "%s", model[0] ? model : "the TV");
     if (n > 1 && me) snprintf(name + strlen(name), sizeof(name) - strlen(name), " (%d)", me);
     return name;
+}
+
+/* Read-only lookup of host in s_tvs without inserting or evicting any live slot. */
+static tv_t *tv_find(const char *host) {
+    for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) {
+        if (s_tvs[i].host[0] && plg_streq(s_tvs[i].host, host)) return &s_tvs[i];
+    }
+    return NULL;
 }
 
 /* What is known of the TV at host. More TVs than places: the one used longest ago makes room. */

@@ -1,12 +1,12 @@
 {
   "id": "samsung-tv",
   "name": "Samsung Smart TV (Tizen)",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "platform": "v4-time64",
   "author": "alexdelprete, iranl",
   "description": "Control Samsung Smart TVs (Tizen, 2016 and later) over the local network: every remote key with holds, apps, text, volume, power state, Wake-on-LAN for PowerOn, and with IP Control direct inputs, picture, sound and speaker.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/samsung-tv",
-  "min_harmony_version": "4.0.0",
+  "min_harmony_version": "4.0.1",
   "events": [
     "config_changed",
     "command_sent",
@@ -20,6 +20,34 @@
     "manifest.json",
     "bin/samsung_tv"
   ],
+  "setup": {
+    "mode": "schema",
+    "title": "Samsung TV Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure Samsung Smart TV",
+      "description": "Inspect model, pairing tokens, IP Control, UPnP volume, sound/picture mode, and cached installed apps.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "TV Settings & Diagnostics",
+          "fields": [
+            { "key": "host", "label": "Hostname / IP Address", "type": "text", "placeholder": "192.168.1.70" },
+            { "key": "port", "label": "Port (8002; 8001 for 2016-2017)", "type": "number", "default": 8002 },
+            { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "text", "placeholder": "learned while the TV is on" },
+            { "key": "ip_control", "label": "Use IP Control when the TV has it", "type": "boolean", "default": true },
+            { "key": "ip_control_port", "label": "IP Control Port (empty: 1516, then 1515)", "type": "number" },
+            { "key": "art_mode_off", "label": "The Frame: report Art Mode as off", "type": "boolean", "default": true }
+          ],
+          "actions": [
+            { "id": "probe", "label": "Inspect Cached State", "primary": true },
+            { "id": "list_apps", "label": "List Cached Apps" },
+            { "id": "apply_config", "label": "Apply Settings" }
+          ]
+        }
+      ]
+    }
+  },
   "pairing": {
     "supported": true,
     "type": "confirm",

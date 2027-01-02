@@ -13,7 +13,8 @@ typedef struct {
 } linked_t;
 
 static linked_t s_linked[24];
-static inv_t s_states_of = {.fd = -1}; /* the read of the state of every device */
+static inv_t *s_states_of; /* the read of the state of every device */
+static uint64_t s_states_next;
 static uint64_t s_states_at;           /* when it began */
 
 static void state_changed(const char *host, int input);
@@ -95,8 +96,8 @@ static void linked_event(const char *buf) {
 
 /* When the list of states is to be read */
 static uint64_t linked_due(void) {
-    if (s_states_of.fd >= 0) return UINT64_MAX;
-    for (int i = 0; i < s_ndev; i++) if (s_dev[i].links[0]) return s_states_of.next;
+    if (s_states_of && s_states_of->fd >= 0) return UINT64_MAX;
+    for (int i = 0; i < s_ndev; i++) if (s_dev[i].links[0]) return s_states_next;
     return UINT64_MAX;
 }
 
@@ -106,13 +107,17 @@ static void linked_again(void) {
     for (size_t i = 0; i < sizeof(s_linked) / sizeof(s_linked[0]); i++) {
         if (s_linked[i].id[0] && !link_counts(s_linked[i].id)) memset(&s_linked[i], 0, sizeof(s_linked[i]));
     }
-    s_states_of.next = 0; /* also after a read that is under way */
+    s_states_next = 0; /* also after a read that is under way */
 }
 
 static void linked_read(void) {
     s_states_at = plg_mono_ms();
-    inv_start(&s_states_of);
-    s_states_of.state = 1;
+    if (!s_states_of) s_states_of = tmp_alloc(sizeof(*s_states_of));
+    if (!s_states_of) { s_states_next = s_states_at + 5000; return; }
+    inv_start(s_states_of);
+    s_states_of->state = 1;
+    s_states_next = s_states_of->next;
+    if (s_states_of->fd < 0) { tmp_free(s_states_of, sizeof(*s_states_of)); s_states_of = NULL; }
 }
 
 static void linked_state(const char *dev, const char *cfg) {
