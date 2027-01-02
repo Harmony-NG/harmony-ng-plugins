@@ -107,6 +107,7 @@ static int s_msg;            /* last message id */
 static int s_auth_msg;
 static char s_version[24];
 #define IN_CAP 131072 /* one message; a longer one is cut, and what was cut is not used */
+static char *s_in;    /* allocated while connected */
 
 static int s_sock = -1;      /* the plugin's datagram socket, for the answers to commands */
 static int s_state_on, s_dirty;
@@ -187,6 +188,8 @@ static void held_reply(player_t *p, const char *why) {
 static void disconnect(const char *why) {
     if (s_st != ST_OFF) printf("[-] " ID ": %s\n", why);
     ws_close(&s_ws);
+    free(s_in);
+    s_in = NULL;
     uint64_t now = plg_mono_ms();
     s_ping_at = 0;
     if (s_st == ST_READY) s_away_at = now + AWAY_MS;
@@ -215,10 +218,12 @@ static void do_connect(void) {
     /* Connect to the address found here: ws_connect() given the name would look it up again in
      * this process, and that lookup can block (plain ws, so no TLS name to check) */
     char ip[16];
-    int found = plg_lookup(s_srv.host, ip, LOOKUP_MS) == 0;
+    if (!s_in) s_in = malloc(IN_CAP);
+    int found = s_in && plg_lookup(s_srv.host, ip, LOOKUP_MS) == 0;
     if (!found || ws_connect(&s_ws, ip, s_srv.port, "/ws", NULL, NULL, NET_TIMEOUT_MS) != 0) {
         char m[160];
-        if (found) snprintf(m, sizeof(m), "No Music Assistant at %s:%d", s_srv.host, s_srv.port);
+        if (!s_in) snprintf(m, sizeof(m), "Out of memory");
+        else if (found) snprintf(m, sizeof(m), "No Music Assistant at %s:%d", s_srv.host, s_srv.port);
         else snprintf(m, sizeof(m), "The Hub cannot look up the name '%s' (quickly enough): set the server's IP address", s_srv.host);
         if (!s_said_away) printf("[-] " ID ": %s\n", m); /* once, not at every try */
         s_said_away = 1;
@@ -952,17 +957,16 @@ int main(int argc, char **argv) {
                 free(s_inv); s_inv = NULL;
             }
         }
-        if (p[1].fd >= 0 && s_ws.fd == p[1].fd && p[1].revents) { /* handle() may have closed it */
-            char *in = malloc(IN_CAP);
-            if (in) {
-                int n = ws_recv(&s_ws, in, IN_CAP);
-                if (n < 0) lost("Music Assistant closed the connection");
-                else if (n > 0 && n < IN_CAP - 1) on_message(in);
-                free(in);
-            }
+        if (p[1].fd >= 0 && s_ws.fd == p[1].fd && p[1].revents && s_in) { /* handle() may have closed it */
+            int n = ws_recv(&s_ws, s_in, IN_CAP);
+            if (n < 0) lost("Music Assistant closed the connection");
+            else if (n > 0 && n < IN_CAP - 1) on_message(s_in);
         }
     }
     ws_close(&s_ws);
+    free(s_in);
+    free(buf);
+    free(s_found);
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
     free(s_inv);
     close(fd);
