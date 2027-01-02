@@ -303,8 +303,8 @@
       "name": "Eversolo",
       "version": "0.1.0",
       "min_harmony_version": "4.0.0",
-      "author": "guyp2k",
-      "description": "Eversolo streamers (tested on DMP-A6, DMP-A8 Gen 2 and DMP-A10) over their local HTTP API: Wake-on-LAN and power off, play, pause, skip, volume keys that go on while held, mute, inputs, screen on and off, navigation keys, and the device's state (playing, volume, mute, input, and the song of its own player).",
+      "author": "Meir Miyara",
+      "description": "Eversolo streamers (written for DMP-A6, DMP-A8 Gen 2 and DMP-A10) over their local HTTP API: Wake-on-LAN and power off, play, pause, skip, volume keys that go on while held, mute, inputs, screen on and off, navigation keys, and the device's state (playing, volume, mute, input, and the song of its own player).",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/eversolo",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.0/eversolo-plugin.tar.gz",
       "sha256": "57c77a873282be3177b828d46f1f8ee7c11e889856a00d55c9750df5b0e23f4b",
@@ -317,12 +317,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.1/eversolo-plugin-v4-time64.tar.gz",
-          "sha256": "5a17f343e3ba8a1d4cb55d047519b002fb76c7bf46d5dc5c50e9b783c87e66cf",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.2/eversolo-plugin-v4-time64.tar.gz",
+          "sha256": "56542a9d63dd96bdc8a3f37226e1315777be6772e836046fa2e46627dea29107",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 79680
+          "unpacked_bytes": 50887
         },
         {
           "version": "0.1.0",
@@ -332,12 +332,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.1/eversolo-plugin-linux-arm64.tar.gz",
-          "sha256": "d574cbb231f7eca6be94f84bf1a3ea0b759e032285e1b139eebad44f7d97e906",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.2/eversolo-plugin-linux-arm64.tar.gz",
+          "sha256": "5f2ee8664128447010635b91f7cc1526cc2b23131aa1257fab3e5a248cdef538",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 145960
+          "unpacked_bytes": 145967
         },
         {
           "version": "0.1.0",
@@ -347,12 +347,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.1/eversolo-plugin-linux-armhf.tar.gz",
-          "sha256": "8256ec61a70c67f31bb2331fa7f90bf7dfc02fe3a6c41bdbe9c7fbb18cc8a6f2",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.2/eversolo-plugin-linux-armhf.tar.gz",
+          "sha256": "9a01b3f8f419a5e254a7566778e52ff8383e6ec525c0b27b57f1bc9131a98fc4",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 129208
+          "unpacked_bytes": 129215
         },
         {
           "version": "0.1.0",
@@ -362,12 +362,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "0.1.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.1/eversolo-plugin-linux-x86_64.tar.gz",
-          "sha256": "a3b25cdf744c7454c4ce39c35d503a4aec0a44e1f2a807fec72b17eddcb0df82",
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/eversolo-v0.1.2/eversolo-plugin-linux-x86_64.tar.gz",
+          "sha256": "c9a8a9d462a9f080af7d76deb7b14cdcd3b4dcb403e6ad6e3a938ab266277efd",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 133721
+          "unpacked_bytes": 133728
         }
       ],
       "device_definition": {
@@ -628,7 +628,7 @@
       "name": "Player for LMS",
       "version": "0.1.0",
       "min_harmony_version": "4.0.0",
-      "author": "guyp2k",
+      "author": "Meir Miyara",
       "description": "Control a player of Lyrion Music Server (LMS, Squeezebox): play, pause, stop, skip, seek, shuffle and repeat. Reports what it plays to the Hub: state, title, artist, album and time.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/lyrion",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.0/lyrion-plugin.tar.gz",
@@ -642,12 +642,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "0.1.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.2/lyrion-plugin-v4-time64.tar.gz",
-          "sha256": "05b9ae0a36a3b587a7d6fa39ef7129606a6045bbed892f852dc41ca04cc15370",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.3/lyrion-plugin-v4-time64.tar.gz",
+          "sha256": "46cb8282f70d62f914d4c587383a20951e6193a828b9ffd79fc99d4efcca9dfd",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 143554
+          "unpacked_bytes": 110635
         },
         {
           "version": "0.1.0",
@@ -657,12 +657,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "0.1.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.2/lyrion-plugin-linux-arm64.tar.gz",
-          "sha256": "d0bb680e696c7c9531fda47400a5ce8e1105f38866c462b2f46a55de2e810e12",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.3/lyrion-plugin-linux-arm64.tar.gz",
+          "sha256": "ab3e4eed831649b151695a448c54915f8166b3a4627ed80838a2f9f9db4d8314",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 197014
+          "unpacked_bytes": 197019
         },
         {
           "version": "0.1.0",
@@ -672,12 +672,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "0.1.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.2/lyrion-plugin-linux-armhf.tar.gz",
-          "sha256": "3810b289dbcabe9e2f561365bcb38de10868e17a7c81be82c3cef17a4721dc5f",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.3/lyrion-plugin-linux-armhf.tar.gz",
+          "sha256": "23c5eff8d1717951488ba1baa3440ba4cc73360a221299628e611ff4aaf83970",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 184350
+          "unpacked_bytes": 184355
         },
         {
           "version": "0.1.0",
@@ -687,12 +687,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "0.1.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.2/lyrion-plugin-linux-x86_64.tar.gz",
-          "sha256": "1e1c2a2e806249d4971b0e22afcf1dbb5e0431c48caccdfe694d89e25eec1430",
+          "version": "0.1.3",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/lyrion-v0.1.3/lyrion-plugin-linux-x86_64.tar.gz",
+          "sha256": "c4e938df07069db764ef0ebd532774119d1e210de676205896dc3560b5b1d593",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 184767
+          "unpacked_bytes": 184772
         }
       ],
       "device_definition": {
@@ -1254,7 +1254,7 @@
       "name": "Player for Roon",
       "version": "0.3.0",
       "min_harmony_version": "4.0.0",
-      "author": "guyp2k",
+      "author": "Meir Miyara",
       "description": "Control a Roon zone over the Roon API: play, pause, stop, skip, seek, shuffle, repeat and Roon Radio. Reports what the zone plays to the Hub: state, title, artist, album and time.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/roon",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.0/roon-plugin.tar.gz",
@@ -1268,12 +1268,12 @@
           "platform": "v4-time64"
         },
         {
-          "version": "0.3.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-v4-time64.tar.gz",
-          "sha256": "ffd69373c21ec1783ce3f67b9e5b0f91ab89747e70d2e2815e9a16808de56df1",
+          "version": "0.3.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.4/roon-plugin-v4-time64.tar.gz",
+          "sha256": "95ce162adb3c90e4b40fb799a6205bd277179bce4c495d92b0730e117dc057a0",
           "min_harmony_version": "4.0.1",
           "platform": "v4-time64",
-          "unpacked_bytes": 143745
+          "unpacked_bytes": 98542
         },
         {
           "version": "0.3.0",
@@ -1283,12 +1283,12 @@
           "platform": "linux-arm64"
         },
         {
-          "version": "0.3.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-arm64.tar.gz",
-          "sha256": "316ca7a82c993bfb1bb1d198e3f85d4cef0f86fdd7d8145e61ee99856936d5a4",
+          "version": "0.3.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.4/roon-plugin-linux-arm64.tar.gz",
+          "sha256": "438f32094368286a56986d318e18bc5816062d21f80abcc4b07316acc63c8543",
           "min_harmony_version": "4.0.1",
           "platform": "linux-arm64",
-          "unpacked_bytes": 197179
+          "unpacked_bytes": 197184
         },
         {
           "version": "0.3.0",
@@ -1298,12 +1298,12 @@
           "platform": "linux-armhf"
         },
         {
-          "version": "0.3.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-armhf.tar.gz",
-          "sha256": "b0e3134811dfc68fde63cab97517ac9eaa55defe6d93737f2b50a9b80c36a6f7",
+          "version": "0.3.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.4/roon-plugin-linux-armhf.tar.gz",
+          "sha256": "549e7af8356988a2786e8bda097eb3dbe3a5f1857b8dcbd610722780fcd853fb",
           "min_harmony_version": "4.0.1",
           "platform": "linux-armhf",
-          "unpacked_bytes": 180411
+          "unpacked_bytes": 180416
         },
         {
           "version": "0.3.0",
@@ -1313,12 +1313,12 @@
           "platform": "linux-x86_64"
         },
         {
-          "version": "0.3.2",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.2/roon-plugin-linux-x86_64.tar.gz",
-          "sha256": "00f20af00e1de955ae9185ef641143a1cbfb36112505046102a0bd1176fc2f7c",
+          "version": "0.3.4",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/roon-v0.3.4/roon-plugin-linux-x86_64.tar.gz",
+          "sha256": "37d78d3995c871b6d0e13eb69f3f4328427ff6b8c829eac4dea5b8cc1df6526f",
           "min_harmony_version": "4.0.1",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 184940
+          "unpacked_bytes": 184945
         }
       ],
       "device_definition": {
@@ -1838,43 +1838,43 @@
       "name": "Weather",
       "version": "1.0.0",
       "min_harmony_version": "4.1.0",
-      "author": "guyp2k",
+      "author": "Meir Miyara",
       "description": "The weather of a town from Open-Meteo (free, no account), for the Weather app on the touchscreen remotes: now, the next 6 hours and the next 5 days. The Hub sends the town's rounded position to open-meteo.com four times an hour.",
       "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/weather",
       "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.0/weather-plugin.tar.gz",
       "sha256": "9adf94e882cbbb6892fab4b930818bf9b3576c5952b9db01af13ab68592447c3",
       "next": [
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-v4-time64.tar.gz",
-          "sha256": "bcb4dd9f43e3d28d2248ec598ee5bbd245214b360fa7c41b6fbfa92a8b752b1f",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-v4-time64.tar.gz",
+          "sha256": "15a839a6d29bdd1fb518a59a6520a594a05a6334432ece786fd0208e46eab95a",
           "min_harmony_version": "4.1.0",
           "platform": "v4-time64",
-          "unpacked_bytes": 76708
+          "unpacked_bytes": 39805
         },
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-arm64.tar.gz",
-          "sha256": "3d6d7ca47451693ae252161b1e8b022a87c3c2f77733017abb18134eb8f76fe5",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-linux-arm64.tar.gz",
+          "sha256": "3487db415497beb7fced1ca620d17a338e754f8950e142a32925b306d3b5d772",
           "min_harmony_version": "4.1.0",
           "platform": "linux-arm64",
-          "unpacked_bytes": 109338
+          "unpacked_bytes": 109427
         },
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-armhf.tar.gz",
-          "sha256": "633e1002acea217b3f1cb635aa16e89cbe3e693073519ee0613d69901aa8aacb",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-linux-armhf.tar.gz",
+          "sha256": "c39327babbad594c146ded6bcbb9e98d51863c08c7a331134d119e5689cbe0a2",
           "min_harmony_version": "4.1.0",
           "platform": "linux-armhf",
-          "unpacked_bytes": 92586
+          "unpacked_bytes": 92675
         },
         {
-          "version": "1.0.1",
-          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.1/weather-plugin-linux-x86_64.tar.gz",
-          "sha256": "7fb3cad68a128f235de6f4516a16c7a2b867ca34a76ca67b26bf43a4ce79df69",
+          "version": "1.0.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/weather-v1.0.2/weather-plugin-linux-x86_64.tar.gz",
+          "sha256": "fc423526abaf824cf0b74a6b887088c4d19e4ba25957a09548531ad5233594c8",
           "min_harmony_version": "4.1.0",
           "platform": "linux-x86_64",
-          "unpacked_bytes": 97107
+          "unpacked_bytes": 97196
         }
       ],
       "device_definition": {
@@ -2119,12 +2119,28 @@
           "unpacked_bytes": 88674
         },
         {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-v4-time64.tar.gz",
+          "sha256": "03a498b4a62652d4374819c10a2ccc6cfd90fd7c3d7bd7d16dc955decda54920",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 62641
+        },
+        {
           "version": "1.0.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.0/yamaha-musiccast-plugin-linux-arm64.tar.gz",
           "sha256": "51ca21ade2acb49b88016de54696a1c8337f3e58d0a57907d8cb0723221446bd",
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 149948
+        },
+        {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-linux-arm64.tar.gz",
+          "sha256": "19125eda0dc72a72319f1c50b312193c8ab6ca4960c6c00b1459172fbc29bbd4",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 154263
         },
         {
           "version": "1.0.0",
@@ -2135,12 +2151,28 @@
           "unpacked_bytes": 133188
         },
         {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-linux-armhf.tar.gz",
+          "sha256": "dde092aeed5ee17e8c0c249f29bcbeb31f5d93a5f3fc5b164b92bfdb3dc3caf4",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 137503
+        },
+        {
           "version": "1.0.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.0/yamaha-musiccast-plugin-linux-x86_64.tar.gz",
           "sha256": "aef54b3225390595c55fb08c0dac6fbfe5337f1cf8efb62d10ba55beec0cf91f",
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 141829
+        },
+        {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-linux-x86_64.tar.gz",
+          "sha256": "d1725b42cbd6641e530b301911bc5939b647be0031d963fb6a13d1339e1cea85",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 142048
         }
       ],
       "device_definition": {
