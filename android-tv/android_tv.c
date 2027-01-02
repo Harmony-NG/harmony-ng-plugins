@@ -2611,7 +2611,8 @@ int main(int argc, char **argv) {
                 if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
                 if (s_listed && s_inv) {
                     inv_start(s_inv);
-                    s_inv_next = has_cfg_ev ? mono_ms() + (uint64_t)INVENTORY_MS * 10ULL : s_inv->next;
+                    if (has_cfg_ev) s_inv->next = mono_ms() + (uint64_t)INVENTORY_MS * 10ULL;
+                    s_inv_next = s_inv->next;
                     if (s_inv->fd < 0) {
                         free(s_inv); s_inv = NULL;
                         free(s_listed); s_listed = NULL;
@@ -2640,7 +2641,15 @@ int main(int argc, char **argv) {
             break;
         }
 
-        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pfd[2].revents, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pfd[2].revents, inv_device)) {
+                inv_done();
+            } else if (s_inv->fd < 0) {
+                s_inv_next = s_inv->next;
+                free(s_inv); s_inv = NULL;
+                free(s_listed); s_listed = NULL;
+            }
+        }
 
         if (held.keycode && mono_ms() - held.last_ms > ATV_HOLD_DEADLINE_MS) {
             int k = held.keycode;
