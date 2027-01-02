@@ -17,7 +17,14 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <errno.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #include "bearssl.h"
 static int is_input_cmd(const char *cmd);
@@ -1108,7 +1115,7 @@ static void ctl_disconnect(const char *why) {
         s_ctl.connected = 0;
         s_ctl.host[0] = '\0';
     }
-    free(s_ctl.tls);
+    tmp_free(s_ctl.tls, sizeof(*s_ctl.tls));
     s_ctl.tls = NULL;
 }
 
@@ -1216,7 +1223,7 @@ static int ctl_open_session(const char *host, int fd) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
 
-    s_ctl.tls = calloc(1, sizeof(*s_ctl.tls));
+    s_ctl.tls = tmp_alloc(sizeof(*s_ctl.tls));
     if (!s_ctl.tls) {
         close(fd);
         return -1;
@@ -2200,9 +2207,9 @@ static void inv_device(const char *dev, const char *cfg) {
 /* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
     if (s_nlisted == s_ndevs && (!s_ndevs || memcmp(s_listed, s_devs, (size_t)s_ndevs * sizeof(*s_devs)) == 0)) {
-        free(s_listed);
+        tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed));
         s_listed = NULL;
-        free(s_inv);
+        tmp_free(s_inv, sizeof(*s_inv));
         s_inv = NULL;
         return;
     }
@@ -2215,9 +2222,9 @@ static void inv_done(void) {
         s_devs_new = 1;
         printf("[*] android-tv: reporting the state of %d device(s)\n", s_ndevs);
     }
-    free(s_listed);
+    tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed));
     s_listed = NULL;
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
     s_inv = NULL;
 }
 
@@ -2606,20 +2613,20 @@ int main(int argc, char **argv) {
         if (reports) {
             if ((!s_inv || s_inv->fd < 0) && mono_ms() >= s_inv_next) {
                 s_nlisted = 0;
-                if (!s_listed) s_listed = calloc(ATV_MAX_DEVS, sizeof(*s_listed));
+                if (!s_listed) s_listed = tmp_alloc(ATV_MAX_DEVS * sizeof(*s_listed));
                 else memset(s_listed, 0, ATV_MAX_DEVS * sizeof(*s_listed));
-                if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+                if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
                 if (s_listed && s_inv) {
                     inv_start(s_inv);
                     if (has_cfg_ev) s_inv->next = mono_ms() + (uint64_t)INVENTORY_MS * 10ULL;
                     s_inv_next = s_inv->next;
                     if (s_inv->fd < 0) {
-                        free(s_inv); s_inv = NULL;
-                        free(s_listed); s_listed = NULL;
+                        tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                        tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
                     }
                 } else {
-                    free(s_inv); s_inv = NULL;
-                    free(s_listed); s_listed = NULL;
+                    tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                    tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
                     s_inv_next = mono_ms() + 5000;
                 }
             }
@@ -2646,8 +2653,8 @@ int main(int argc, char **argv) {
                 inv_done();
             } else if (s_inv->fd < 0) {
                 s_inv_next = s_inv->next;
-                free(s_inv); s_inv = NULL;
-                free(s_listed); s_listed = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
             }
         }
 
@@ -2902,8 +2909,8 @@ int main(int argc, char **argv) {
     polo_close();
     state_try_end(0);
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
-    free(s_listed);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed));
     free(s_devs);
     ctl_close("plugin stopping");
     close(sfd);
