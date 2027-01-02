@@ -2,6 +2,8 @@
 
 Controls Google Cast / Chromecast Audio devices on your local network using the native **CASTV2** protocol over TLS (default port `8009`).
 
+> **Security note:** Because Cast devices rotate self-signed certificates periodically, TLS certificates are not verified or pinned; on an untrusted LAN, a man-in-the-middle attacker could impersonate a Cast device.
+
 ## Usage
 
 1. Install the plugin on Harmony-NG (`4.2.0` or later).

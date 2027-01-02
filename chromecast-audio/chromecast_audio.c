@@ -3,8 +3,9 @@
  * protobuf CastMessage framing, heartbeat PING/PONG, and live Hub state/media reporting.
  *
  * TLS: Google Cast devices rotate their self-signed TLS certificates periodically, so this
- * plugin opens TLS with pin_path = NULL (no certificate pinning), matching wiim/wiim.c.
- * Pinning would break local control whenever a Cast device rotates its cert.
+ * plugin opens TLS with pin_path = NULL (no certificate verification or pinning). Pinning
+ * would break local control on cert rotation, and unverified TLS means a LAN MITM attacker
+ * could impersonate a Cast device.
  *
  * Transport: one non-blocking poll() loop manages up to MAX_DEVS (8) Cast devices using
  * BearSSL's low-level engine API (via common/tls.h helpers and libbearssl.so.0) and
@@ -421,14 +422,32 @@ static int json_get_str_exact(const char *obj, const char *end, const char *key,
     return json_read_str_exact(v, end, out, out_sz);
 }
 
-static int json_get_port(const char *obj, const char *end, const char *key, int dflt) {
+/* Parse optional integer port in 1..65535. Returns 0 if absent/null (*has_out = 0) or valid (*has_out = 1),
+ * -1 if present and non-null with invalid syntax or out-of-range value. */
+static int json_get_port_strict(const char *obj, const char *end, const char *key, int *has_out, int *port_out) {
+    *has_out = 0;
+    *port_out = 0;
     const char *v = json_find_key(obj, end, key);
-    if (!v) return dflt;
-    const char *ve = json_skip_val(v, end);
-    if (!ve || (size_t)(ve - v) > 32) return dflt;
-    char tmp[48];
-    snprintf(tmp, sizeof(tmp), "\"%s\":%.*s", key, (int)(ve - v), v);
-    return (int)plg_json_num(tmp, key, dflt, 1, 65535);
+    if (!v) return 0;
+    v = json_ws(v, end);
+    if (v >= end) return -1;
+    if (end - v >= 4 && memcmp(v, "null", 4) == 0) {
+        const char *a = json_ws(v + 4, end);
+        return (a == end || *a == ',' || *a == '}') ? 0 : -1;
+    }
+    if (*v < '0' || *v > '9') return -1;
+    unsigned long val = 0;
+    while (v < end && *v >= '0' && *v <= '9') {
+        val = val * 10 + (unsigned long)(*v - '0');
+        if (val > 65535) return -1;
+        v++;
+    }
+    v = json_ws(v, end);
+    if (v < end && *v != ',' && *v != '}') return -1;
+    if (val < 1) return -1;
+    *has_out = 1;
+    *port_out = (int)val;
+    return 0;
 }
 
 static int json_get_double(const char *obj, const char *end, const char *key, double *out) {
@@ -622,10 +641,6 @@ typedef struct {
     plg_msg_t msg;
     uint64_t deadline;
     int is_media;
-    int has_target_vol;
-    int target_vol;
-    int has_target_mute;
-    int target_mute;
 } pending_t;
 
 typedef struct {
@@ -658,6 +673,8 @@ typedef struct {
     int max_volume;
 
     lookup_t lookup;
+    unsigned conn_gen;
+    unsigned lookup_gen;
     int conn_state;
     int fd;
     short events;
@@ -812,6 +829,7 @@ static void fail_all_pending(cdev_t *d, const char *reason) {
 
 static void dev_close_conn(cdev_t *d, int schedule_backoff, const char *reason) {
     int prev_state = d->conn_state;
+    d->conn_gen++;
     if (d->fd >= 0) {
         if (d->tls && prev_state == CS_READY) br_ssl_engine_close(&d->tls->sc.eng);
         close(d->fd);
@@ -886,6 +904,7 @@ static void dev_close_conn(cdev_t *d, int schedule_backoff, const char *reason) 
 }
 
 static void dev_free_resources(cdev_t *d) {
+    d->lookup_gen++;
     lookup_stop(&d->lookup);
     dev_close_conn(d, 0, d->is_pair ? NULL : "device removed");
     memset(&d->sess, 0, sizeof(d->sess));
@@ -923,8 +942,7 @@ static int tx_queue(cdev_t *d, const char *dst, const char *ns, const char *payl
     return 0;
 }
 
-static void add_pending(cdev_t *d, uint32_t req_id, const plg_msg_t *m, int is_media,
-                        int has_tvol, int tvol, int has_tmute, int tmute) {
+static void add_pending(cdev_t *d, uint32_t req_id, const plg_msg_t *m, int is_media) {
     if (!m || !m->id[0]) return;
     int slot = -1;
     uint64_t oldest = UINT64_MAX;
@@ -950,10 +968,6 @@ static void add_pending(cdev_t *d, uint32_t req_id, const plg_msg_t *m, int is_m
     p->msg = *m;
     p->deadline = plg_mono_ms() + CMD_TIMEOUT_MS;
     p->is_media = is_media;
-    p->has_target_vol = has_tvol;
-    p->target_vol = tvol;
-    p->has_target_mute = has_tmute;
-    p->target_mute = tmute;
 }
 
 static void resolve_pending(cdev_t *d, uint32_t req_id, int is_media, int ok, const char *reason) {
@@ -1018,7 +1032,7 @@ static int send_media_cmd(cdev_t *d, const plg_msg_t *m, const char *type, int h
         if (reply_ok) plg_reply(s_hub_fd, m, 0, "send failed");
         return -1;
     }
-    if (reply_ok) add_pending(d, rid, m, 1, 0, 0, 0, 0);
+    if (reply_ok) add_pending(d, rid, m, 1);
     return 0;
 }
 
@@ -1050,8 +1064,7 @@ static int exec_cmd_now(cdev_t *d, const plg_msg_t *m, int has_by, double by_del
         d->vol_target = lvl;
         d->vol_target_at = now;
         d->vol_target_req = rid;
-        int pct_i = (int)(lvl * 100.0 + 0.5);
-        if (reply_ok) add_pending(d, rid, m, 0, 1, pct_i, 0, 0);
+        if (reply_ok) add_pending(d, rid, m, 0);
         return 0;
     }
 
@@ -1082,7 +1095,7 @@ static int exec_cmd_now(cdev_t *d, const plg_msg_t *m, int has_by, double by_del
         d->vol_target = lvl;
         d->vol_target_at = now;
         d->vol_target_req = rid;
-        add_pending(d, rid, m, 0, 1, (int)(lvl * 100.0 + 0.5), 0, 0);
+        add_pending(d, rid, m, 0);
         return 0;
     }
 
@@ -1104,7 +1117,7 @@ static int exec_cmd_now(cdev_t *d, const plg_msg_t *m, int has_by, double by_del
             plg_reply(s_hub_fd, m, 0, "send failed");
             return -1;
         }
-        add_pending(d, rid, m, 0, 0, 0, 1, want);
+        add_pending(d, rid, m, 0);
         return 0;
     }
 
@@ -1121,7 +1134,7 @@ static int exec_cmd_now(cdev_t *d, const plg_msg_t *m, int has_by, double by_del
             plg_reply(s_hub_fd, m, 0, "send failed");
             return -1;
         }
-        add_pending(d, rid, m, 0, 0, 0, 0, 0);
+        add_pending(d, rid, m, 0);
         return 0;
     }
 
@@ -1328,7 +1341,8 @@ static void handle_receiver_status(cdev_t *d, const char *json, const char *end,
     }
     snprintf(d->session_id, sizeof(d->session_id), "%s", new_sid);
     snprintf(d->transport_id, sizeof(d->transport_id), "%s", new_tid);
-    d->has_media_ns = new_has_media;
+    if (tid_changed || !d->media_connected || new_ns_explicit)
+        d->has_media_ns = new_has_media;
 
     if (!d->transport_id[0]) {
         int had_playing = d->playing && strcmp(d->playing, "idle") != 0;
@@ -1511,11 +1525,19 @@ static void handle_cast_frame(cdev_t *d, const uint8_t *body, size_t len) {
                 fail_media_pending(d, "media session closed");
                 d->media_connected = 0;
                 d->media_ready = 0;
+                d->has_media_ns = 0;
+                d->media_ns_explicit = 0;
                 d->media_wait_deadline = 0;
                 d->transport_id[0] = '\0';
                 d->session_id[0] = '\0';
                 d->app[0] = '\0';
                 media_clear(d);
+                {
+                    uint32_t rid = next_req(d);
+                    char gs[64];
+                    snprintf(gs, sizeof(gs), "{\"type\":\"GET_STATUS\",\"requestId\":%u}", rid);
+                    (void)tx_queue(d, RECEIVER_ID, NS_RECEIVER, gs);
+                }
                 s_dirty |= d->report;
             }
         }
@@ -1910,6 +1932,7 @@ static cdev_t *find_dev(const char *id) {
 
 static void dev_set_addr(cdev_t *d, const char *host, int port) {
     if (strcmp(d->host, host) == 0 && d->port == port) return;
+    d->lookup_gen++;
     lookup_stop(&d->lookup);
     dev_close_conn(d, 0, "address changed");
     memset(&d->sess, 0, sizeof(d->sess));
@@ -1927,8 +1950,10 @@ static cdev_t *add_dev(const char *id) {
     cdev_t *d = find_dev(id);
     if (d) return d;
     if (s_ndevs == MAX_DEVS) {
-        for (int i = 0; i < s_ndevs; i++) {
-            if (!s_devs[i].report) {
+        for (int pass = 0; pass < 2 && !d; pass++) {
+            for (int i = 0; i < s_ndevs; i++) {
+                if (s_devs[i].report || has_any_pending(&s_devs[i]) || s_devs[i].nqueued > 0) continue;
+                if (pass == 0 && s_devs[i].conn_state != CS_IDLE) continue;
                 d = &s_devs[i];
                 dev_free_resources(d);
                 break;
@@ -1938,7 +1963,10 @@ static cdev_t *add_dev(const char *id) {
     } else {
         d = &s_devs[s_ndevs++];
     }
+    unsigned cgen = d->conn_gen + 1, lgen = d->lookup_gen + 1;
     memset(d, 0, sizeof(*d));
+    d->conn_gen = cgen;
+    d->lookup_gen = lgen;
     snprintf(d->id, sizeof(d->id), "%s", id);
     d->fd = -1;
     d->port = DEFAULT_PORT;
@@ -2096,9 +2124,18 @@ static void check_pair(const plg_msg_t *m, const char *buf) {
         return;
     }
 
-    int port = json_get_port(buf, bend, "port", 0);
-    if (!port && cfg_obj) port = json_get_port(cfg_obj, cfg_end, "port", 0);
-    if (!port) port = DEFAULT_PORT;
+    int has_port = 0, port = 0;
+    if (json_get_port_strict(buf, bend, "port", &has_port, &port) != 0) {
+        plg_status(ID, 0, "start_pair", "error", "Port must be an integer from 1 to 65535", "");
+        return;
+    }
+    if (!has_port && cfg_obj) {
+        if (json_get_port_strict(cfg_obj, cfg_end, "port", &has_port, &port) != 0) {
+            plg_status(ID, 0, "start_pair", "error", "Port must be an integer from 1 to 65535", "");
+            return;
+        }
+    }
+    if (!has_port) port = DEFAULT_PORT;
 
     uint64_t timeout_ms = PAIR_TIMEOUT_MS;
     int64_t ts = 0;
@@ -2109,7 +2146,10 @@ static void check_pair(const plg_msg_t *m, const char *buf) {
     }
 
     pair_cancel();
+    unsigned pcgen = s_pair_dev.conn_gen + 1, plgen = s_pair_dev.lookup_gen + 1;
     memset(&s_pair_dev, 0, sizeof(s_pair_dev));
+    s_pair_dev.conn_gen = pcgen;
+    s_pair_dev.lookup_gen = plgen;
     s_pair_dev.is_pair = 1;
     s_pair_dev.fd = -1;
     snprintf(s_pair_dev.id, sizeof(s_pair_dev.id), "pair");
@@ -2161,10 +2201,12 @@ static void handle_datagram(int fd, const char *buf) {
         if (plg_once(&m)) plg_reply(fd, &m, 0, "too many devices");
         return;
     }
-    int port = (int)plg_json_num(buf, "port", d->port, 1, 65535);
-    int volume_step = (int)plg_json_num(buf, "volume_step", d->volume_step, 1, 50);
-    int seek_step = (int)plg_json_num(buf, "seek_step", d->seek_step, 1, 300);
-    int max_volume = (int)plg_json_num(buf, "max_volume", d->max_volume, 0, 100);
+    const char *buf_end = buf + strlen(buf);
+    int use_fallback = d->report || !json_find_key(buf, buf_end, "config");
+    int port = (int)plg_json_num(buf, "port", use_fallback ? d->port : DEFAULT_PORT, 1, 65535);
+    int volume_step = (int)plg_json_num(buf, "volume_step", use_fallback ? d->volume_step : 5, 1, 50);
+    int seek_step = (int)plg_json_num(buf, "seek_step", use_fallback ? d->seek_step : 10, 1, 300);
+    int max_volume = (int)plg_json_num(buf, "max_volume", use_fallback ? d->max_volume : 100, 0, 100);
     d->volume_step = volume_step;
     d->seek_step = seek_step;
     d->max_volume = max_volume;
@@ -2173,8 +2215,30 @@ static void handle_datagram(int fd, const char *buf) {
     int has_by = 0;
     double by_delta = 0.0;
     if (plg_streq(m.command, "SetVolume")) {
-        const char *bv = json_find_key(buf, buf + strlen(buf), "by");
-        if (bv && json_read_double(bv, buf + strlen(buf), &by_delta) == 0) has_by = 1;
+        const char *bv = json_find_key(buf, buf_end, "by");
+        int by_is_null = 0;
+        if (bv) {
+            const char *bw = json_ws(bv, buf_end);
+            if (buf_end - bw >= 4 && memcmp(bw, "null", 4) == 0) {
+                const char *ba = json_ws(bw + 4, buf_end);
+                if (ba == buf_end || *ba == ',' || *ba == '}') by_is_null = 1;
+            }
+        }
+        if (bv && !by_is_null) {
+            if (json_read_double(bv, buf_end, &by_delta) != 0) {
+                if (plg_once(&m)) plg_reply(fd, &m, 0, "bad volume delta");
+                return;
+            }
+            has_by = 1;
+        } else {
+            const char *vv = json_find_key(buf, buf_end, "value");
+            double vnum = 0.0;
+            if (!vv || json_read_double(vv, buf_end, &vnum) != 0) {
+                if (plg_once(&m)) plg_reply(fd, &m, 0, "missing volume");
+                return;
+            }
+            m.value = (long)(vnum + (vnum >= 0.0 ? 0.5 : -0.5));
+        }
     }
 
     if (d->nqueued == 0 && d->conn_state == CS_READY && d->got_status &&
@@ -2231,7 +2295,16 @@ int main(int argc, char **argv) {
 
         struct pollfd pfds[2 + 2 * (MAX_DEVS + 1)];
         int dev_fd_idx[MAX_DEVS], dev_lk_idx[MAX_DEVS];
+        int polled_fd[MAX_DEVS], polled_lfd[MAX_DEVS];
+        unsigned polled_cgen[MAX_DEVS], polled_lgen[MAX_DEVS];
+        for (int i = 0; i < MAX_DEVS; i++) {
+            dev_fd_idx[i] = dev_lk_idx[i] = -1;
+            polled_fd[i] = polled_lfd[i] = -1;
+            polled_cgen[i] = polled_lgen[i] = 0;
+        }
         int pair_fd_idx = -1, pair_lk_idx = -1;
+        int polled_pair_fd = -1, polled_pair_lfd = -1;
+        unsigned polled_pair_cgen = 0, polled_pair_lgen = 0;
         int nfds = 0;
         pfds[nfds++] = (struct pollfd){.fd = s_hub_fd, .events = POLLIN};
         int inv_idx = -1;
@@ -2240,26 +2313,34 @@ int main(int argc, char **argv) {
             pfds[nfds++] = (struct pollfd){.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT};
         }
         if (s_pair_active) {
+            polled_pair_cgen = s_pair_dev.conn_gen;
+            polled_pair_lgen = s_pair_dev.lookup_gen;
             if (s_pair_dev.fd >= 0 && s_pair_dev.events) {
                 pair_fd_idx = nfds;
+                polled_pair_fd = s_pair_dev.fd;
                 pfds[nfds++] = (struct pollfd){.fd = s_pair_dev.fd, .events = s_pair_dev.events};
             }
             int plfd = lookup_fd(&s_pair_dev.lookup);
             if (plfd >= 0) {
                 pair_lk_idx = nfds;
+                polled_pair_lfd = plfd;
                 pfds[nfds++] = (struct pollfd){.fd = plfd, .events = POLLIN};
             }
         }
-        for (int i = 0; i < s_ndevs; i++) {
+        int polled_ndevs = s_ndevs;
+        for (int i = 0; i < polled_ndevs; i++) {
             cdev_t *d = &s_devs[i];
-            dev_fd_idx[i] = dev_lk_idx[i] = -1;
+            polled_cgen[i] = d->conn_gen;
+            polled_lgen[i] = d->lookup_gen;
             if (d->fd >= 0 && d->events) {
                 dev_fd_idx[i] = nfds;
+                polled_fd[i] = d->fd;
                 pfds[nfds++] = (struct pollfd){.fd = d->fd, .events = d->events};
             }
             int lfd = lookup_fd(&d->lookup);
             if (lfd >= 0) {
                 dev_lk_idx[i] = nfds;
+                polled_lfd[i] = lfd;
                 pfds[nfds++] = (struct pollfd){.fd = lfd, .events = POLLIN};
             }
         }
@@ -2287,13 +2368,19 @@ int main(int argc, char **argv) {
         }
 
         if (s_pair_active) {
-            short prev = (r > 0 && pair_fd_idx >= 0) ? pfds[pair_fd_idx].revents : 0;
-            short plrev = (r > 0 && pair_lk_idx >= 0) ? pfds[pair_lk_idx].revents : 0;
+            short prev = (r > 0 && pair_fd_idx >= 0 && s_pair_dev.fd == polled_pair_fd &&
+                          s_pair_dev.conn_gen == polled_pair_cgen) ? pfds[pair_fd_idx].revents : 0;
+            short plrev = (r > 0 && pair_lk_idx >= 0 && lookup_fd(&s_pair_dev.lookup) == polled_pair_lfd &&
+                           s_pair_dev.lookup_gen == polled_pair_lgen) ? pfds[pair_lk_idx].revents : 0;
             dev_step(&s_pair_dev, prev, plrev);
         }
         for (int i = 0; i < s_ndevs; i++) {
-            short rev = (r > 0 && dev_fd_idx[i] >= 0) ? pfds[dev_fd_idx[i]].revents : 0;
-            short lrev = (r > 0 && dev_lk_idx[i] >= 0) ? pfds[dev_lk_idx[i]].revents : 0;
+            short rev = (i < polled_ndevs && r > 0 && dev_fd_idx[i] >= 0 &&
+                         s_devs[i].fd == polled_fd[i] && s_devs[i].conn_gen == polled_cgen[i])
+                            ? pfds[dev_fd_idx[i]].revents : 0;
+            short lrev = (i < polled_ndevs && r > 0 && dev_lk_idx[i] >= 0 &&
+                          lookup_fd(&s_devs[i].lookup) == polled_lfd[i] && s_devs[i].lookup_gen == polled_lgen[i])
+                             ? pfds[dev_lk_idx[i]].revents : 0;
             dev_step(&s_devs[i], rev, lrev);
         }
 
