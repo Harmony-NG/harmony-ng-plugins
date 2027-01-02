@@ -135,6 +135,15 @@ if mine sky-q; then
     timeout 180 python3 "$ROOT/sky-q/tests/mock_skyq.py" "$WORK/skyq" "$WORK/skyq_e2e"
 fi
 
+if mine directv-shef; then
+    echo "[*] directv-shef against a simulated receiver and fake Hub"
+    gcc -std=c99 -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+        -I"$ROOT/common" "$ROOT/directv-shef/directv_shef.c" -o "$WORK/directv_shef"
+    rm -rf "$WORK/directv_shef_e2e"
+    timeout 120 python3 "$ROOT/directv-shef/test_directv_shef.py" "$WORK/directv_shef" "$WORK/directv_shef_e2e" || {
+        echo "--- plugin log ---"; cat "$WORK/directv_shef_e2e/plugin.log" 2>/dev/null; exit 1; }
+fi
+
 if mine ps5-wake; then
     echo "[*] ps5-wake self-check"
     gcc -Wall -Werror -Wno-unused-function "$ROOT/ps5-wake/test_ps5_wake.c" -o "$WORK/ps5_selfcheck"
