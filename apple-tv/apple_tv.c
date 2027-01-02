@@ -930,12 +930,13 @@ static int send_launch_app(atv_sess_t *s, const char *target, int is_url) {
     opack_int(&op, (int64_t)s->combined_sid);
 
     opack_doc_t doc;
+    int root = -1;
     uint8_t rx_plain[RX_FRAME_MAX];
-    if (sess_send_opack_req(s, &op, xid, &doc, NULL, rx_plain) != 0) {
+    if (sess_send_opack_req(s, &op, xid, &doc, &root, rx_plain) != 0) {
         sess_close(s);
         return -1;
     }
-    return 0;
+    return (root >= 0 && opack_dict_get(&doc, root, "_em")) ? 1 : 0;
 }
 
 /* A Media Control command (_mcc); skip_s != 0 adds SkipBy's seconds. 0 sent and accepted, 1 the
@@ -986,7 +987,9 @@ static int ask_power(atv_sess_t *s) {
     opack_str(&op, "_c");
     opack_dict_start(&op, 0);
     s->ask_xid = xid;
-    return enc_send(s, op.buf, op.len);
+    int rc = enc_send(s, op.buf, op.len);
+    if (rc != 0) s->ask_xid = 0;
+    return rc;
 }
 
 /* Asks for an event each time the power state changes. Of its other events none is of use. */
@@ -1056,12 +1059,13 @@ static atv_hid_cmd_t power_toggle_cmd(const char *host, int cfg_port) {
     return cmd;
 }
 
-static void power_command(const char *command, const char *host, int cfg_port, const char *mac) {
+/* Returns 0 accepted by Apple TV, 1 declined (_em), 2 Wake-on-LAN sent, -1 failed/unreachable. */
+static int power_command(const char *command, const char *host, int cfg_port, const char *mac) {
     const atv_sess_t *before = sess_find(host);
     uint32_t heard = before ? before->heard : 0;
     int toggle = plg_streq(command, "PowerToggle");
     atv_hid_cmd_t cmd = toggle ? power_toggle_cmd(host, cfg_port) : plg_streq(command, "PowerOn") ? HID_WAKE : HID_SLEEP;
-    int packet = 0; /* Wake-on-LAN sent, or tried */
+    int packet = 0, wol_sent = 0; /* Wake-on-LAN tried / sent */
 
     /* at most twice, the second time in a new session */
     for (int i = 0; cmd != HID_UNKNOWN && i < 2; i++) {
@@ -1074,18 +1078,21 @@ static void power_command(const char *command, const char *host, int cfg_port, c
             if (down || up) printf("[-] %s: %s declined %s\n", ID, host, command);
             else s->last_power = cmd;
             live_command(host, heard, down || up ? HID_UNKNOWN : cmd);
-            return;
+            return (down || up) ? 1 : 0;
         }
         if (cmd == HID_WAKE && !packet) { /* now: connecting can take seconds */
             packet = 1;
-            wol_wake(s_data_dir, host, mac, "", 0);
+            wol_sent = wol_wake(s_data_dir, host, mac, "", 0) == 0;
         }
     }
     printf("[-] %s: %s not acknowledged by %s\n", ID, command, host);
     live_command(host, heard, HID_UNKNOWN);
-    if (cmd != HID_SLEEP && !packet && wol_wake(s_data_dir, host, mac, "", 0) != 0) {
-        printf("[-] %s: %s unreachable and no MAC known for Wake-on-LAN\n", ID, host);
+    if (cmd != HID_SLEEP && !packet) {
+        wol_sent = wol_wake(s_data_dir, host, mac, "", 0) == 0;
+        if (!wol_sent)
+            printf("[-] %s: %s unreachable and no MAC known for Wake-on-LAN\n", ID, host);
     }
+    return wol_sent ? 2 : -1;
 }
 
 /* =========================================================================
@@ -1967,9 +1974,161 @@ static void list_ask(void) {
 }
 
 static void on_hub_event(const char *name, const char *buf) {
-    if (!s_hub.on || strcmp(name, "config_changed") != 0 || !plg_json_has(buf, "files", "devices")) return;
-    s_hub.n_asked = 0;
-    list_ask();
+    if (!s_hub.on) return;
+    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
+        s_hub.n_asked = 0;
+        list_ask();
+        return;
+    }
+    if (strcmp(name, "command_sent") == 0) {
+        char dev[64], pwr[16];
+        plg_json_str(buf, "device", dev, sizeof(dev));
+        plg_json_str(buf, "power", pwr, sizeof(pwr));
+        if (!pwr[0]) return;
+        for (int i = 0; i < s_hub.n; i++) {
+            if (strcmp(s_hub.dev[i].id, dev) == 0 || plg_json_has(buf, "linkedTo", s_hub.dev[i].id)) {
+                atv_sess_t *s = sess_find(s_hub.dev[i].host);
+                if (s && is_up(s) && !s->ask_xid && ask_power(s) != 0) sess_close(s);
+            }
+        }
+    }
+}
+
+/* Parse top-level integer "port" inside a NUL-terminated params object.
+ * Returns 0 on success (*has_port = 0 if absent or null), -1 if invalid or outside 0..65535. */
+static int parse_strict_port(const char *params, int *has_port, int *port_out) {
+    *has_port = 0;
+    *port_out = 0;
+    if (!params) return 0;
+    int depth = 0;
+    for (const char *p = params; *p; p++) {
+        if (*p == '{' || *p == '[') depth++;
+        else if (*p == '}' || *p == ']') depth--;
+        else if (*p == '"') {
+            const char *key = p++;
+            while (*p && *p != '"') p += *p == '\\' && p[1] ? 2 : 1;
+            if (!*p) return -1;
+            const char *v = p + 1;
+            while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+            if (depth == 1 && *v == ':' && p - key == 5 && strncmp(key, "\"port\"", 6) == 0) {
+                for (v++; *v == ' ' || *v == '\t' || *v == '\r' || *v == '\n'; v++) {}
+                if (strncmp(v, "null", 4) == 0 &&
+                    (v[4] == ',' || v[4] == '}' || v[4] == ' ' || v[4] == '\t' || v[4] == '\r' || v[4] == '\n'))
+                    return 0;
+                if (*v < '0' || *v > '9') return -1;
+                unsigned long val = 0;
+                while (*v >= '0' && *v <= '9') {
+                    val = val * 10 + (unsigned long)(*v - '0');
+                    if (val > 65535) return -1;
+                    v++;
+                }
+                while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+                if (*v != ',' && *v != '}') return -1;
+                *has_port = 1;
+                *port_out = (int)val;
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
+static void handle_setup(int sfd, const char *buf) {
+    char req_id[64], action[64];
+    plg_json_str(buf, "request_id", req_id, sizeof(req_id));
+    plg_json_str(buf, "action", action, sizeof(action));
+    if (plg_streq(action, "get_config")) {
+        plg_setup_reply(sfd, req_id, 1, NULL,
+                        "{\"message\":\"Enter Apple TV IP/host and optional port (0 = mDNS auto) to inspect Companion Link status.\"}");
+        return;
+    }
+    char params_buf[1024];
+    int has_params = 0;
+    if (plg_setup_params(buf)) {
+        if (plg_setup_params_copy(buf, params_buf, sizeof(params_buf)) != 0) {
+            plg_setup_reply(sfd, req_id, 0, "Invalid setup params", NULL);
+            return;
+        }
+        has_params = 1;
+    }
+    char host[64] = "", mac[32] = "";
+    int port = 0, has_port = 0;
+    if (has_params) {
+        plg_json_str(params_buf, "host", host, sizeof(host));
+        plg_json_str(params_buf, "mac", mac, sizeof(mac));
+        if (parse_strict_port(params_buf, &has_port, &port) != 0) {
+            plg_setup_reply(sfd, req_id, 0, "Port must be an integer from 0 to 65535", NULL);
+            return;
+        }
+    }
+    if (!host[0] && s_hub.n > 0) {
+        snprintf(host, sizeof(host), "%s", s_hub.dev[0].host);
+        if (!has_port) port = s_hub.dev[0].port;
+    } else if (!has_port && host[0]) {
+        for (int i = 0; i < s_hub.n; i++) {
+            if (plg_streq(s_hub.dev[i].host, host)) {
+                port = s_hub.dev[i].port;
+                break;
+            }
+        }
+    }
+    if (plg_streq(action, "status") || plg_streq(action, "apply_config")) {
+        int is_apply = plg_streq(action, "apply_config");
+        if (is_apply && !host[0]) {
+            plg_setup_reply(sfd, req_id, 0, "Hostname or IP address is required", NULL);
+            return;
+        }
+        if (host[0] && !plg_host_name_ok(host)) {
+            plg_setup_reply(sfd, req_id, 0, "Invalid hostname or IP address", NULL);
+            return;
+        }
+        char use_mac[18] = "";
+        unsigned char mac_raw[6];
+        if (mac[0]) {
+            if (wol_parse_mac(mac, mac_raw) != 0) {
+                plg_setup_reply(sfd, req_id, 0, "Invalid MAC address", NULL);
+                return;
+            }
+            wol_format_mac(mac_raw, use_mac);
+        } else if (host[0]) {
+            char learned_mac[32] = "", mpath[256];
+            snprintf(mpath, sizeof(mpath), "%s/mac-%s", s_data_dir, host);
+            plg_read_file(mpath, learned_mac, sizeof(learned_mac));
+            if (learned_mac[0] && wol_parse_mac(learned_mac, mac_raw) == 0)
+                wol_format_mac(mac_raw, use_mac);
+        }
+        atv_sess_t *s = host[0] ? sess_find(host) : NULL;
+        atv_cred_t cred;
+        int paired = host[0] ? (cred_load(host, &cred) == 0) : 0;
+        const char *st_txt = !s ? "disconnected" : s->power == 1 ? "asleep (off)" :
+                             s->power == 2 ? "screensaver (on)" : s->power == 3 ? "awake (on)" :
+                             s->power == 4 ? "idle (on)" : "connected (power unknown)";
+        char msg[400], msg_esc[2400], h_esc[384], data[3400];
+        snprintf(msg, sizeof(msg), "Paired: %s; Apple TV %s: %s (port %d%s%s)",
+                 paired ? "yes" : "no",
+                 host[0] ? host : "(none)", st_txt, s && s->port ? s->port : port,
+                 use_mac[0] ? ", MAC " : "", use_mac[0] ? use_mac : "");
+        plg_json_escape(msg, msg_esc, sizeof(msg_esc));
+        plg_json_escape(host, h_esc, sizeof(h_esc));
+        int dn;
+        if (is_apply) {
+            dn = snprintf(data, sizeof(data),
+                          "{\"message\":\"%s\",\"paired\":%s,"
+                          "\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\"},"
+                          "\"device_config\":{\"host\":\"%s\",\"port\":%d%s%s%s}}",
+                          msg_esc, paired ? "true" : "false", h_esc, port, use_mac, h_esc, port,
+                          use_mac[0] ? ",\"mac\":\"" : "", use_mac[0] ? use_mac : "", use_mac[0] ? "\"" : "");
+        } else {
+            dn = snprintf(data, sizeof(data),
+                          "{\"message\":\"%s\",\"paired\":%s,"
+                          "\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\"}}",
+                          msg_esc, paired ? "true" : "false", h_esc, port, use_mac);
+        }
+        if (dn <= 0 || (size_t)dn >= sizeof(data) || plg_setup_reply(sfd, req_id, 1, NULL, data) != 0)
+            plg_setup_reply(sfd, req_id, 0, "setup reply too large", NULL);
+        return;
+    }
+    plg_setup_reply(sfd, req_id, 0, "unknown setup action", NULL);
 }
 
 /* A command for a device that is not in the list, or has another host there: a config_changed got lost, or
@@ -2139,6 +2298,10 @@ int main(int argc, char **argv) {
 
         plg_msg_t m;
         plg_parse(buf, &m);
+        if (plg_streq(m.command, "setup")) {
+            handle_setup(sfd, buf);
+            continue;
+        }
         if (m.stale) continue;
         command = 1;
 
@@ -2177,11 +2340,13 @@ int main(int argc, char **argv) {
                 send_hid_event(s, s->held_cmd, COMP_BTN_UP);
                 s->held_cmd = HID_UNKNOWN;
             }
+            plg_reply(sfd, &m, 1, NULL);
             continue;
         }
         if (plg_streq(m.command, "Connect")) {
             atv_sess_t *s = NULL;
-            sess_connect(m.host, cfg_port, &s);
+            int ok = sess_connect(m.host, cfg_port, &s) == 0;
+            plg_reply(sfd, &m, ok, ok ? NULL : "connect failed");
             continue;
         }
 
@@ -2189,24 +2354,38 @@ int main(int argc, char **argv) {
             char mac[32] = {0};
             plg_json_str(buf, "mac", mac, sizeof(mac));
             if (plg_streq(m.command, "WakeOnLan")) {
-                wol_wake(s_data_dir, m.host, mac, "", 0);
+                int ok = wol_wake(s_data_dir, m.host, mac, "", 0) == 0;
+                plg_reply(sfd, &m, ok, ok ? NULL : "no MAC address known");
                 continue;
             }
-            power_command(m.command, m.host, cfg_port, mac);
+            int prc = power_command(m.command, m.host, cfg_port, mac);
+            int ok = prc == 0 || prc == 2;
+            const char *why = ok ? NULL : prc == 1 ? "declined by Apple TV" :
+                              plg_streq(m.command, "PowerOff") ? "Apple TV unreachable" :
+                              "Apple TV unreachable and no MAC known for Wake-on-LAN";
+            plg_reply(sfd, &m, ok, why);
             continue;
         }
 
         if (is_app) {
             atv_sess_t *s = NULL;
-            if (sess_connect(m.host, cfg_port, &s) != 0) continue;
+            if (sess_connect(m.host, cfg_port, &s) != 0) {
+                plg_reply(sfd, &m, 0, "connect failed");
+                continue;
+            }
+            int rc;
             if (plg_prefix(m.command, "http://") || plg_prefix(m.command, "https://")) {
-                send_launch_app(s, m.command, 1);
+                rc = send_launch_app(s, m.command, 1);
             } else {
                 const char *arg = plg_prefix(m.command, "app:") ? m.command + 4 : m.command + 7;
                 const char *bundle = atv_resolve_app(arg);
-                if (bundle) send_launch_app(s, bundle, 0);
-                else printf("[-] %s: unknown app '%s'\n", ID, arg);
+                if (bundle) rc = send_launch_app(s, bundle, 0);
+                else {
+                    printf("[-] %s: unknown app '%s'\n", ID, arg);
+                    rc = -1;
+                }
             }
+            plg_reply(sfd, &m, rc == 0, rc == 0 ? NULL : (rc == 1 ? "refused by Apple TV" : "app launch failed"));
             continue;
         }
 
@@ -2217,38 +2396,49 @@ int main(int argc, char **argv) {
         if (is_switcher || media) {
             if (!plg_once(&m)) continue; /* one request each: holds and releases add nothing */
             atv_sess_t *s = NULL;
-            if (sess_connect(m.host, cfg_port, &s) != 0) continue;
+            if (sess_connect(m.host, cfg_port, &s) != 0) {
+                plg_reply(sfd, &m, 0, "connect failed");
+                continue;
+            }
             if (s->held_cmd != HID_UNKNOWN) {
                 send_hid_event(s, s->held_cmd, COMP_BTN_UP);
                 s->held_cmd = HID_UNKNOWN;
             }
             if (is_switcher) {
+                int r = 0;
                 for (int i = 0; i < 2; i++) {
-                    if (send_hid_event(s, HID_HOME, COMP_BTN_DOWN) != 0 ||
-                        send_hid_event(s, HID_HOME, COMP_BTN_UP) != 0) break;
+                    r = send_hid_request(s, HID_HOME, COMP_BTN_DOWN);
+                    if (r != 0) break;
+                    r = send_hid_request(s, HID_HOME, COMP_BTN_UP);
+                    if (r != 0) break;
                 }
+                plg_reply(sfd, &m, r == 0, r == 0 ? NULL : (r == 1 ? "declined by Apple TV" : "command failed"));
                 continue;
             }
             int r = send_media_cmd(s, media->mcc, media->skip_s);
             if (r == 1 && media->mcc == MCC_PLAY) {
-                /* nothing to resume through Media Control: the toggle starts what is selected
-                 * (Pause gets no such fallback: on nothing playing the toggle would start it) */
-                if (send_hid_event(s, HID_PLAY_PAUSE, COMP_BTN_DOWN) == 0)
-                    send_hid_event(s, HID_PLAY_PAUSE, COMP_BTN_UP);
+                int hr = send_hid_request(s, HID_PLAY_PAUSE, COMP_BTN_DOWN);
+                if (hr == 0) hr = send_hid_request(s, HID_PLAY_PAUSE, COMP_BTN_UP);
+                r = hr;
             } else if (r == 1 && s_debug) {
                 printf("[d] %s: %s: the Apple TV declined it\n", ID, m.command);
             }
+            plg_reply(sfd, &m, r == 0, r == 0 ? NULL : (r == 1 ? "declined by Apple TV" : "command failed"));
             continue;
         }
 
         atv_hid_cmd_t hcmd = atv_map_command(m.command);
         if (hcmd == HID_UNKNOWN) {
             printf("[-] %s: unknown command '%s'\n", ID, m.command);
+            plg_reply(sfd, &m, 0, "unknown command");
             continue;
         }
 
         atv_sess_t *s = NULL;
-        if (sess_connect(m.host, cfg_port, &s) != 0) continue;
+        if (sess_connect(m.host, cfg_port, &s) != 0) {
+            if (plg_once(&m)) plg_reply(sfd, &m, 0, "connect failed");
+            continue;
+        }
 
         if (m.is_press) {
             if (s->held_cmd != HID_UNKNOWN && s->held_cmd != hcmd) {
@@ -2256,7 +2446,8 @@ int main(int argc, char **argv) {
             }
             s->held_cmd = hcmd;
             s->held_last_ms = plg_mono_ms();
-            send_hid_event(s, hcmd, COMP_BTN_DOWN);
+            int r = send_hid_request(s, hcmd, COMP_BTN_DOWN);
+            plg_reply(sfd, &m, r == 0, r == 0 ? NULL : (r == 1 ? "declined by Apple TV" : "command failed"));
         } else if (m.is_repeat) {
             if (s->held_cmd != hcmd) {
                 if (s->held_cmd != HID_UNKNOWN) send_hid_event(s, s->held_cmd, COMP_BTN_UP);
@@ -2272,9 +2463,9 @@ int main(int argc, char **argv) {
                 send_hid_event(s, s->held_cmd, COMP_BTN_UP);
                 s->held_cmd = HID_UNKNOWN;
             }
-            if (send_hid_event(s, hcmd, COMP_BTN_DOWN) == 0) {
-                send_hid_event(s, hcmd, COMP_BTN_UP);
-            }
+            int r = send_hid_request(s, hcmd, COMP_BTN_DOWN);
+            if (r == 0) r = send_hid_request(s, hcmd, COMP_BTN_UP);
+            plg_reply(sfd, &m, r == 0, r == 0 ? NULL : (r == 1 ? "declined by Apple TV" : "command failed"));
         }
     }
 

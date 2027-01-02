@@ -2,9 +2,9 @@
   "id": "apple-tv",
   "name": "Apple TV (Companion Link)",
   "kind": "device",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "platform": "v4-time64",
-  "min_harmony_version": "4.0.0",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
   "description": "Control Apple TV HD and 4K (tvOS 13+) over local network via Companion Link, with live power status. Includes 4-digit PIN pairing, mDNS port discovery, remote holds, apps, power and Wake-on-LAN. Protocol based on pyatv documentation (pyatv.dev/documentation/, MIT).",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/apple-tv",
@@ -16,6 +16,30 @@
     "manifest.json",
     "bin/apple_tv"
   ],
+  "setup": {
+    "mode": "schema",
+    "title": "Apple TV Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure Apple TV (Companion Link)",
+      "description": "Inspect live pairing and Companion Link status (awake, screensaver, idle, or asleep) and prepare device settings.",
+      "init_action": "status",
+      "sections": [
+        {
+          "title": "Apple TV Diagnostics",
+          "fields": [
+            { "key": "host", "label": "Hostname / IP Address", "type": "text", "placeholder": "192.168.1.55" },
+            { "key": "port", "label": "Companion Link Port (0 = mDNS auto)", "type": "number", "default": 0 },
+            { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "text", "placeholder": "learned while awake" }
+          ],
+          "actions": [
+            { "id": "status", "label": "Refresh Status", "primary": true },
+            { "id": "apply_config", "label": "Apply Settings" }
+          ]
+        }
+      ]
+    }
+  },
   "pairing": {
     "supported": true,
     "type": "pin_display",
@@ -38,7 +62,8 @@
     "model_from": "txt:rpMd"
   },
   "events": [
-    "config_changed"
+    "config_changed",
+    "command_sent"
   ],
   "connect": "activity",
   "replaces": {
