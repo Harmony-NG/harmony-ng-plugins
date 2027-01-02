@@ -33,7 +33,6 @@ static uint64_t g_skip_until[PS5_AVA_MAX_DEVS];
 static char g_last_sig[PS5_AVA_MAX_DEVS][128];
 static inv_t g_inv = {.fd = -1};
 static uint64_t g_last_state_ms;
-static char g_focus_buf[16384];
 
 typedef struct {
     int active;
@@ -359,23 +358,27 @@ static void report_states(int sfd) {
                 }
             }
             if (connected) {
-                uint64_t saved_last = g_sess.last_cmd_ms;
-                if (ava1_conn_rpc_text(&g_sess, AVA1_METHOD_PROC_FOCUS, NULL,
-                                       g_focus_buf, sizeof(g_focus_buf), NULL, NULL, err, sizeof(err)) == 0) {
-                    avail = 1;
-                    power = "on";
-                    extract_focus_title_id(g_focus_buf, app);
-                    g_misses[i] = 0;
-                    g_skip_until[i] = 0;
-                } else if (ava1_conn_rpc_text(&g_sess, AVA1_METHOD_APP_LIFECYCLE, "{\"action\":\"list\"}",
-                                              g_focus_buf, sizeof(g_focus_buf), NULL, NULL, err, sizeof(err)) == 0) {
-                    avail = 1;
-                    power = "on";
-                    extract_focus_title_id(g_focus_buf, app);
-                    g_misses[i] = 0;
-                    g_skip_until[i] = 0;
+                char *focus_buf = malloc(16384);
+                if (focus_buf) {
+                    uint64_t saved_last = g_sess.last_cmd_ms;
+                    if (ava1_conn_rpc_text(&g_sess, AVA1_METHOD_PROC_FOCUS, NULL,
+                                           focus_buf, 16384, NULL, NULL, err, sizeof(err)) == 0) {
+                        avail = 1;
+                        power = "on";
+                        extract_focus_title_id(focus_buf, app);
+                        g_misses[i] = 0;
+                        g_skip_until[i] = 0;
+                    } else if (ava1_conn_rpc_text(&g_sess, AVA1_METHOD_APP_LIFECYCLE, "{\"action\":\"list\"}",
+                                                  focus_buf, 16384, NULL, NULL, err, sizeof(err)) == 0) {
+                        avail = 1;
+                        power = "on";
+                        extract_focus_title_id(focus_buf, app);
+                        g_misses[i] = 0;
+                        g_skip_until[i] = 0;
+                    }
+                    g_sess.last_cmd_ms = saved_last;
+                    free(focus_buf);
                 }
-                g_sess.last_cmd_ms = saved_last;
             }
             if (!avail) {
                 uint64_t gap = (uint64_t)PS5_AVA_STATE_INTERVAL_MS << (g_misses[i] < 6 ? g_misses[i] + 1 : 7);
@@ -471,10 +474,16 @@ static void handle_setup(int sfd, const char *buf) {
     }
     if (plg_streq(action, "list_apps")) {
         int more = 0;
+        char *focus_buf = malloc(16384);
+        if (!focus_buf) {
+            plg_setup_reply(sfd, req_id, 0, "Out of memory", NULL);
+            return;
+        }
         if (ava1_conn_rpc_text(&g_sess, AVA1_METHOD_APP_LIST, NULL,
-                               g_focus_buf, sizeof(g_focus_buf), NULL, &more, err, sizeof(err)) != 0) {
+                               focus_buf, 16384, NULL, &more, err, sizeof(err)) != 0) {
             if (ava1_conn_rpc_text(&g_sess, AVA1_METHOD_APP_DB_QUERY, NULL,
-                                   g_focus_buf, sizeof(g_focus_buf), NULL, &more, err, sizeof(err)) != 0) {
+                                   focus_buf, 16384, NULL, &more, err, sizeof(err)) != 0) {
+                free(focus_buf);
                 plg_setup_reply(sfd, req_id, 0, err, NULL);
                 return;
             }
@@ -482,7 +491,7 @@ static void handle_setup(int sfd, const char *buf) {
         char list[4096];
         size_t pos = 0;
         int count = 0;
-        const char *p = g_focus_buf;
+        const char *p = focus_buf;
         while ((p = strchr(p, '{')) != NULL && pos + 100 < sizeof(list)) {
             const char *end = strchr(p, '}');
             if (!end) break;
@@ -501,6 +510,7 @@ static void handle_setup(int sfd, const char *buf) {
             }
             p = end + 1;
         }
+        free(focus_buf);
         char summary[4400], esc[7600], data[7900];
         snprintf(summary, sizeof(summary), count ? "Installed apps (%d%s): %s" : "No installed apps returned.",
                  count, more ? "+" : "", list);
