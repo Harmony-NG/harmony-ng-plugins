@@ -17,6 +17,7 @@
 
 #include <ctype.h>
 #include "plugin.h"
+#include <sys/mman.h>
 #include "tls.h"
 
 #define IPC_CONNECT_MS 1500
@@ -87,7 +88,7 @@ PLG_FN void ipc_close(ipc_t *c) {
     if (c->fd >= 0) close(c->fd);
     c->fd = -1;
     c->events = 0;
-    free(c->tls);
+    if (c->tls) munmap(c->tls, sizeof(*c->tls));
     c->tls = NULL;
 }
 
@@ -262,7 +263,10 @@ PLG_FN void ipc_hello(ipc_t *c) {
     memset(&c->x, 0, sizeof(c->x));
     c->x.vtable = &tls_x_vtable;
     if (c->pin[0] && !c->trust) plg_read_file(c->pin, c->x.expect, sizeof(c->x.expect));
-    if (!c->tls) c->tls = calloc(1, sizeof(*c->tls));
+    if (!c->tls) {
+        void *p = mmap(NULL, sizeof(*c->tls), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p != MAP_FAILED) c->tls = p;
+    }
     if (!c->tls) {
         c->stage = IPC_TALK;
         c->deadline = 0;

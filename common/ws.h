@@ -4,6 +4,7 @@
 #ifndef HNG_WS_H
 #define HNG_WS_H
 
+#include <sys/mman.h>
 #include "plugin.h"
 #include "tls.h"
 
@@ -196,8 +197,8 @@ PLG_FN int ws_alive(ws_t *w, int idle_ms, int wait_ms, void (*on_msg)(const char
         ws_close(w);
         return 0;
     }
-    char *msg = malloc(8192);
-    if (!msg) return w->fd >= 0;
+    char *msg = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (msg == MAP_FAILED) return w->fd >= 0;
     while (w->fd >= 0 && w->last_rx_ms < sent) {
         int left = wait_ms - (int)(plg_mono_ms() - sent);
         if (left <= 0) break;
@@ -206,7 +207,7 @@ PLG_FN int ws_alive(ws_t *w, int idle_ms, int wait_ms, void (*on_msg)(const char
         int n = ws_recv(w, msg, 8192);
         if (n > 0 && on_msg) on_msg(msg);
     }
-    free(msg);
+    munmap(msg, 8192);
     if (w->fd >= 0 && w->last_rx_ms < sent) {
         printf("[-] no answer to a WebSocket ping in %d ms: connection dropped\n", wait_ms);
         ws_close(w);

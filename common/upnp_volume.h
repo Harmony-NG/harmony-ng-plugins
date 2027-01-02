@@ -15,6 +15,7 @@
 #ifndef HNG_UPNP_VOLUME_H
 #define HNG_UPNP_VOLUME_H
 
+#include <sys/mman.h>
 #include "plugin.h"
 
 #define UPNP_RENDERER "urn:schemas-upnp-org:device:MediaRenderer:1"
@@ -78,7 +79,7 @@ PLG_FN void upnp_close(upnp_t *u) {
 
 PLG_FN void upnp_stop(upnp_t *u) {
     upnp_close(u);
-    free(u->in);
+    if (u->in) munmap(u->in, UPNP_IN_CAP);
     u->in = NULL;
     u->in_len = 0;
 }
@@ -148,7 +149,10 @@ PLG_FN void upnp_dial(upnp_t *u, int port) {
     u->stage = UPNP_CONNECT;
     u->events = POLLOUT;
     u->deadline = plg_mono_ms() + UPNP_CONNECT_MS;
-    if (!u->in) u->in = malloc(UPNP_IN_CAP);
+    if (!u->in) {
+        void *p = mmap(NULL, UPNP_IN_CAP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p != MAP_FAILED) u->in = p;
+    }
     u->in_len = 0;
     if (!u->in) {
         u->deadline = 0;
