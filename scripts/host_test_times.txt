@@ -8,6 +8,7 @@ eversolo/test_fake_eversolo.py:song 110
 samsung-tv/test_fake_samsung.py:state 130
 lg-webos/test_state.py:power 120
 wiim/test_fake_wiim.py 113
+fosi-s3/test_fake_fosi_s3.py 20
 lg-webos/test_state.py:together 112
 lg-webos/test_state.py:input 110
 lg-webos/test_state.py:trouble 82
