@@ -1111,7 +1111,8 @@ int main(int argc, char **argv) {
             if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
             if (s_listed && s_inv) {
                 inv_start(s_inv);
-                s_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : s_inv->next;
+                if (has_cfg_ev) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                s_inv_next = s_inv->next;
                 if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_listed); s_listed = NULL; }
             } else {
                 free(s_inv); s_inv = NULL;
@@ -1133,10 +1134,13 @@ int main(int argc, char **argv) {
             if (r < 0) break;
             if (r > 0) handle(sock, buf);
         }
-        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pr > 0 ? pfd[2].revents : 0, inv_device)) {
-            inv_done();
-            free(s_inv);
-            s_inv = NULL;
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pr > 0 ? pfd[2].revents : 0, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                s_inv_next = s_inv->next;
+                free(s_listed); s_listed = NULL;
+                free(s_inv); s_inv = NULL;
+            }
         }
         hid_hold_check();
         now = plg_mono_ms();
