@@ -16,13 +16,13 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 PLATFORM="${PLATFORM:-v4-time64}"
 # PLUGINS: only these, for example PLUGINS="wol xbox" (CI: the ones a change touches). The Hub build
 # then leaves repository.json as it is. Not set, or "all": every plugin.
-PLUGINS="${PLUGINS-all}"
+PLUGINS=$(sh "$SCRIPT_DIR/scripts/plugin_names.sh" ${PLUGINS-all})
 wants() {
     case " $PLUGINS " in " all "|*" $1 "*) return 0 ;; *) return 1 ;; esac
 }
 IS_LINUX=0
 case "$PLATFORM" in
-    v4-time64) TC_DIRS="mips32--uclibc--stable-2026.08-1*" ;;
+    v4-time64) TC_DIRS=$(sh "$SCRIPT_DIR/scripts/pin.sh" v4-time64); TC_DIRS="${TC_DIRS% *}*" ;;
     linux-arm64|linux-armhf|linux-x86_64) TC_DIRS=""; IS_LINUX=1 ;;
     *) echo "[!] Unknown PLATFORM $PLATFORM (v4-time64, linux-arm64, linux-armhf or linux-x86_64)" >&2; exit 1 ;;
 esac
@@ -83,9 +83,6 @@ fi
 CFLAGS="-Wall -Os -s -ffunction-sections -fdata-sections -Wl,--gc-sections"
 
 PLUGINS_ROOT="$SCRIPT_DIR"
-for p in $PLUGINS; do
-    [ "$p" = all ] || [ -d "$PLUGINS_ROOT/$p" ] || { echo "[!] PLUGINS: there is no plugin $p" >&2; exit 1; }
-done
 # The toolchain's C library / target decides the platform (as harmony-ng build/compile_all.sh reads
 # it): a wrong TOOLCHAIN_BIN must not give plugins that name the other platform.
 if [ "$IS_LINUX" = 1 ]; then
@@ -124,7 +121,9 @@ else
     OUT="$PLUGINS_ROOT"
 fi
 BEARSSL_DIR="${BEARSSL_DIR:-$REPO_ROOT/build/tmp/bearssl}"
-if [ ! -d "$BEARSSL_DIR/src" ]; then
+NEEDS_BEARSSL=1
+sh "$SCRIPT_DIR/scripts/needs_bearssl.sh" $PLUGINS || NEEDS_BEARSSL=0
+if [ "$NEEDS_BEARSSL" = 1 ] && [ ! -d "$BEARSSL_DIR/src" ]; then
     echo "[!] BearSSL sources not found in $BEARSSL_DIR (set BEARSSL_DIR)" >&2
     exit 1
 fi
@@ -133,10 +132,14 @@ echo "=== Building Harmony-NG Plugins for $PLATFORM ==="
 echo "Toolchain: $(command -v $CC)"
 echo "Plugins directory: $PLUGINS_ROOT"
 
-# 1. BearSSL static library, one per platform (rebuilt when the stamp of its build flags differs)
+# 1. BearSSL static library, one per platform (rebuilt when the stamp of its build flags differs, or
+# when the sources were fetched after it). Left out when no plugin uses it.
 BEARSSL_FLAGS="-Os -fPIC -ffunction-sections -fdata-sections"
 BEARSSL_LIB_DIR="$PLUGINS_ROOT/build/$PLATFORM/bearssl"
-if [ ! -f "$BEARSSL_LIB_DIR/libbearssl.a" ] || [ "$(cat "$BEARSSL_LIB_DIR/libbearssl.flags" 2>/dev/null)" != "$BEARSSL_FLAGS" ]; then
+mkdir -p "$PLUGINS_ROOT/build/$PLATFORM"
+if [ "$NEEDS_BEARSSL" = 0 ]; then
+    echo "[-] BearSSL left out: no manifest of these plugins has it in requires_libs"
+elif [ ! "$BEARSSL_LIB_DIR/libbearssl.a" -nt "$BEARSSL_DIR/src" ] || [ "$(cat "$BEARSSL_LIB_DIR/libbearssl.flags" 2>/dev/null)" != "$BEARSSL_FLAGS" ]; then
     echo "[*] Compiling BearSSL library for $PLATFORM..."
     mkdir -p "$BEARSSL_LIB_DIR"
     (
@@ -151,7 +154,9 @@ if [ ! -f "$BEARSSL_LIB_DIR/libbearssl.a" ] || [ "$(cat "$BEARSSL_LIB_DIR/libbea
     )
 fi
 
-if [ "$IS_LINUX" = 1 ]; then
+if [ "$NEEDS_BEARSSL" = 0 ]; then
+    BEARSSL_LINK=""
+elif [ "$IS_LINUX" = 1 ]; then
     # Generic Linux devices have plenty of storage: link BearSSL statically so plugins
     # do not depend on a matching libbearssl.so.0 on the host.
     BEARSSL_LINK="-I$BEARSSL_DIR/inc $BEARSSL_LIB_DIR/libbearssl.a"
@@ -240,9 +245,12 @@ build_c wled wled.c wled "$BEARSSL_LINK"
 build_c music-assistant music_assistant.c music_assistant "$BEARSSL_LINK"
 build_c roon roon.c roon "$BEARSSL_LINK"
 build_c lyrion lyrion.c lyrion
+build_c spotify spotify.c spotify "$BEARSSL_LINK"
 build_c mantelmount-udp mantelmount_udp.c mantelmount_udp
 build_c oppo-bluray oppo_bluray.c oppo_bluray
 build_c xbox xbox.c xbox "$BEARSSL_LINK"
+build_c hdfury src/hdfury.c hdfury
+build_c kodi kodi.c kodi "$BEARSSL_LINK"
 build_c jblav src/jblav.c jblav
 
 # The template and events.h: only compiled, so that they build for every platform
@@ -297,9 +305,9 @@ fi
 # The plugins run on the Linux 6.18 Hub system (shared uClibc-ng, the toolchain's own C library):
 # the stock uClibc 0.9.30 limits (no <ctype.h>, __ctype_*_loc) are gone. (harmony-matter is static
 # and needs no library.)
-for b in jmgo-n3-ultimate/bin/jmgo openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
+for b in hdfury/bin/hdfury jmgo-n3-ultimate/bin/jmgo openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
          sony-bravia/bin/sony_bravia sony-audio/bin/sony_audio sony-bravia-theatre/bin/sony_bravia_theatre onkyo-eiscp/bin/onkyo_eiscp yamaha-musiccast/bin/yamaha_musiccast denon-avr/bin/denon_avr epson-projector/bin/epson_projector fire-tv/bin/fire_tv android-adb/bin/android_adb samsung-tv/bin/samsung_tv samsung-soundbar/bin/samsung_soundbar lg-webos/bin/lg_webos ps5-remote/bin/ps5_remote \
-         jblav/bin/jblav ps5-ava/bin/ps5_ava android-tv/bin/android_tv apple-tv/bin/apple_tv sonos-upnp/bin/sonos_upnp sky-q/bin/skyq wiim/bin/wiim eversolo/bin/eversolo weather/bin/weather wled/bin/wled music-assistant/bin/music_assistant roon/bin/roon lyrion/bin/lyrion mantelmount-udp/bin/mantelmount_udp oppo-bluray/bin/oppo_bluray xbox/bin/xbox \
+         jblav/bin/jblav ps5-ava/bin/ps5_ava android-tv/bin/android_tv apple-tv/bin/apple_tv sonos-upnp/bin/sonos_upnp sky-q/bin/skyq wiim/bin/wiim eversolo/bin/eversolo weather/bin/weather wled/bin/wled music-assistant/bin/music_assistant roon/bin/roon lyrion/bin/lyrion spotify/bin/spotify mantelmount-udp/bin/mantelmount_udp oppo-bluray/bin/oppo_bluray xbox/bin/xbox kodi/bin/kodi \
          $(for p in ${ONLY_SOME/harmony-matter/}; do ls "$OUT/$p/bin/" | sed "s|^|$p/bin/|"; done); do
     wants "${b%%/*}" || continue
     # A library other than libc must be in the manifest's requires_libs: the Hub then refuses
@@ -322,7 +330,7 @@ done
 # 7. Package into dist/. The archives are reproducible (sorted names, no times or owners, modes
 # not taken from the umask: 0644/0755), so the same binaries always give the same SHA-256.
 mkdir -p "$PLUGINS_ROOT/dist"
-for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr epson-projector fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion mantelmount-udp oppo-bluray xbox jblav $ONLY_SOME; do
+for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr epson-projector fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion spotify mantelmount-udp oppo-bluray xbox hdfury kodi jblav $ONLY_SOME; do
     wants "$p" || continue
     echo "[*] Packaging $p..."
     # The manifest names the platform: the Hub refuses a plugin of another platform, or of none.
