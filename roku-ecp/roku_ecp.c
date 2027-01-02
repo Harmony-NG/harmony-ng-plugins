@@ -7,6 +7,13 @@ static int is_input_cmd(const char *cmd);
 #include "hub_devices.h"
 #include "events.h"
 #include "wol.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "roku-ecp"
 #define HTTP_MS 800
@@ -320,7 +327,7 @@ static void inv_done(void) {
         s_devs = next;
         s_ndevs = s_nlisted;
     }
-    free(s_listed);
+    tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed));
     s_listed = NULL;
 }
 
@@ -575,14 +582,14 @@ static void handle_setup(int fd, const char *buf) {
         return;
     }
     if (plg_streq(action, "discover_apps")) {
-        char *xml = malloc(16384);
+        char *xml = tmp_alloc(16384);
         if (!xml) {
             plg_setup_reply(fd, req_id, 0, "Out of memory", NULL);
             return;
         }
         int code = plg_http_buf(host, port, "GET", "/query/apps", "", NULL, xml, 16384, 3000);
         if (code != 200) {
-            free(xml);
+            tmp_free(xml, 16384);
             plg_setup_reply(fd, req_id, 0, "Could not read /query/apps from Roku", NULL);
             return;
         }
@@ -612,7 +619,7 @@ static void handle_setup(int fd, const char *buf) {
             }
             p = end + 6;
         }
-        free(xml);
+        tmp_free(xml, 16384);
         char summary[4400], esc[7600], data[7900];
         snprintf(summary, sizeof(summary), count ? "Found %d apps/inputs — %s" : "No apps returned.", count, list);
         plg_json_escape(summary, esc, sizeof(esc));
@@ -741,17 +748,17 @@ int main(int argc, char **argv) {
         uint64_t now = plg_mono_ms();
         if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
             s_nlisted = 0;
-            if (!s_listed) s_listed = calloc(ROKU_MAX_DEVS, sizeof(*s_listed));
+            if (!s_listed) s_listed = tmp_alloc(ROKU_MAX_DEVS * sizeof(*s_listed));
             else memset(s_listed, 0, ROKU_MAX_DEVS * sizeof(*s_listed));
-            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
             if (s_listed && s_inv) {
                 inv_start(s_inv);
                 if (has_cfg_ev) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
                 s_inv_next = s_inv->next;
-                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_listed); s_listed = NULL; }
+                if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL; }
             } else {
-                free(s_inv); s_inv = NULL;
-                free(s_listed); s_listed = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
                 s_inv_next = now + 5000;
             }
         }
@@ -781,8 +788,8 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, r > 0 ? p[1].revents : 0, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 s_inv_next = s_inv->next;
-                free(s_listed); s_listed = NULL;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
 
@@ -799,8 +806,8 @@ int main(int argc, char **argv) {
     }
     release_held();
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
-    free(s_listed);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed));
     free(s_devs);
     close(fd);
     unlink(path);
