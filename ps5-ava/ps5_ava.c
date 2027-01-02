@@ -31,7 +31,8 @@ static int g_ndevs, g_nlisted;
 static int g_misses[PS5_AVA_MAX_DEVS];
 static uint64_t g_skip_until[PS5_AVA_MAX_DEVS];
 static char g_last_sig[PS5_AVA_MAX_DEVS][128];
-static inv_t g_inv = {.fd = -1};
+static inv_t *g_inv;
+static uint64_t g_inv_next;
 static uint64_t g_last_state_ms;
 
 typedef struct {
@@ -524,7 +525,7 @@ static void handle_setup(int sfd, const char *buf) {
 
 static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
-        g_inv.next = plg_mono_ms();
+        g_inv_next = plg_mono_ms();
     }
 }
 
@@ -770,11 +771,17 @@ int main(int argc, char **argv) {
     char buf[4096];
     while (plg_running) {
         uint64_t now = plg_mono_ms();
-        if (g_inv.fd < 0 && now >= g_inv.next) {
+        if ((!g_inv || g_inv->fd < 0) && now >= g_inv_next) {
             g_nlisted = 0;
             memset(g_listed, 0, sizeof(g_listed));
-            inv_start(&g_inv);
-            if (has_cfg_ev) g_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            if (!g_inv) g_inv = calloc(1, sizeof(*g_inv));
+            if (g_inv) {
+                inv_start(g_inv);
+                g_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : g_inv->next;
+                if (g_inv->fd < 0) { free(g_inv); g_inv = NULL; }
+            } else {
+                g_inv_next = now + 5000;
+            }
         }
         if (g_pair.active && now > g_pair.until_ms) pair_close();
         if (g_pair.active) maintain_conn(&g_pair.conn, now, 1);
@@ -795,10 +802,10 @@ int main(int argc, char **argv) {
             pfds[nfds].fd = g_sess.fd;
             pfds[nfds++].events = POLLIN;
         }
-        if (g_inv.fd >= 0) {
+        if (g_inv && g_inv->fd >= 0) {
             inv_i = (int)nfds;
-            pfds[nfds].fd = g_inv.fd;
-            pfds[nfds++].events = g_inv.sent ? POLLIN : POLLOUT;
+            pfds[nfds].fd = g_inv->fd;
+            pfds[nfds++].events = g_inv->sent ? POLLIN : POLLOUT;
         }
 
         int pr = poll(pfds, nfds, tcp_i >= 0 ? 500 : 1000);
@@ -820,13 +827,18 @@ int main(int argc, char **argv) {
                 handle_command(sfd, buf);
             }
         }
-        if (inv_i >= 0 && inv_step(&g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) inv_done();
+        if (inv_i >= 0 && inv_step(g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) {
+            inv_done();
+            free(g_inv);
+            g_inv = NULL;
+        }
         if (g_ndevs > 0 && !g_pair.active &&
             (!g_last_state_ms || plg_mono_ms() - g_last_state_ms >= PS5_AVA_STATE_INTERVAL_MS)) {
             report_states(sfd);
         }
     }
-    if (g_inv.fd >= 0) close(g_inv.fd);
+    if (g_inv && g_inv->fd >= 0) close(g_inv->fd);
+    free(g_inv);
 
     pair_close();
     sess_close();
