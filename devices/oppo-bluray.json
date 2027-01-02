@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "id": "oppo-bluray",
+  "name": "OPPO / Magnetar Blu-ray Player",
+  "manufacturer": "OPPO Digital",
+  "model": "UDP-203 / UDP-205 / BDP-103 / BDP-105 / BDP-93 / BDP-95 / BDP-83 / Magnetar UDP800 / UDP900",
+  "category": "media",
+  "icon": "bluray",
+  "description": "TCP/IP network control and live two-way power state of OPPO Digital and Magnetar Blu-ray players over LAN with the oppo-bluray plugin (Wake-on-LAN for Magnetar), or infrared.",
+  "transports": {
+    "plugin": {
+      "label": "oppo-bluray plugin (TCP/IP control, live power state & Wake-on-LAN)",
+      "id": "oppo-bluray",
+      "default": true,
+      "config": {
+        "host": "{{host}}",
+        "port": "{{port}}",
+        "mac": "{{mac}}"
+      },
+      "default_commands": true
+    },
+    "ir": {
+      "label": "Infrared (learn the codes later)"
+    }
+  },
+  "setup": {
+    "message": "Enter the player's IP address and TCP control port (23 for UDP-203/205, 48360 for BDP-93/95/103/105, 19999 for BDP-83, or 8102 for Magnetar UDP800/UDP900). Enable Quick Start or Network Standby in the player's network settings so it stays reachable while off. The oppo-bluray plugin also reports live power state when the device's state source is set to Plugin (if upgrading an existing v1.0.0 device, edit it in Device Studio and set State Source to Plugin). Note: OPPO and Magnetar players accept only one active TCP control connection at a time—close other integrations (such as Home Assistant) while using this plugin. Older Magnetar UDP900 units do not support network wake and require infrared for PowerOn.",
+    "fields": [
+      {
+        "key": "host",
+        "label": "IP address",
+        "type": "string",
+        "required": true,
+        "placeholder": "192.168.1.50"
+      },
+      {
+        "key": "port",
+        "label": "TCP control port",
+        "type": "number",
+        "required": true,
+        "placeholder": "23 (UDP-20X), 48360 (BDP-9X/10X), 19999 (BDP-83), 8102 (Magnetar)"
+      },
+      {
+        "key": "mac",
+        "label": "MAC address (optional, for Magnetar Wake-on-LAN)",
+        "type": "string",
+        "required": false,
+        "placeholder": "AA:BB:CC:DD:EE:FF (auto-learned while on)"
+      }
+    ]
+  },
+  "commands": [
+    {
+      "name": "PowerOn",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:PowerOn"
+    },
+    {
+      "name": "PowerOff",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:PowerOff"
+    },
+    {
+      "name": "Play",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Play"
+    },
+    {
+      "name": "Pause",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Pause"
+    },
+    {
+      "name": "Stop",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Stop"
+    },
+    {
+      "name": "Next",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Next"
+    },
+    {
+      "name": "Previous",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Previous"
+    },
+    {
+      "name": "Eject",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Eject"
+    },
+    {
+      "name": "Home",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Home"
+    },
+    {
+      "name": "TopMenu",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:TopMenu"
+    },
+    {
+      "name": "PopUpMenu",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:PopUpMenu"
+    },
+    {
+      "name": "Return",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Return"
+    },
+    {
+      "name": "DirectionUp",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionUp"
+    },
+    {
+      "name": "DirectionDown",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionDown"
+    },
+    {
+      "name": "DirectionLeft",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionLeft"
+    },
+    {
+      "name": "DirectionRight",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:DirectionRight"
+    },
+    {
+      "name": "Select",
+      "transport": "plugin",
+      "keyCode": "PLUGIN:oppo-bluray:Select"
+    }
+  ]
+}

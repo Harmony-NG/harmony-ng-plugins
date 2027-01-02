@@ -15,6 +15,18 @@
       "plugin": "android-tv"
     },
     {
+      "id": "apple-tv-bt",
+      "name": "Apple TV (Bluetooth)",
+      "manufacturer": "Apple",
+      "model": "Apple TV HD / 4K (4th/5th Gen, Bluetooth)",
+      "category": "media",
+      "description": "Apple TV HD and 4K over Bluetooth using the HID keyboard profile with Harmony Pro BT Apple TV 5 key bindings.",
+      "transports": [
+        "bt"
+      ],
+      "file": "devices/apple-tv-bt.json"
+    },
+    {
       "id": "apple-tv",
       "name": "Apple TV",
       "manufacturer": "Apple",
@@ -112,6 +124,20 @@
       "plugin": "onkyo-eiscp"
     },
     {
+      "id": "oppo-bluray",
+      "name": "OPPO / Magnetar Blu-ray Player",
+      "manufacturer": "OPPO Digital",
+      "model": "UDP-203 / UDP-205 / BDP-103 / BDP-105 / BDP-93 / BDP-95 / BDP-83 / Magnetar UDP800 / UDP900",
+      "category": "media",
+      "description": "TCP/IP network control and live two-way power state of OPPO Digital and Magnetar Blu-ray players over LAN with the oppo-bluray plugin (Wake-on-LAN for Magnetar), or infrared.",
+      "transports": [
+        "plugin",
+        "ir"
+      ],
+      "file": "devices/oppo-bluray.json",
+      "plugin": "oppo-bluray"
+    },
+    {
       "id": "ps5-jailbroken",
       "name": "Sony PlayStation 5 (Jailbroken)",
       "manufacturer": "Sony",
@@ -207,6 +233,20 @@
       ],
       "file": "devices/sony-bravia-ircc.json",
       "plugin": "sony-bravia"
+    },
+    {
+      "id": "steam-machine",
+      "name": "Steam Machine",
+      "manufacturer": "Valve",
+      "model": "Steam Machine / SteamOS PC",
+      "category": "console",
+      "description": "Wake a SteamOS system over Ethernet and suspend it over MQTT using Decky MQTT Status.",
+      "transports": [
+        "plugin",
+        "mqtt"
+      ],
+      "file": "devices/steam-machine.json",
+      "plugin": "wol"
     },
     {
       "id": "yamaha-musiccast",

@@ -82,6 +82,31 @@ finally:
         p3.terminate()
         p3.wait(5)
 
+# 2b. hub_btstack has the chip itself (hub_sup): it gets the controller's address, no helper runs
+sup = os.path.join(work, "harmony_sup")
+open(sup, "w").close()
+os.unlink(done)
+p4 = subprocess.Popen([os.path.abspath(binary), os.path.abspath(plug_path)], env=od_env, cwd=work,
+                      stdout=log, stderr=subprocess.STDOUT)
+try:
+    for _ in range(50):
+        if os.path.exists(plug_path):
+            break
+        time.sleep(0.05)
+    send({"command": "Wake", "action": "tap",
+          "config": {"host_mac": "AA:BB:CC:DD:EE:FF", "controller_mac": "11:22:33:44:55:66"}})
+    try:
+        cmd4 = bt.recv(256).decode()
+    except socket.timeout:
+        cmd4 = ""
+    check(cmd4 == "bt_page AA:BB:CC:DD:EE:FF 11:22:33:44:55:66\n" and p4.wait(timeout=3) == 0
+          and not os.path.exists(done), "cold wake with hub_sup goes to hub_btstack, without the helper")
+finally:
+    os.unlink(sup)
+    if p4.poll() is None:
+        p4.terminate()
+        p4.wait(5)
+
 # 3. Persistent fallback (HARMONY_ON_DEMAND unset): stays running after command
 p2 = subprocess.Popen([binary, plug_path], stdout=log, stderr=subprocess.STDOUT)
 try:

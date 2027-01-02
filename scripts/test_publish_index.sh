@@ -18,7 +18,7 @@ cp "$S/publish_index.sh" "$S/gen_repository.py" scripts/
 manifest() { printf '{"id":"a","name":"A","version":"%s","author":"x","description":"d"}\n' "$1" > a/manifest.json; }
 manifest 1.0.0; echo '{"plugins":[]}' > repository.json; echo old > repository.json.sig
 git add -A; git commit -qm one; git push -q origin HEAD:main
-mkdir "$W/rel"; echo archive > "$W/rel/a-plugin-v4-time64.tar.gz"
+mkdir "$W/rel"; tar -czf "$W/rel/a-plugin-v4-time64.tar.gz" -C "$W/dev/a" manifest.json
 printf '#!/bin/sh\necho "signed $(sha256sum < "$2" | cut -c1-8)"\n' > "$W/sign"; chmod +x "$W/sign"
 # as in CI: a shallow checkout of the commit that was built
 build() { rm -rf "$W/ci"; git clone -q --depth 1 "file://$W/hub.git" "$W/ci"; }
@@ -33,6 +33,7 @@ echo more > notes.txt; echo '{"plugins":[{"id":"gone","version":"9"}]}' > reposi
 git add -A; git commit -qm two; git push -q origin HEAD:main
 publish "$W/sign"
 [ "$(listed)" = 1.0.0 ] && [ "$(main show main:notes.txt)" = more ] && ok "on top of a main that moved, its files kept" || bad "main moved: $(cat "$W/out")"
+main show main:repository.json | python3 -c 'import json,sys; p=json.load(sys.stdin)["plugins"][0]; assert p["unpacked_bytes"] > 0, p' && ok "unpacked_bytes emitted" || bad "unpacked_bytes missing"
 [ "$(main show main:repository.json.sig)" = "signed $(main show main:repository.json | sha256sum | cut -c1-8)" ] && ok "signed as published" || bad "signature"
 [ "$(main log -1 --format='%an %s' main)" = "github-actions[bot] chore(repo): update repository.json from releases [skip ci]" ] && ok "the commit of the bot" || bad "commit"
 [ "$(main diff --name-only main~1 main | paste -sd' ' -)" = "repository.json repository.json.sig" ] && ok "only these two files" || bad "other files"

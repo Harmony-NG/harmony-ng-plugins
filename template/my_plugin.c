@@ -32,14 +32,20 @@ static char s_device[64], s_host[64];
 static int s_port;
 static uint64_t s_burst_end, s_burst_next; /* 0: no burst; when to ask the device again */
 
-/* The device's API: here one HTTP POST per key (http://<host>:<port>/key/<name>) */
+/* The device's API: here one HTTP POST per key (http://<host>:<port>/key/<name>). The answer's code, -1: none */
 static int send_key(const char *host, int port, const char *key) {
     char path[300];
     snprintf(path, sizeof(path), "/key/%s", key);
     int code = plg_http(host, port, "POST", path, "", "", NULL, 0, HTTP_MS);
     if (code != 200) printf("[-] " ID ": %s answered %d to %s\n", host, code, path);
     else wol_learn(s_data, host); /* the device answers: remember its MAC for PowerOn */
-    return code == 200 ? 0 : -1;
+    return code;
+}
+
+/* Tells the Hub how the command ended: an activity can wait for it, and shows a refused one as a failed
+ * step. No answer: no reply, the device may have done it all the same (one that switches off). */
+static void reply(int fd, const plg_msg_t *m, int code) {
+    if (code > 0) plg_reply(fd, m, code == 200, code == 200 ? NULL : "refused by the device");
 }
 
 static int repeats(const char *cmd) {
@@ -72,7 +78,7 @@ static void burst_step(void) {
     s_burst_next = plg_mono_ms() + BURST_STEP_MS;
 }
 
-static void handle(const char *buf) {
+static void handle(int fd, const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) { /* first: an event is never a command */
         on_event(event, buf);
@@ -97,11 +103,13 @@ static void handle(const char *buf) {
         if (!plg_once(&m)) return;
         char mac[32];
         plg_json_str(buf, "mac", mac, sizeof(mac));
-        if (send_key(m.host, port, "PowerOn") != 0) wol_wake(s_data, m.host, mac, "", 0);
+        int code = send_key(m.host, port, "PowerOn");
+        if (code == 200) reply(fd, &m, code);
+        else wol_wake(s_data, m.host, mac, "", 0); /* no reply: nobody knows yet if it wakes */
         return;
     }
     if (m.is_release || (m.is_repeat && !repeats(m.command))) return;
-    send_key(m.host, port, m.command);
+    reply(fd, &m, send_key(m.host, port, m.command));
 }
 
 int main(int argc, char **argv) {
@@ -116,7 +124,7 @@ int main(int argc, char **argv) {
         int wait = !s_burst_end ? 1000 : s_burst_next > now ? (int)(s_burst_next - now) : 0; /* until the next timer */
         int r = plg_recv(fd, buf, sizeof(buf), wait);
         if (r < 0) break;
-        if (r > 0) handle(buf);
+        if (r > 0) handle(fd, buf);
         /* by the clock, not only when nothing came: a held key keeps the socket busy */
         if (s_burst_end && plg_mono_ms() >= s_burst_next) burst_step();
     }

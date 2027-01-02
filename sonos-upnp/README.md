@@ -39,8 +39,8 @@ command after 5 s looks it up again.
 | Command | Action |
 |---|---|
 | `VolumeUp` `VolumeDown` | Volume up or down: on tap or press, then on every repeat while held |
-| `SetVolume` | Volume to the command's value (0 to 100) |
-| `DefaultVolume` | Volume to the device's `default_volume` setting, for a button or an activity that cannot send a value (stops at `max_volume`) |
+| `SetVolume` | Volume to the command's value (0 to 100). A slider, so each activity can set its own volume |
+| `DefaultVolume` | Volume to the device's `default_volume` setting, for a button or an activity that cannot send a value, such as on a Hub without `plugin_controls` (stops at `max_volume`) |
 | `MuteToggle` `MuteOn` `MuteOff` | Mute |
 | `PlayPause` | Pauses when playing, else plays |
 | `Play` `Pause` `Stop` `Next` | Transport. `Pause` on a source that cannot pause (most radio) stops it instead |
@@ -65,6 +65,8 @@ command after 5 s looks it up again.
 | `LoudnessToggle` | Loudness on or off |
 | `NightModeToggle` `SpeechEnhanceToggle` | Night sound and speech enhancement (home theatre speakers) |
 | `SubLevelUp` `SubLevelDown` | Sub level, -15 to 15 (with a Sub) |
+
+`SetVolume` is a slider on a Hub with the capability `plugin_controls`: an activity step or a key can send a fixed volume, such as 25 for a film and 15 for music. A Hub without it still takes the command from the API with a value.
 
 `VolumeUp`, `VolumeDown`, the seeks and a held `Rewind`/`FastForward` repeat while the key is
 held. Every other command acts once per button press. A held `Rewind`/`FastForward` is told from a
@@ -136,3 +138,9 @@ changed, a speaker that moved, and Find speakers), `test_state.py` (a fake Hub a
 the state reports, and keys during a slow read), and `test_now_playing.py` (media metadata on
 `device_state`, large >12 KB DIDL-Lite parsing, UTF-8/control sanitising, radio streams, offline
 clearing, and multi-speaker rate limiting).
+
+## Sonos Browser on a touchscreen remote
+
+Use a Hub with plugin.call and a configured Sonos device. Only Now Playing requires plugin state reports. Its now action reads cached state. Its browse action accepts a player index, zero-based page and section (Favourites, Playlists or Search with one to six telephone keypad digits). Search matches names in both lists. Each page returns up to four titles, a playable row mask and a selection token. A new page replaces the previous selection across all remotes.
+
+The play action takes a row and the current token from the same remote within two minutes. It checks the player and group again. Ungroup first. Radio starts directly. Queued music appends and starts at the first added track, preserving existing entries. This changes the current source. If the remote reports “Still starting”, the Hub continues playback setup. Check the queue before trying again to avoid adding tracks twice. The browser never retries a play request automatically. Existing favourite button commands retain their separate queue behaviour.

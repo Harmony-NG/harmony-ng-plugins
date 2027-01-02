@@ -112,6 +112,8 @@ else
         echo "[!] $(command -v $CC || echo $CC) has no 64-bit time_t, not PLATFORM=$PLATFORM (set TOOLCHAIN_BIN)" >&2
         exit 1
     fi
+    # Match harmony-ng build/compile_all.sh: drop PIE and 64 KB RELRO segment padding (4 KB page kernel).
+    CFLAGS="$CFLAGS -no-pie -Wl,-z,max-page-size=4096"
 fi
 if [ "$IS_LINUX" = 1 ]; then
     OUT="$PLUGINS_ROOT/build/$PLATFORM"
@@ -217,6 +219,7 @@ build_c() {
     $STRIP "$OUT/$1/bin/$3"
     echo "[+] $3 binary built: $(ls -lh "$OUT/$1/bin/$3" | awk '{print $5}')"
 }
+build_c jmgo-n3-ultimate jmgo.c jmgo "$PLUGINS_ROOT/jmgo-n3-ultimate/remote_worker.c $BEARSSL_LINK"
 build_c wol wol.c wol
 build_c sony-bravia sony_bravia.c sony_bravia
 build_c sony-audio sony_audio.c sony_audio
@@ -225,6 +228,7 @@ build_c onkyo-eiscp onkyo_eiscp.c onkyo_eiscp
 build_c yamaha-musiccast yamaha_musiccast.c yamaha_musiccast
 build_c denon-avr denon_avr.c denon_avr
 build_c samsung-tv samsung_tv.c samsung_tv "$BEARSSL_LINK"
+build_c epson-projector epson_projector.c epson_projector "$BEARSSL_LINK"
 build_c samsung-soundbar samsung_soundbar.c samsung_soundbar "$BEARSSL_LINK"
 build_c lg-webos lg_webos.c lg_webos "$BEARSSL_LINK"
 build_c fire-tv fire_tv.c fire_tv "$BEARSSL_LINK"
@@ -237,10 +241,12 @@ build_c sky-q skyq_plugin.c skyq "$PLUGINS_ROOT/sky-q/skyq_protocol.c"
 build_c wiim wiim.c wiim "$BEARSSL_LINK"
 build_c eversolo eversolo.c eversolo
 build_c weather weather.c weather
+build_c wled wled.c wled "$BEARSSL_LINK"
 build_c music-assistant music_assistant.c music_assistant "$BEARSSL_LINK"
 build_c roon roon.c roon "$BEARSSL_LINK"
 build_c lyrion lyrion.c lyrion
 build_c mantelmount-udp mantelmount_udp.c mantelmount_udp
+build_c oppo-bluray oppo_bluray.c oppo_bluray
 build_c xbox xbox.c xbox "$BEARSSL_LINK"
 
 # The template and events.h: only compiled, so that they build for every platform
@@ -295,9 +301,9 @@ fi
 # The plugins run on the Linux 6.18 Hub system (shared uClibc-ng, the toolchain's own C library):
 # the stock uClibc 0.9.30 limits (no <ctype.h>, __ctype_*_loc) are gone. (harmony-matter is static
 # and needs no library.)
-for b in openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
-         sony-bravia/bin/sony_bravia sony-audio/bin/sony_audio sony-bravia-theatre/bin/sony_bravia_theatre onkyo-eiscp/bin/onkyo_eiscp yamaha-musiccast/bin/yamaha_musiccast denon-avr/bin/denon_avr fire-tv/bin/fire_tv android-adb/bin/android_adb samsung-tv/bin/samsung_tv samsung-soundbar/bin/samsung_soundbar lg-webos/bin/lg_webos ps5-remote/bin/ps5_remote \
-         ps5-ava/bin/ps5_ava android-tv/bin/android_tv apple-tv/bin/apple_tv sonos-upnp/bin/sonos_upnp sky-q/bin/skyq wiim/bin/wiim eversolo/bin/eversolo weather/bin/weather music-assistant/bin/music_assistant roon/bin/roon lyrion/bin/lyrion mantelmount-udp/bin/mantelmount_udp xbox/bin/xbox \
+for b in jmgo-n3-ultimate/bin/jmgo openwebif/bin/openwebif roku-ecp/bin/roku_ecp ps5-wake/bin/ps5_wake ps5-wake/bin/ps5_page switch2-wake/bin/switch2_wake wol/bin/wol \
+         sony-bravia/bin/sony_bravia sony-audio/bin/sony_audio sony-bravia-theatre/bin/sony_bravia_theatre onkyo-eiscp/bin/onkyo_eiscp yamaha-musiccast/bin/yamaha_musiccast denon-avr/bin/denon_avr epson-projector/bin/epson_projector fire-tv/bin/fire_tv android-adb/bin/android_adb samsung-tv/bin/samsung_tv samsung-soundbar/bin/samsung_soundbar lg-webos/bin/lg_webos ps5-remote/bin/ps5_remote \
+         ps5-ava/bin/ps5_ava android-tv/bin/android_tv apple-tv/bin/apple_tv sonos-upnp/bin/sonos_upnp sky-q/bin/skyq wiim/bin/wiim eversolo/bin/eversolo weather/bin/weather wled/bin/wled music-assistant/bin/music_assistant roon/bin/roon lyrion/bin/lyrion mantelmount-udp/bin/mantelmount_udp oppo-bluray/bin/oppo_bluray xbox/bin/xbox \
          $(for p in ${ONLY_SOME/harmony-matter/}; do ls "$OUT/$p/bin/" | sed "s|^|$p/bin/|"; done); do
     wants "${b%%/*}" || continue
     # A library other than libc must be in the manifest's requires_libs: the Hub then refuses
@@ -320,7 +326,7 @@ done
 # 7. Package into dist/. The archives are reproducible (sorted names, no times or owners, modes
 # not taken from the umask: 0644/0755), so the same binaries always give the same SHA-256.
 mkdir -p "$PLUGINS_ROOT/dist"
-for p in openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather music-assistant roon lyrion mantelmount-udp xbox $ONLY_SOME; do
+for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr epson-projector fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion mantelmount-udp oppo-bluray xbox $ONLY_SOME; do
     wants "$p" || continue
     echo "[*] Packaging $p..."
     # The manifest names the platform: the Hub refuses a plugin of another platform, or of none.

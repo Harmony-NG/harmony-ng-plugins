@@ -12,7 +12,11 @@
  *
  * State (docs/API.md 13.4): getState every STATE_POLL_MS. A track change passes through "idle" for a
  * second or two, so idle is reported once it lasted IDLE_MS. An Eversolo that is off does not answer
- * at all, like one without a network: it is reported unavailable. */
+ * at all, like one without a network: it is reported unavailable.
+ *
+ * Song (a Hub with the capability device_state_media, firmware 4.1.0 and later): title, artist, album,
+ * position and length, from the same answer, for the device's own player only. Its "playingMusic" stays
+ * there when something else plays (Roon and HQPlayer over the network) and after the end: old by then. */
 #include "plugin.h"
 #include "hub_devices.h"
 #include "wol.h"
@@ -82,6 +86,10 @@
  * EV_STARTING: the web server answers, the player behind it does not yet */
 enum { EV_OK = 0, EV_OFFLINE = -1, EV_SILENT = -2, EV_REFUSED = -3, EV_TEXT = -4, EV_STARTING = -5 };
 #define NOT_READY 803 /* the JSON "status" while the device starts */
+#define PLAY_INTERNAL 5 /* the "playType" of the device's own player */
+#ifndef SEEK_MS
+#define SEEK_MS 2000 /* a position this far from where the last one ran to is a jump */
+#endif
 enum { RAW_UNKNOWN = -1, RAW_IDLE = 0, RAW_PLAYING = 3, RAW_PAUSED = 4 };
 
 typedef struct {
@@ -97,6 +105,9 @@ typedef struct {
     const char *playing;
     uint64_t idle_since, offline_at, status_at, next_poll, input_at, volume_at;
     char state_tag[40], input_tag[32], input_name[33], app[33];
+    char title[HUB_MEDIA_TEXT + 1], artist[HUB_MEDIA_TEXT + 1], album[HUB_MEDIA_TEXT + 1];
+    long elapsed_ms, duration; /* the position in ms, the length in seconds; -1: not known */
+    uint64_t elapsed_at;       /* when elapsed_ms was read */
     int mac_learned;
     /* what a command still waits for */
     int want_mute, tries;
@@ -110,6 +121,8 @@ static edev_t s_devs[MAX_DEVS];
 static int s_ndevs;
 static int s_inv_ok, s_dirty, s_reported;
 static uint64_t s_last_report_ms;
+static int s_media = -1;      /* the Hub takes the media fields: 1, 0, -1 not known yet */
+static uint64_t s_media_next; /* when to ask the Hub again */
 static const char *s_why = "";
 
 /* ---- HTTP ---- */
@@ -336,7 +349,13 @@ static void learn_mac(edev_t *d, const char *resp) {
     d->mac_learned = plg_write_file(path, text, 0600) == 0;
 }
 
+static void media_clear(edev_t *d) {
+    d->title[0] = d->artist[0] = d->album[0] = '\0';
+    d->elapsed_ms = d->duration = -1;
+}
+
 static void forget_state(edev_t *d) {
+    media_clear(d);
     d->raw = d->volume = d->muted = d->locked = -1;
     d->playing = NULL;
     d->idle_since = d->input_at = 0;
@@ -369,9 +388,50 @@ static void set_playing(edev_t *d, uint64_t now) {
     d->playing = "idle";
 }
 
+static int is_playing(const edev_t *d) {
+    return d->playing && strcmp(d->playing, "playing") == 0;
+}
+
+static void song_text(const char *song, const char *key, char *out, size_t out_sz) {
+    char v[512];
+    plg_json_str(song, key, v, sizeof(v));
+    hub_media_text(strcmp(v, "null") == 0 ? "" : v, out, out_sz);
+}
+
+/* The song of a getState answer, after set_playing(). 1 when the Hub should hear of it soon: another
+ * text or length, or a jump. A position that only ran on waits for the next report. now: when the answer came */
+static int read_media(edev_t *d, const edev_t *old, const char *resp, uint64_t now) {
+    int active = is_playing(d) || (d->playing && strcmp(d->playing, "paused") == 0);
+    if (active && d->raw == RAW_IDLE) return 0; /* between two tracks */
+    char song[4096], station[8];
+    const char *p = strstr(resp, "\"playingMusic\":{");
+    media_clear(d);
+    if (active && plg_json_int(resp, "playType", -1) == PLAY_INTERNAL && p && next_item(&p, song, sizeof(song))) {
+        song_text(song, "title", d->title, sizeof(d->title));
+        song_text(song, "artist", d->artist, sizeof(d->artist));
+        song_text(song, "album", d->album, sizeof(d->album));
+        long pos = plg_json_int(resp, "position", -1), len = plg_json_int(resp, "duration", 0);
+        plg_json_str(song, "stationId", station, sizeof(station));
+        /* a track has no length at its very start; a radio station has none at all, but the device can
+         * give it the length of what it has buffered */
+        if (pos >= 0 && len > 0 && (!station[0] || plg_streq(station, "null") || plg_streq(station, "0"))) {
+            d->elapsed_ms = pos;
+            d->duration = len / 1000;
+        }
+    }
+    d->elapsed_at = now;
+    if (strcmp(old->title, d->title) != 0 || strcmp(old->artist, d->artist) != 0 || strcmp(old->album, d->album) != 0 ||
+        old->duration != d->duration)
+        return 1;
+    if (d->elapsed_ms < 0) return 0;
+    long expect = old->elapsed_ms + (is_playing(old) ? (long)(d->elapsed_at - old->elapsed_at) : 0);
+    return labs(d->elapsed_ms - expect) > SEEK_MS;
+}
+
 static int read_status(edev_t *d) {
     static char resp[RESP_SZ];
     edev_t old = *d;
+    int song = 0;
     int rc = ev_get(d, MUSIC "getState", resp, sizeof(resp));
     const char *vol = strstr(resp, "\"volumeData\":{");
     if (rc == EV_OK && (!vol || plg_json_int(resp, "state", -1) < 0)) rc = answer_rc(resp) == EV_STARTING ? EV_STARTING : EV_REFUSED;
@@ -409,20 +469,34 @@ static int read_status(edev_t *d) {
         else
             set_text(d->app, sizeof(d->app), strcmp(type, "LOCAL") == 0 ? "Local" : type);
         set_playing(d, now);
+        song = read_media(d, &old, resp, now) && s_media == 1;
         learn_mac(d, resp);
         if (!old.available) printf("[*] " ID ": %s answers\n", d->host);
     }
     if (!old.known || old.available != d->available || old.volume != d->volume || old.muted != d->muted ||
-        old.playing != d->playing || strcmp(old.app, d->app) != 0)
+        old.playing != d->playing || strcmp(old.app, d->app) != 0 || song)
         s_dirty |= d->report;
     return rc;
 }
 
 static void report_states(int fd) {
+    int left = 0;
+    for (int i = 0; i < s_ndevs; i++) left += s_devs[i].report && s_devs[i].known;
     for (int i = 0; i < s_ndevs; i++) {
         const edev_t *d = &s_devs[i];
-        if (d->report && d->known)
-            hub_state_add(&(hub_state_t){d->id, d->available, "on", d->volume, d->muted, d->playing, d->app});
+        if (!d->report || !d->known) continue;
+        hub_state_t st = {d->id, d->available, "on", d->volume, d->muted, d->playing, d->app};
+        left--;
+        if (s_media != 1) {
+            hub_state_add(&st);
+            continue;
+        }
+        /* the position as it is now, not as it was at the last read */
+        long at = d->elapsed_ms;
+        if (at >= 0 && is_playing(d)) at += (long)(plg_mono_ms() - d->elapsed_at);
+        if (at >= 0) at /= 1000;
+        if (at > d->duration) at = d->duration;
+        hub_state_add_media(&st, &(hub_media_t){d->title, d->artist, d->album, at, d->duration}, (size_t)left * 420);
     }
     hub_state_send(fd, ID);
     s_last_report_ms = plg_mono_ms();
@@ -848,6 +922,13 @@ int main(int argc, char **argv) {
             }
         }
         if (s_inv.fd >= 0 && inv_step(&s_inv, r > 0 ? p[1].revents : 0, inv_device)) inv_done();
+        if (plg_running && s_media < 0 && plg_mono_ms() >= s_media_next) {
+            s_media = hub_capability("device_state_media");
+            if (s_media < 0) s_media_next = plg_mono_ms() + 10000; /* the Hub is starting */
+            else printf("[*] " ID ": %s\n", s_media ? "the Hub takes title, artist, album and time: reported"
+                                                     : "the Hub has no media fields (firmware before 4.1.0): not reported");
+            if (s_media == 1) s_dirty = 1;
+        }
         if (plg_running) poll_states();
         if (plg_running) flush_states(fd);
     }

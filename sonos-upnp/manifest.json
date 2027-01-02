@@ -1,7 +1,8 @@
 {
+  "apps": true,
   "id": "sonos-upnp",
   "name": "Sonos (UPnP)",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
   "author": "Harmony-NG Community",
@@ -38,7 +39,7 @@
     "default_commands": [
       { "name": "VolumeUp", "keyCode": "PLUGIN:sonos-upnp:VolumeUp" },
       { "name": "VolumeDown", "keyCode": "PLUGIN:sonos-upnp:VolumeDown" },
-      { "name": "SetVolume", "keyCode": "PLUGIN:sonos-upnp:SetVolume", "range": [0, 100] },
+      { "name": "SetVolume", "keyCode": "PLUGIN:sonos-upnp:SetVolume", "kind": "slider", "stateField": "volume", "range": [0, 100] },
       { "name": "DefaultVolume", "keyCode": "PLUGIN:sonos-upnp:DefaultVolume" },
       { "name": "MuteToggle", "keyCode": "PLUGIN:sonos-upnp:MuteToggle" },
       { "name": "MuteOn", "keyCode": "PLUGIN:sonos-upnp:MuteOn" },

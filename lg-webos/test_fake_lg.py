@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """lg-webos against a fake webOS TV: wss on 127.0.0.1:3001 (register with prompt and client
 key, signed manifest refused by "new firmware", pointer socket). Usage: test_fake_lg.py <bin> <work>"""
-import json, os, queue, sys, time
+import json, os, queue, sys, threading, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts'))
 from fake_ws import FakeWsServer, Plugin, check, failures, wait_for  # noqa: E402
 
@@ -20,7 +20,8 @@ class TV:
     silent = False         # registration unanswered (a starting TV)
     switches = []
     buttons = queue.Queue()
-    power = ('Active', None)  # getPowerState (state, processing); None: an older TV without it
+    power = ('Active', None)  # getPowerState (state, processing); None: an older TV without it.
+    #                           Or 'silent': no answer; 'late': Active, after 3 s; 'false', 'empty': an answer without a state
 
     @staticmethod
     def get(q, timeout=2.0):
@@ -28,6 +29,13 @@ class TV:
             return q.get(timeout=timeout)
         except queue.Empty:
             return None
+
+
+def late(c, i):
+    try:
+        c.send({'type': 'response', 'id': i, 'payload': {'returnValue': True, 'state': 'Active'}})
+    except OSError:  # the plugin has closed this connection
+        pass
 
 
 def on_text(c, text):
@@ -60,6 +68,14 @@ def on_text(c, text):
             if uri.endswith('getPowerState'):
                 if TV.power is None:
                     c.send({'type': 'error', 'id': m['id'], 'error': '404 no such service or method'})
+                    return
+                if TV.power == 'silent':
+                    return
+                if TV.power == 'late':
+                    threading.Timer(3, late, (c, m['id'])).start()
+                    return
+                if TV.power in ('false', 'empty'):
+                    c.send({'type': 'response', 'id': m['id'], 'payload': {'returnValue': TV.power == 'empty'}})
                     return
                 pl = {'returnValue': True, 'state': TV.power[0]}
                 if TV.power[1]:
@@ -189,7 +205,7 @@ try:
             return f.read().count('Wake-on-LAN sent to 00:11:22:33:44:55')
 
     def power(cmd, state):
-        """cmd on a TV in that power state: (SSAP requests it got, Wake-on-LAN sent)"""
+        """cmd on a TV in that power state: (SSAP requests it got, how often Wake-on-LAN was sent)"""
         TV.power = state
         n = wols()
         p.send(cmd, config=cfg)
@@ -200,7 +216,7 @@ try:
             if r is None or 'createToast' in r[0]:
                 break
             got.append(r)
-        return got, wols() > n
+        return got, wols() - n
 
     check('PowerToggle on a TV in standby that still answers -> Wake-on-LAN, no turnOff',
           power('PowerToggle', ('Active Standby', None)) == ([], True))
@@ -219,6 +235,15 @@ try:
           power('PowerToggle', ('Screen Off', None)) == (screen_on, False))
     check('PowerToggle on a TV without getPowerState -> system/turnOff',
           power('PowerToggle', None) == ([('ssap://system/turnOff', None)], False))
+    check('PowerOn on a TV without getPowerState -> turnOnScreen', power('PowerOn', None) == (screen_on, False))
+    for how, name in (('silent', 'does not answer'), ('late', 'is on, and answers too late'),
+                      ('false', 'answers returnValue false'), ('empty', 'answers without a state')):
+        for cmd in ('PowerOn', 'PowerToggle'):
+            check('%s, getPowerState %s -> Wake-on-LAN once, nothing else' % (cmd, name), power(cmd, how) == ([], 1))
+    time.sleep(3)
+    check('the late answers turn nothing off', TV.get(TV.reqs, 0.3) is None)
+    check('and PowerToggle on a TV that answers again -> system/turnOff',
+          power('PowerToggle', ('Active', None)) == ([('ssap://system/turnOff', None)], 0))
     TV.power = ('Active', None)
 
     off = dict(cfg, host='127.0.0.2')

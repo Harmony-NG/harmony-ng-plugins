@@ -75,6 +75,14 @@ agreed in an issue, and the template uses it afterwards: see
     `httpHeaders` of its own (at most 8 together with the connection's);
   - tcp: `tcpPayload`, and `tcpFormat` `text` (escapes `\r \n \t \xHH`) or `hex`;
   - plugin: `keyCode` `PLUGIN:<id>:<command>`;
+  - mqtt: optional `mqttTopic` (1 to 255 bytes, no control chars, no `+`/`#`), `mqttPayload` and
+    `mqttOffPayload` (0 to 2048 bytes; `""` is a valid zero-byte payload), `mqttMode` (`publish`
+    or `pulse`; defaults to `publish` when `mqttPayload` is set, else `pulse`), `mqttPulseMs`
+    (1 to 60000), `mqttQos` (`0` or `1`), and `mqttRetain` (boolean). `{base_topic}`, `{device}`,
+    and `{command}` (single braces) are filled by the Hub at send time; `{{key}}` (double braces)
+    is filled from setup fields when creating the device. Read only by Hub releases that include
+    per-command MQTT overrides; older releases fall back to the device's `mqttTopic` and `1`/`0`
+    pulse;
   - ir: `keyCode`, a Harmony code `G:<protocol>:(...)(<hex>)():<repeats>` with a protocol the
     Hub encodes (harmony-ng `payload/source/ir_encoder.c`), raw timings or Pronto hex.
 
