@@ -3,18 +3,54 @@
 
   gcc roku_ecp.c -o <bin> && python3 test_fake_roku.py <bin> <work dir>
 """
-import os, socket, subprocess, sys, threading, time, json, queue
+import http.server, os, socket, subprocess, sys, threading, time, json, queue
 
 BIN, WORK = sys.argv[1], sys.argv[2]
 os.makedirs(WORK, exist_ok=True)
 SOCK = os.path.join(WORK, 'roku.sock')
+HUB_SOCK = os.path.join(WORK, 'hub.sock')
+if os.path.exists(HUB_SOCK):
+    os.unlink(HUB_SOCK)
+hub_rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+hub_rx.bind(HUB_SOCK)
 
 posts = queue.Queue()
+state = {
+    'power': 'PowerOn',
+    'app_xml': '<active-app><app id="tvinput.hdmi2" type="tvin" version="1.0.0">HDMI 2</app></active-app>',
+    'player_xml': '<player state="play"><format audio="ddplus" video="hevc"/><position>42000</position><duration>180000</duration></player>',
+    'tuner_xml': '<tv-channel><channel><name>CBS</name><program-title>Evening News</program-title></channel></tv-channel>',
+    'offline': False,
+}
 srv = socket.socket()
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(('127.0.0.1', 0))
 srv.listen(16)
 PORT = srv.getsockname()[1]
+
+hub_devices = [{'id': '1', 'name': 'Roku TV', 'plugin': 'roku-ecp',
+                'config': {'ip_address': '127.0.0.1', 'port': PORT},
+                'inputs': [{'name': 'Living HDMI 2', 'command': 'InputHDMI2'}, {'name': 'Antenna', 'command': 'InputTuner'}],
+                'commands': [{'name': 'InputHDMI2', 'keyCode': 'PLUGIN:roku-ecp:InputHDMI2'},
+                             {'name': 'InputTuner', 'keyCode': 'PLUGIN:roku-ecp:InputTuner'}]}]
+
+
+class HubHTTP(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/api/status':
+            body = json.dumps({'ok': True, 'capabilities': ['device_state', 'device_state_media', 'device_state_audio']}).encode()
+        else:
+            body = json.dumps({'devices': hub_devices}).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', 18089), HubHTTP).serve_forever, daemon=True).start()
 
 
 def serve():
@@ -27,15 +63,43 @@ def serve():
                 break
             data += d
         line = data.split(b'\r\n', 1)[0].decode()
-        path = line.split(' ')[1]
-        posts.put(path)
-        c.sendall(b'HTTP/1.1 404 Not Found\r\n\r\n' if 'Bad' in path else b'HTTP/1.1 200 OK\r\n\r\n')
+        method, path = line.split(' ')[0], line.split(' ')[1]
+        if method == 'GET':
+            if state['offline']:
+                c.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n')
+            elif path == '/query/device-info':
+                body = (f'<device-info><user-device-name>Living Roku</user-device-name>'
+                        f'<model-name>Roku Ultra</model-name><is-tv>true</is-tv>'
+                        f'<software-version>13.0</software-version>'
+                        f'<ethernet-mac>aabbccddeeff</ethernet-mac>'
+                        f'<power-mode>{state["power"]}</power-mode></device-info>').encode()
+                c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+            elif path == '/query/active-app':
+                body = state['app_xml'].encode()
+                c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+            elif path == '/query/media-player':
+                body = state['player_xml'].encode()
+                c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+            elif path == '/query/tv-active-channel':
+                body = state['tuner_xml'].encode()
+                c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+            elif path == '/query/apps':
+                body = b'<apps><app id="12" type="appl">Netflix</app><app id="tvinput.hdmi1" type="tvin">HDMI 1</app></apps>'
+                c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+            else:
+                c.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')
+        else:
+            posts.put(path)
+            c.sendall(b'HTTP/1.1 404 Not Found\r\n\r\n' if 'Bad' in path else b'HTTP/1.1 200 OK\r\n\r\n')
         c.close()
 
 
 threading.Thread(target=serve, daemon=True).start()
 log = open(os.path.join(WORK, 'plugin.log'), 'w')
-proc = subprocess.Popen([BIN, SOCK], stdout=log, stderr=subprocess.STDOUT)
+env = dict(os.environ, HARMONY_HUB_SOCKET=HUB_SOCK, HARMONY_PLUGIN_DATA=os.path.join(WORK, 'data'),
+           HARMONY_EVENTS='config_changed,command_sent')
+os.makedirs(env['HARMONY_PLUGIN_DATA'], exist_ok=True)
+proc = subprocess.Popen([BIN, SOCK], stdout=log, stderr=subprocess.STDOUT, env=env)
 for _ in range(50):
     if os.path.exists(SOCK):
         break
@@ -121,6 +185,58 @@ try:
     assert proc.poll() is None, 'daemon exited on an empty datagram'
     send('Home')
     expect('/keypress/Home')
+
+    # Setup RPC: test_connection and discover_apps
+    def setup(action, params=None):
+        req_id = f's-{action}'
+        msg = {'plugin_id': 'roku-ecp', 'command': 'setup', 'action': action, 'request_id': req_id}
+        if params is not None:
+            msg['params'] = params
+        out.sendto(json.dumps(msg).encode(), SOCK)
+        end = time.time() + 3.0
+        while time.time() < end:
+            hub_rx.settimeout(max(0.05, end - time.time()))
+            d = json.loads(hub_rx.recv(8192))
+            if d.get('id') == req_id:
+                return d
+        raise AssertionError(f'setup timeout for {action}')
+
+    r = setup('test_connection', {'ip_address': '127.0.0.1', 'port': PORT})
+    assert r['ok'] and r['data']['values']['mac'] == 'AA:BB:CC:DD:EE:FF', r
+    r = setup('discover_apps', {'ip_address': '127.0.0.1', 'port': PORT})
+    assert r['ok'] and 'Netflix: Launch:12' in r['data']['message'] and 'HDMI 1: Launch:tvinput.hdmi1 [input]' in r['data']['message'], r
+
+    # Device state reporting: input mapping, media, audio signal
+    hub_devices[0]['stateSource'] = 'plugin'
+    out.sendto(json.dumps({'event': 'config_changed', 'data': {'files': ['devices']}}).encode(), SOCK)
+
+    def read_states(wait_s=2.5):
+        got, end = [], time.time() + wait_s
+        while time.time() < end:
+            hub_rx.settimeout(max(0.05, end - time.time()))
+            try:
+                d = json.loads(hub_rx.recv(8192))
+                if 'states' in d:
+                    got.append(d['states'])
+            except socket.timeout:
+                break
+        return got
+
+    got = read_states(2.5)
+    assert got, 'no state reports received'
+    st = got[-1][0]
+    assert st['available'] is True and st['power'] == 'on', st
+    assert st['input'] == 'Living HDMI 2' and st['playing'] == 'playing', st
+    assert st['elapsed'] == 42 and st['duration'] == 180 and st['signal'] == 'ddplus', st
+
+    state['app_xml'] = '<active-app><app id="tvinput.dtv" type="tvin">Antenna TV</app></active-app>'
+    got = read_states(2.5)
+    st = got[-1][0]
+    assert st['input'] == 'Antenna' and st['title'] == 'Evening News', st
+
+    state['power'] = 'DisplayOff'
+    got = read_states(2.5)
+    assert got[-1][0]['power'] == 'off', got[-1]
 
     log.flush()
     text = open(os.path.join(WORK, 'plugin.log')).read()

@@ -1,22 +1,52 @@
 {
   "id": "roku-ecp",
   "name": "Roku ECP Controller",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "platform": "v4-time64",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
-  "description": "Control Roku streaming boxes and Roku TVs over local Wi-Fi via External Control Protocol (ECP)",
+  "description": "Control Roku streaming boxes and Roku TVs over local Wi-Fi via External Control Protocol (ECP), with live state, input, playback, and app reporting.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/roku-ecp",
   "entrypoint": "bin/roku_ecp",
   "files": [
     "manifest.json",
     "bin/roku_ecp"
   ],
+  "events": [
+    "config_changed",
+    "command_sent"
+  ],
+  "setup": {
+    "mode": "schema",
+    "title": "Roku Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure Roku Player / TV",
+      "description": "Check connectivity, read device info and MAC address for Wake-on-LAN, and list installed channels and Roku TV inputs.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "Roku Connection",
+          "fields": [
+            { "key": "ip_address", "label": "Hostname / IP Address", "type": "text", "placeholder": "192.168.1.50" },
+            { "key": "port", "label": "Port", "type": "number", "default": 8060 },
+            { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "text", "placeholder": "learned while the Roku is on" }
+          ],
+          "actions": [
+            { "id": "test_connection", "label": "Test & Apply", "primary": true },
+            { "id": "discover_apps", "label": "Discover Apps & Inputs" }
+          ]
+        }
+      ]
+    }
+  },
   "device_definition": {
     "device_type": "roku",
     "display_name": "Roku Player / TV",
     "config_fields": [
       { "key": "ip_address", "label": "Hostname / IP Address", "type": "string", "placeholder": "192.168.1.50" },
-      { "key": "port", "label": "Port", "type": "number", "default": 8060 }
+      { "key": "port", "label": "Port", "type": "number", "default": 8060 },
+      { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "string", "placeholder": "learned while the Roku is on" }
     ],
     "default_commands": [
       { "name": "Home", "keyCode": "PLUGIN:roku-ecp:Home" },
@@ -35,6 +65,22 @@
       { "name": "VolumeMute", "keyCode": "PLUGIN:roku-ecp:VolumeMute" },
       { "name": "PowerOff", "keyCode": "PLUGIN:roku-ecp:PowerOff" },
       { "name": "PowerOn", "keyCode": "PLUGIN:roku-ecp:PowerOn" }
+    ],
+    "optional_commands": [
+      { "name": "PowerToggle", "keyCode": "PLUGIN:roku-ecp:PowerToggle" },
+      { "name": "Pause", "keyCode": "PLUGIN:roku-ecp:Pause" },
+      { "name": "Info", "keyCode": "PLUGIN:roku-ecp:Info" },
+      { "name": "Search", "keyCode": "PLUGIN:roku-ecp:Search" },
+      { "name": "Backspace", "keyCode": "PLUGIN:roku-ecp:Backspace" },
+      { "name": "ChannelUp", "keyCode": "PLUGIN:roku-ecp:ChannelUp" },
+      { "name": "ChannelDown", "keyCode": "PLUGIN:roku-ecp:ChannelDown" },
+      { "name": "InputHDMI1", "keyCode": "PLUGIN:roku-ecp:InputHDMI1" },
+      { "name": "InputHDMI2", "keyCode": "PLUGIN:roku-ecp:InputHDMI2" },
+      { "name": "InputHDMI3", "keyCode": "PLUGIN:roku-ecp:InputHDMI3" },
+      { "name": "InputHDMI4", "keyCode": "PLUGIN:roku-ecp:InputHDMI4" },
+      { "name": "InputAV1", "keyCode": "PLUGIN:roku-ecp:InputAV1" },
+      { "name": "InputTuner", "keyCode": "PLUGIN:roku-ecp:InputTuner" },
+      { "name": "WakeOnLan", "keyCode": "PLUGIN:roku-ecp:WakeOnLan" }
     ]
   }
 }
