@@ -5,11 +5,21 @@
  *  - https://<tv>:8080/v1/... takes the PIN pairing and the commands (self-signed certificate).
  * The certificate's key is taken only while a pairing shows its PIN, and is stored together with
  * the token. A command is never sent twice: only a connection that could not be opened is retried. */
-#include "plugin.h"
+#include "hub_devices.h"
+#include "events.h"
 #include "tls.h"
 #include "wol.h"
 
 #define ID "fire-tv"
+#ifndef FIRE_MAX_DEVS
+#define FIRE_MAX_DEVS 8
+#endif
+#ifndef FIRE_STATE_INTERVAL_MS
+#define FIRE_STATE_INTERVAL_MS 15000
+#endif
+#ifndef FIRE_OFFLINE_MAX_MS
+#define FIRE_OFFLINE_MAX_MS 120000
+#endif
 #define TV "/v1/FireTV"
 #define MEDIA "/v1/media?action="
 #define SEEK(dir) "{\"direction\":\"" dir "\",\"durationInSeconds\":\"10\",\"speed\":\"1\"}"
@@ -63,6 +73,16 @@ static const struct { const char *name, *pkg; } apps[] = {
 
 static tls_conn_t conn;
 static const char *data_dir;
+typedef struct {
+    char device_id[64];
+    char host[64];
+} fire_dev_t;
+static fire_dev_t s_devs[FIRE_MAX_DEVS], s_listed[FIRE_MAX_DEVS];
+static int s_ndevs, s_nlisted;
+static int s_misses[FIRE_MAX_DEVS];
+static uint64_t s_skip_until[FIRE_MAX_DEVS];
+static inv_t s_inv = {.fd = -1};
+static uint64_t s_last_state_ms;
 /* The pairing whose PIN is on the screen: its host, the key the TV showed, when it ends */
 static struct { char host[64], key[65]; uint64_t until_ms; } s_pair;
 /* After a Wake-on-LAN: DIAL is tried until the device answers */
@@ -133,26 +153,39 @@ static int read_response(char *body, size_t cap) {
 
 /* One request. expected: the paired key, checked before a byte of it is sent (NULL: a pairing
  * that shows its PIN takes any key). The status code or ERR_*. */
-static int post(const char *host, const char *path, const char *body, const char *token,
-                const char *expected, int wake, char *result, size_t cap) {
+static int http_req(const char *method, const char *host, const char *path, const char *body, const char *token,
+                    const char *expected, int wake, char *result, size_t cap) {
     int fd = service_connect(host, wake);
     if (fd < 0 || tls_open(&conn, fd, NULL)) return ERR_NET;
     int rc = ERR_KEY;
     if (strlen(conn.x.got) == 64 && (!expected || !strcmp(expected, conn.x.got))) {
         char wire[4096];
-        /* without the charset "scan" answers "Bad arguments supplied" */
+        size_t blen = body ? strlen(body) : 0;
         int n = snprintf(wire, sizeof(wire),
-            "POST %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n"
+            "%s %s HTTP/1.1\r\nHost: %s:%d\r\nConnection: close\r\n"
             "Content-Type: application/json; charset=utf-8\r\nX-Api-Key: 0987654321\r\n"
-            "%s%s%sContent-Length: %u\r\n\r\n%s", path, host, TV_PORT,
+            "%s%s%sContent-Length: %u\r\n\r\n%s", method, path, host, TV_PORT,
             token ? "X-Client-Token: " : "", token ? token : "", token ? "\r\n" : "",
-            (unsigned)strlen(body), body);
+            (unsigned)blen, body ? body : "");
         rc = ERR_NET;
         if (n > 0 && (size_t)n < sizeof(wire) && !tls_write(&conn, wire, (size_t)n)) rc = read_response(result, cap);
         wol_learn(data_dir, host);
     }
     tls_close(&conn);
     return rc;
+}
+
+static int post(const char *host, const char *path, const char *body, const char *token,
+                const char *expected, int wake, char *result, size_t cap) {
+    return http_req("POST", host, path, body, token, expected, wake, result, cap);
+}
+
+static int command_get(const char *host, const char *path, char *result, size_t cap) {
+    char file[240], record[324];
+    snprintf(file, sizeof(file), "%s/%s.pair", data_dir, host);
+    if (plg_read_file(file, record, sizeof(record)) < 66 || record[64] != '\n') return ERR_UNPAIRED;
+    record[64] = 0;
+    return http_req("GET", host, path, "", record + 65, record, 0, result, cap);
 }
 
 static int valid_token(const char *s) {
@@ -293,9 +326,172 @@ static const char *app_package(const char *name) {
     return NULL;
 }
 
+static void inv_device(const char *dev, const char *cfg) {
+    char plugin[64], source[16];
+    plg_json_str(dev, "plugin", plugin, sizeof(plugin));
+    plg_json_str(dev, "stateSource", source, sizeof(source));
+    if (strcmp(plugin, ID) != 0 || strcmp(source, "plugin") != 0 || s_nlisted >= FIRE_MAX_DEVS) return;
+    const char *from = cfg[0] ? cfg : dev;
+    fire_dev_t *d = &s_listed[s_nlisted];
+    plg_json_str(dev, "id", d->device_id, sizeof(d->device_id));
+    plg_json_str(from, "host", d->host, sizeof(d->host));
+    if (d->device_id[0] && d->host[0]) s_nlisted++;
+}
+
+static void inv_done(void) {
+    if (s_nlisted != s_ndevs || memcmp(s_listed, s_devs, sizeof(s_devs)) != 0) {
+        s_last_state_ms = 0;
+        memset(s_misses, 0, sizeof(s_misses));
+        memset(s_skip_until, 0, sizeof(s_skip_until));
+    }
+    memcpy(s_devs, s_listed, sizeof(s_devs));
+    s_ndevs = s_nlisted;
+}
+
+/* Fire TV's Lightning API does not expose discrete power (light standby still responds),
+ * so power is reported honestly as "unknown" while available reflects authenticated reachability. */
+static void report_states(int sock) {
+    if (s_ndevs <= 0 || s_pair.host[0]) return;
+    uint64_t now = plg_mono_ms();
+    if (s_last_state_ms && now - s_last_state_ms < 1100) return;
+    for (int i = 0; i < s_ndevs; i++) {
+        int avail = 0;
+        if (now >= s_skip_until[i]) {
+            char st[512];
+            int rc = command_get(s_devs[i].host, TV "/status", st, sizeof(st));
+            if (ok2xx(rc)) {
+                avail = 1;
+                s_misses[i] = 0;
+                s_skip_until[i] = 0;
+            } else {
+                uint64_t gap = (uint64_t)FIRE_STATE_INTERVAL_MS << (s_misses[i] < 6 ? s_misses[i] + 1 : 7);
+                if (s_misses[i] < 100) s_misses[i]++;
+                s_skip_until[i] = plg_mono_ms() + (gap < FIRE_OFFLINE_MAX_MS ? gap : FIRE_OFFLINE_MAX_MS);
+            }
+        }
+        hub_state_t hs = {
+            .id = s_devs[i].device_id,
+            .available = avail,
+            .power = "unknown",
+            .volume = -1,
+            .muted = -1,
+        };
+        hub_state_add(&hs);
+    }
+    hub_state_send(sock, ID);
+    s_last_state_ms = now;
+}
+
+static void handle_setup(int sock, const char *buf) {
+    char req_id[64], action[64];
+    plg_json_str(buf, "request_id", req_id, sizeof(req_id));
+    plg_json_str(buf, "action", action, sizeof(action));
+    const char *params = plg_setup_params(buf);
+    if (plg_streq(action, "get_config")) {
+        plg_setup_reply(sock, req_id, 1, NULL,
+                        "{\"message\":\"Enter Fire TV IP address to check pairing status or discover installed apps.\"}");
+        return;
+    }
+    char host[64] = "", mac[32] = "";
+    if (params) {
+        plg_json_str(params, "host", host, sizeof(host));
+        plg_json_str(params, "mac", mac, sizeof(mac));
+    }
+    if (!plg_host_name_ok(host)) {
+        plg_setup_reply(sock, req_id, 0, "Enter a valid hostname or IPv4 address", NULL);
+        return;
+    }
+    if (plg_streq(action, "reset_pair")) {
+        char file[240];
+        pair_path(host, file, sizeof(file));
+        int rm = unlink(file);
+        plg_setup_reply(sock, req_id, 1, NULL,
+                        rm == 0 ? "{\"message\":\"Pairing cleared. Run Pair with Fire TV to pair again.\"}"
+                                : "{\"message\":\"No saved pairing found for this host.\"}");
+        return;
+    }
+    if (plg_streq(action, "check_status")) {
+        char st[1024];
+        int rc = command_get(host, TV "/status", st, sizeof(st));
+        if (rc == ERR_UNPAIRED) {
+            plg_setup_reply(sock, req_id, 0, "Not paired yet — run Pair with Fire TV first", NULL);
+            return;
+        }
+        if (!ok2xx(rc)) {
+            plg_setup_reply(sock, req_id, 0, rc == ERR_KEY ? "Certificate key changed — clear pairing and pair again"
+                                                           : "Could not reach Fire TV status endpoint", NULL);
+            return;
+        }
+        char os_ver[64] = "", plat[64] = "", msg[320], msg_esc[640], h_esc[128], m_esc[64], data[1400];
+        plg_json_str(st, "osVersion", os_ver, sizeof(os_ver));
+        plg_json_str(st, "platformType", plat, sizeof(plat));
+        snprintf(msg, sizeof(msg), "Connected (paired): %s%s%s",
+                 plat[0] ? plat : "Fire TV", os_ver[0] ? " OS " : "", os_ver[0] ? os_ver : "");
+        plg_json_escape(msg, msg_esc, sizeof(msg_esc));
+        plg_json_escape(host, h_esc, sizeof(h_esc));
+        plg_json_escape(mac, m_esc, sizeof(m_esc));
+        snprintf(data, sizeof(data),
+                 "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"mac\":\"%s\"},"
+                 "\"device_config\":{\"host\":\"%s\"%s%s%s}}",
+                 msg_esc, h_esc, m_esc, h_esc,
+                 m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
+        plg_setup_reply(sock, req_id, 1, NULL, data);
+        return;
+    }
+    if (plg_streq(action, "list_apps")) {
+        static char body[16384];
+        int rc = command_get(host, TV "/appsV2", body, sizeof(body));
+        if (!ok2xx(rc)) {
+            plg_setup_reply(sock, req_id, 0, rc == ERR_UNPAIRED ? "Not paired yet — run Pair with Fire TV first"
+                                                                : "Could not read /v1/FireTV/appsV2", NULL);
+            return;
+        }
+        char list[4096];
+        size_t pos = 0;
+        int count = 0;
+        const char *p = body;
+        while ((p = strchr(p, '{')) != NULL && pos + 120 < sizeof(list)) {
+            const char *end = strchr(p, '}');
+            if (!end) break;
+            size_t span = (size_t)(end - p + 1);
+            if (span < 1024) {
+                char obj[1024], name[96] = "", appid[128] = "", inst[16] = "";
+                memcpy(obj, p, span);
+                obj[span] = '\0';
+                plg_json_str(obj, "name", name, sizeof(name));
+                plg_json_str(obj, "appId", appid, sizeof(appid));
+                plg_json_str(obj, "isInstalled", inst, sizeof(inst));
+                if (appid[0] && (!inst[0] || !plg_streq(inst, "false"))) {
+                    pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s: app:%s",
+                                            count ? "; " : "", name[0] ? name : appid, appid);
+                    count++;
+                }
+            }
+            p = end + 1;
+        }
+        char summary[4400], esc[7600], data[7900];
+        snprintf(summary, sizeof(summary), count ? "Apps (%d): %s" : "No installed apps returned.", count, list);
+        plg_json_escape(summary, esc, sizeof(esc));
+        snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
+        plg_setup_reply(sock, req_id, 1, NULL, data);
+        return;
+    }
+    plg_setup_reply(sock, req_id, 0, "unknown setup action", NULL);
+}
+
 static void handle(int sock, const char *buf) {
+    char event[32];
+    if (plg_event(buf, event, sizeof(event))) {
+        if (strcmp(event, "config_changed") == 0 && plg_json_has(buf, "files", "devices"))
+            s_inv.next = plg_mono_ms();
+        return;
+    }
     plg_msg_t m;
     plg_parse(buf, &m);
+    if (plg_streq(m.command, "setup")) {
+        handle_setup(sock, buf);
+        return;
+    }
     int starting = plg_streq(m.action, "start_pair");
     if (plg_streq(m.action, "finish_pair")) {
         const char *err = pair_finish(m.host, buf);
@@ -356,12 +552,32 @@ int main(int argc, char **argv) {
     int sock = plg_open(argc, argv, ID, path, sizeof(path));
     if (sock < 0) return 1;
     data_dir = plg_data_dir(ID);
+    int has_cfg_ev = plg_event_on("config_changed");
     while (plg_running) {
-        int r = plg_recv(sock, buf, sizeof(buf), 500);
-        if (r < 0) break;
-        if (r > 0) handle(sock, buf);
+        uint64_t now = plg_mono_ms();
+        if (s_inv.fd < 0 && now >= s_inv.next) {
+            s_nlisted = 0;
+            memset(s_listed, 0, sizeof(s_listed));
+            inv_start(&s_inv);
+            if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+        }
+        struct pollfd p[2] = {{.fd = sock, .events = POLLIN},
+                              {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+        int pr = poll(p, 2, 500);
+        if (pr < 0 && errno != EINTR) break;
+        if (pr > 0 && p[0].revents) {
+            int r = plg_recv(sock, buf, sizeof(buf), 0);
+            if (r < 0) break;
+            if (r > 0) handle(sock, buf);
+        }
+        if (s_inv.fd >= 0 && inv_step(&s_inv, pr > 0 ? p[1].revents : 0, inv_device)) inv_done();
         wake_step();
+        if (s_ndevs > 0 && !s_pair.host[0] &&
+            (!s_last_state_ms || plg_mono_ms() - s_last_state_ms >= FIRE_STATE_INTERVAL_MS)) {
+            report_states(sock);
+        }
     }
+    if (s_inv.fd >= 0) close(s_inv.fd);
     close(sock);
     unlink(path);
     return 0;
