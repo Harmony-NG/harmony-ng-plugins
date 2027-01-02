@@ -1,11 +1,11 @@
 {
   "id": "android-adb",
   "name": "Android ADB Remote",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "platform": "v4-time64",
-  "min_harmony_version": "4.0.0",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
-  "description": "Android TV, Google TV, Fire TV, Nvidia Shield and other Android devices over ADB (TCP port 5555): keys, long presses, text, app launch, shell commands and Wake-on-LAN. Allow-on-device pairing.",
+  "description": "Android TV, Google TV, Fire TV, Nvidia Shield and other Android devices over ADB (TCP port 5555): keys, long presses, text, app launch, shell commands, Wake-on-LAN, and full state/input/media reporting.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/android-adb",
   "entrypoint": "bin/android_adb",
   "requires_libs": [
@@ -15,6 +15,37 @@
     "manifest.json",
     "bin/android_adb"
   ],
+  "events": [
+    "config_changed",
+    "command_sent"
+  ],
+  "setup": {
+    "mode": "schema",
+    "title": "Android ADB Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure Android ADB Device",
+      "description": "Verify ADB authorization, preview live state (power, input, volume, app, media), clear virtual remote backoff, or list installed third-party packages.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "ADB Connection & State",
+          "fields": [
+            { "key": "host", "label": "Hostname / IP Address", "type": "text", "placeholder": "192.168.1.60" },
+            { "key": "port", "label": "ADB TCP Port", "type": "number", "default": 5555 },
+            { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "text", "placeholder": "learned while the device is on" },
+            { "key": "state_poll_s", "label": "State Poll Interval (seconds, 0 = disable)", "type": "number", "default": 15 }
+          ],
+          "actions": [
+            { "id": "probe_device", "label": "Test & Apply", "primary": true },
+            { "id": "probe_state", "label": "Preview Live State" },
+            { "id": "list_apps", "label": "List Installed Apps" },
+            { "id": "reset_hid", "label": "Reset Virtual Remote" }
+          ]
+        }
+      ]
+    }
+  },
   "pairing": {
     "supported": true,
     "type": "confirm",
@@ -46,6 +77,12 @@
         "label": "MAC Address (optional, for Wake-on-LAN)",
         "type": "string",
         "placeholder": "learned while the device is on"
+      },
+      {
+        "key": "state_poll_s",
+        "label": "State Poll Interval (seconds, 0 = disable)",
+        "type": "number",
+        "default": 15
       }
     ],
     "default_commands": [
