@@ -84,7 +84,7 @@ kodi/test_fake_kodi.py:state 30
 kodi:self-check 1
 kodi/test_fake_kodi.py:keys 20
 kodi/test_fake_kodi.py:scroll 40
-kodi/test_fake_kodi.py:sound 40
+kodi/test_fake_kodi.py:sound 60
 kodi/test_fake_kodi.py:saver 55
 kodi/test_fake_kodi.py:joins 50
 kodi/test_fake_kodi.py:loading 25

@@ -1,7 +1,7 @@
 {
   "id": "kodi",
   "name": "Kodi",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",

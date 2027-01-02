@@ -4,7 +4,7 @@ report socket). PART: state, keys, scroll, sound, saver, joins, loading, config,
 times it is built with). Every report of every part is checked: no "power": "off" but in the shutdown part,
 nothing left of a Kodi that is off or unknown.
 Usage: test_fake_kodi.py <bin> <work>"""
-import atexit, http.server, json, os, socket, struct, sys, threading, time
+import atexit, http.server, json, os, signal, socket, struct, sys, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 from fake_ws import FakeWsServer, Plugin, check, failures, wait_for  # noqa: E402
@@ -592,7 +592,215 @@ def part_sound():
     key(p, 'VolumeDown', PORT + 1, '9')
     becomes('and its key works', 2, i='9', volume=0.35)
     check('the first stays unknown', state(volume=None))
+    held_volume(p, k, k2)
     p.stop()
+
+
+class Slowly:
+    """Kodi reads on while it works: answers a volume key after secs, never when that is None. A second one that comes
+    before the answer to the first is seen here, as k.slow cannot show it"""
+    def __init__(self, k, secs):
+        self.k, self.secs, self.old, self.open, self.most, self.came = k, secs, k.srv.on_text, 0, 0, []
+        k.srv.on_text = self.text
+
+    def text(self, c, text):
+        if json.loads(text)['method'] != 'Application.SetVolume':
+            self.old(c, text)
+            return
+        self.came.append(time.monotonic())
+        self.open += 1
+        self.most = max(self.most, self.open)
+        if self.secs is not None:
+            threading.Timer(self.secs, self.answer, (c, text)).start()
+
+    def answer(self, c, text):
+        self.open -= 1
+        self.old(c, text)
+
+    def end(self):
+        self.k.srv.on_text = self.old
+
+
+def held_volume(p, k, k2):
+    """A volume key that is held: a press, a repeat every 140 ms as from a remote, and a release"""
+    k.cec = k2.cec = False
+
+    def tell(action, command='VolumeUp', i='8', **more):
+        ids[0] += 1
+        p.send(command, action, id='h%d' % ids[0], device_id=i, config={'host': '127.0.0.1', 'port': PORT + (i == '9')}, **more)
+
+    def fresh():
+        for x in (k, k2):
+            x.keys.clear()
+            x.volume = 50
+
+    def steps(x=k):
+        return [m['params']['volume'] for m in x.keys if m['method'] == 'Application.SetVolume']
+
+    def hold(n, command='VolumeUp', i='8', release=True):
+        tell('press', command, i)
+        time.sleep(0.3)
+        for _ in range(n):
+            tell('repeat', command, i)
+            time.sleep(0.14)
+        if release:
+            tell('release', command, i)
+
+    print('[*] a volume key that is held')
+    for c, way, by in (('VolumeUp', 'increment', 5), ('VolumeDown', 'decrement', -5)):
+        fresh()
+        tell('press', c)
+        time.sleep(0.1)
+        tell('release', c)
+        time.sleep(0.4)
+        check('%s, a short press: one step' % c, steps() == [way] and k.volume == 50 + by)
+        fresh()
+        tell('tap', c)
+        time.sleep(0.4)
+        check('  a tap: one step', steps() == [way])
+        fresh()
+        hold(5, c)
+        time.sleep(0.4)
+        check('  held: its press and each repeat, %d steps' % len(steps()), steps() == [way] * 6 and k.volume == 50 + 6 * by)
+        becomes('  the Hub gets the volume at the end', 3, volume=(50 + 6 * by) / 100)
+    fresh()
+    hold(5, 'Mute')
+    time.sleep(0.3)
+    check('Mute held: once', [m['method'] for m in k.keys] == ['Application.SetMute'])
+    key(p, 'Mute')
+
+    print('[*] what makes no step')
+    fresh()
+    tell('press')
+    time.sleep(0.1)
+    tell('repeat', ts=int(time.clock_gettime(time.CLOCK_MONOTONIC) * 1000) - 5000)
+    time.sleep(0.3)
+    check('a repeat that waited for long', len(steps()) == 1)
+    tell('repeat', 'VolumeDown')
+    time.sleep(0.2)
+    check('a repeat of the other volume key', len(steps()) == 1)
+    tell('repeat')
+    time.sleep(0.2)
+    check('(one of the key itself does)', steps() == ['increment'] * 2)
+    tell('release')
+    time.sleep(0.05)
+    tell('repeat')
+    time.sleep(0.3)
+    check('a repeat after the release', len(steps()) == 2)
+    for c in ('Info', 'Mute', 'DirectionDown'):
+        fresh()
+        hold(1, release=False)
+        n = len(steps())
+        check('(%s is done)' % c, key(p, c).get('ok'))
+        tell('repeat')
+        time.sleep(0.3)
+        check('a repeat after another key, %s' % c, n == 2 and len(steps()) == 2)
+        tell('release')
+    key(p, 'Mute')
+
+    print('[*] the plugin is busy meanwhile')
+
+    def at_once(*what):
+        """All of it waits for the plugin when it looks again"""
+        fresh()
+        tell('press')
+        time.sleep(0.2)
+        os.kill(p.proc.pid, signal.SIGSTOP)
+        try:
+            for a, c in what:
+                tell(a, c)
+        finally:
+            os.kill(p.proc.pid, signal.SIGCONT)
+        time.sleep(0.5)
+        return len(steps()) - 1
+    up = ('repeat', 'VolumeUp')
+    check('four repeats at once: one step', at_once(up, up, up, up) == 1)
+    tell('release')
+    check('repeats and the release: none', at_once(up, up, up, up, ('release', 'VolumeUp')) == 0)
+    check('a repeat, another key and the release: none', at_once(up, ('tap', 'Info'), ('release', 'VolumeUp')) == 0
+          and k.keys[-1]['method'] == 'Input.Info')
+
+    print('[*] late and missing answers')
+    fresh()
+    s = Slowly(k, 0.5)
+    hold(10)
+    at = time.monotonic()
+    time.sleep(1.2)
+    check('late answers: %d steps for 10 repeats, never two at the same time' % len(s.came), 3 <= len(s.came) <= 5 and s.most == 1)
+    check('nothing is sent after the release', s.came[-1] <= at)
+    s.end()
+    fresh()
+    s = Slowly(k, 0.4)
+    tell('press')
+    time.sleep(0.1)
+    tell('repeat')
+    tell('release')
+    time.sleep(1)
+    check('let go before the answer: one step', len(s.came) == 1)
+    s.end()
+    s = Slowly(k, None)
+    conns = len(k.srv.conns)
+    hold(25)  # longer than JOB_MS; what else is asked is answered, so the connection stays
+    check('no answer: only the press, also after the wait for it is over', len(s.came) == 1 and len(k.srv.conns) == conns)
+    s.end()
+    fresh()
+    hold(2)
+    time.sleep(0.3)
+    check('the next press works again', steps() == ['increment'] * 3)
+
+    print('[*] the connection breaks')
+
+    def cut():
+        n = len(k.srv.conns)
+        for c in k.srv.open_conns():
+            c.close()
+        return n
+    fresh()
+    hold(1, release=False)
+    n = cut()
+    time.sleep(0.05)
+    tell('repeat')
+    tell('release')
+    check('(connected again)', wait_for(lambda: len(k.srv.conns) > n, 3))
+    time.sleep(0.6)
+    check('a repeat and the release without a connection: nothing is sent later', len(steps()) == 2)
+    fresh()
+    hold(1, release=False)
+    n = cut()
+    wait_for(lambda: len(k.srv.conns) > n, 3)
+    time.sleep(0.5)
+    tell('repeat')
+    time.sleep(0.3)
+    check('the hold does not go on on the new one', len(steps()) == 2)
+    tell('release')
+    fresh()
+    hold(2)
+    time.sleep(0.3)
+    check('a new press does', steps() == ['increment'] * 3)
+
+    print('[*] two Kodis')
+    fresh()
+    for a in ['press'] + ['repeat'] * 4 + ['release']:
+        tell(a)
+        tell(a, 'VolumeDown', '9')
+        time.sleep(0.14)
+    time.sleep(0.3)
+    check('both held at the same time, one up and one down', steps() == ['increment'] * 5 and steps(k2) == ['decrement'] * 5)
+    fresh()
+    tell('press')
+    hold(1, i='9')
+    tell('repeat')
+    time.sleep(0.3)
+    check('the release of one does not end the other', len(steps()) == 2 and len(steps(k2)) == 2)
+    tell('release')
+    fresh()
+    s = Slowly(k, None)
+    tell('press')
+    hold(4, i='9')
+    time.sleep(0.3)
+    check('one that does not answer does not hold up the other', len(s.came) == 1 and len(steps(k2)) == 5)
+    tell('release')
+    s.end()
 
 
 LOADING = 4.0  # -DLOADING_MS
@@ -1055,7 +1263,7 @@ def part_scroll():
     tell('release')
 
     print('[*] the other keys')
-    for c in ('Select', 'Back', 'PlayPause', 'VolumeUp', 'Info'):
+    for c in ('Select', 'Back', 'PlayPause', 'Mute', 'Info'):  # a volume key goes on: see part_sound
         k.keys.clear()
         hold(0.5, command=c)
         check('%s: once' % c, len(k.keys) == 1)

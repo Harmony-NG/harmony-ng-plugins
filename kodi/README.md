@@ -32,6 +32,8 @@ The 22 commands of the Kodi template, with the same names, methods and parameter
 
 **Hold an arrow to scroll.** In lists, Kodi scrolls faster the longer you hold it, and stops when you let go.
 
+**Hold a volume key** to keep changing the volume. It stops when you let go.
+
 HTTP and Bluetooth are not in this plugin: those are the Hub's own transports, and the Kodi device template has
 them.
 

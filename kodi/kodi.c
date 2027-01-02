@@ -169,6 +169,7 @@ typedef struct {
     int scroll, scroll_msg;           /* the arrow that is down: its place in s_key + 1, 0 none; its message on the way */
     uint64_t scroll_from, scroll_to;  /* since when it is down; held until then, 0: not held, or not yet */
     uint64_t scroll_at, scroll_sent;  /* the next message, the last one */
+    int vol_key;                      /* the volume key that is down: its place in s_key + 1, 0 none */
     int can;                          /* canshutdown, as this connection's Kodi said */
     int down, net;                    /* DOWN_*; net: the router answered in this check */
     unsigned gen;                     /* the number of this shutdown: an answer to an older check never fits */
@@ -185,6 +186,7 @@ typedef struct {
 typedef struct {
     char id[32], dev[64], host[64];
     int port, key, msg;
+    int step;                         /* of a held volume key, not its press */
     uint64_t sent, until;
 } job_t;
 
@@ -447,6 +449,7 @@ static void off(dev_t_ *d) {
     d->msg = d->again = d->tries = 0;
     d->play_at = d->read_at = d->key_at = d->saver_at = d->load_at = d->av_at = 0;
     d->key_wait = d->saver = d->saver_next = 0;
+    d->vol_key = 0;
     scroll_end(d);
 }
 
@@ -1076,7 +1079,7 @@ static void jobs_late(uint64_t now) {
         int n = s_njob;
         for (int i = 0; i < s_ndev; i++) { /* not a word since the key: that connection is dead */
             dev_t_ *d = &s_dev[i];
-            if (job_of(j, &d->c)) d->key_wait = 0; /* not answered: it proves nothing */
+            if (job_of(j, &d->c)) d->key_wait = d->vol_key = 0; /* not answered: it proves nothing, and a hold ends */
             if (j->msg && d->st == ST_READY && job_of(j, &d->c) && d->ws.last_rx_ms < j->sent) {
                 lost(d, "Kodi does not answer any more");
                 break;
@@ -1224,6 +1227,22 @@ static void power_event(const char *buf) {
     }
 }
 
+/* A volume key is let go, or another key came: a step that was not sent yet is dropped */
+static void vol_end(dev_t_ *d) {
+    d->vol_key = 0;
+    for (int i = s_njob - 1; i >= 0; i--)
+        if (s_job[i].step && !s_job[i].msg && strcmp(s_job[i].dev, d->c.id) == 0) job_end(i, 1, NULL);
+}
+
+/* A held volume key: does this word of the Hub make a step? Only while nothing else waits for this Kodi, and never
+ * without a connection: no step is left to send after the release. */
+static int vol_step(const dev_t_ *d, const plg_msg_t *m, int key, int port) {
+    if (!m->is_repeat || m->stale || d->vol_key != key + 1 || d->st != ST_READY || s_njob == MAX_JOBS) return 0;
+    if (m->host[0] && (strcmp(m->host, d->c.host) != 0 || port != d->c.port)) return 0; /* its address was changed just now */
+    for (int i = 0; i < s_njob; i++) if (strcmp(s_job[i].dev, d->c.id) == 0) return 0;
+    return 1;
+}
+
 static void handle(const char *buf) {
     char event[32];
     plg_msg_t m;
@@ -1243,19 +1262,25 @@ static void handle(const char *buf) {
         plg_reply(s_sock, &m, 0, "the plugin has no such command");
         return;
     }
-    if (!plg_once(&m)) { /* each press counts once, but a held arrow scrolls */
+    int port = (int)plg_json_num(buf, "port", 9090, 1, 65535), step = 0;
+    if (!plg_once(&m)) { /* each press counts once, but a held arrow scrolls, and a held volume key goes on */
         for (int i = 0; i < s_ndev; i++) {
             dev_t_ *d = &s_dev[i];
-            if (refresh || strcmp(d->c.id, m.device_id) != 0 || d->scroll != key + 1) continue;
+            if (refresh || strcmp(d->c.id, m.device_id) != 0) continue;
+            if (m.is_release && d->vol_key == key + 1) vol_end(d);
+            if (vol_step(d, &m, key, port)) step = 1;
+            if (d->scroll != key + 1) continue;
             if (m.is_release) scroll_end(d);
             else if (m.is_repeat && !m.stale) d->scroll_to = plg_mono_ms() + SCROLL_END_MS;
         }
-        plg_reply(s_sock, &m, 1, NULL);
-        return;
+        if (!step) {
+            plg_reply(s_sock, &m, 1, NULL);
+            return;
+        }
     }
     uint64_t now = plg_mono_ms();
-    int port = (int)plg_json_num(buf, "port", 9090, 1, 65535);
     dev_t_ *d = dev_for(&m, port);
+    if (d && !refresh && !step) vol_end(d);
     if (!d || s_njob == MAX_JOBS || now < d->stay) {
         plg_reply(s_sock, &m, 0, !d ? "the device needs Kodi's address, or there are too many" : now < d->stay ? d->why : "too many keys at once");
         return;
@@ -1267,6 +1292,7 @@ static void handle(const char *buf) {
             d->scroll = key + 1;
             d->scroll_from = d->scroll_at = now;
         }
+        if (m.is_press && key_sound(key) == 1) d->vol_key = key + 1;
     }
     if (refresh) {
         held_end(0, "asked again");
@@ -1282,6 +1308,7 @@ static void handle(const char *buf) {
     memcpy(j->host, m.host[0] ? m.host : d->c.host, sizeof(j->host));
     j->port = m.host[0] ? port : d->c.port;
     j->key = key;
+    j->step = step;
     j->until = now + JOB_MS;
 }
 
