@@ -1488,11 +1488,15 @@ static tquad_t *dev_add(const char *id) {
     return d;
 }
 
-static void dev_from_file(const tquad_t *t) {
+static int dev_from_file(const tquad_t *t) {
     tquad_t *d = dev_find(t->device_id);
-    if (!d && !(d = dev_add(t->device_id))) {
-        printf("[-] " ID ": more than %d devices, %s left out\n", MAX_DEVS, t->device_id);
-        return;
+    if (!d) {
+        if (s_ndevs >= MAX_DEVS) {
+            printf("[-] " ID ": more than %d devices, %s left out\n", MAX_DEVS, t->device_id);
+            return 0;
+        }
+        d = dev_add(t->device_id);
+        if (!d) return -1;
     }
     if (strcmp(d->host, t->host) != 0 || d->port != t->port) {
         if (d->sock >= 0 || d->nops) dev_close(d, "address changed");
@@ -1506,11 +1510,12 @@ static void dev_from_file(const tquad_t *t) {
     d->state_plugin = t->state_plugin;
     d->from_file = d->seen = 1;
     s_dirty = 1;
+    return 0;
 }
 
 static int parse_devices(jcur *j) {
     tquad_t *found = tmp_alloc(MAX_DEVS * sizeof(*found));
-    if (!found) return -1;
+    if (!found) return -2;
     int n = 0;
     j_ws(j);
     if (*j->p != '{') { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
@@ -1529,7 +1534,7 @@ static int parse_devices(jcur *j) {
             if (*j->p == ']') j->p++;
             else {
                 tquad_t *t = tmp_alloc(sizeof(*t));
-                if (!t) { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
+                if (!t) { tmp_free(found, MAX_DEVS * sizeof(*found)); return -2; }
                 for (;;) {
                     int r = parse_device(j, t);
                     if (r < 0) { tmp_free(t, sizeof(*t)); tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
@@ -1549,16 +1554,24 @@ static int parse_devices(jcur *j) {
         j->p++;
         if (c == '}') break;
     }
+    int oom = 0;
     for (int i = 0; i < s_ndevs; i++) s_devs[i].seen = 0;
-    for (int i = 0; i < n; i++) dev_from_file(&found[i]);
+    for (int i = 0; i < n; i++) if (dev_from_file(&found[i]) < 0) oom = 1;
     tmp_free(found, MAX_DEVS * sizeof(*found));
+    int old_ndevs = s_ndevs;
     for (int i = s_ndevs - 1; i >= 0; i--) {
         if (!s_devs[i].from_file || s_devs[i].seen) continue;
         dev_close(&s_devs[i], "device removed");
         s_devs[i] = s_devs[--s_ndevs];
     }
-    if (!s_ndevs) { free(s_devs); s_devs = NULL; }
-    return 0;
+    if (!s_ndevs) {
+        free(s_devs);
+        s_devs = NULL;
+    } else if (s_ndevs < old_ndevs) {
+        tquad_t *shrunk = realloc(s_devs, (size_t)s_ndevs * sizeof(*s_devs));
+        if (shrunk) s_devs = shrunk;
+    }
+    return oom ? -2 : 0;
 }
 
 /* Every device of this plugin (HARMONY_DEVICES_FILE in tests). Skipped while the file is unchanged. */
@@ -1585,9 +1598,12 @@ static void load_devices(void) {
     if (!buf) return;
     buf[n] = '\0';
     jcur j = {buf};
-    if (parse_devices(&j) == 0) {
+    int prc = parse_devices(&j);
+    if (prc == 0) {
         seen = st;
         bad = 0;
+    } else if (prc == -2) {
+        if (!bad++) printf("[-] " ID ": out of memory reading %s\n", path);
     } else if (!bad++) printf("[-] " ID ": %s is not a valid devices file\n", path);
     free(buf);
 }
