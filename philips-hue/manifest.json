@@ -18,7 +18,7 @@
     "timeout_s": 30,
     "title": "Pair Philips Hue Bridge",
     "button_label": "Pair with Bridge",
-    "host_label": "Hue Bridge IP Address",
+    "host_label": "Hue Bridge IPv4 Address or Hostname",
     "instructions": "Press the round link button on top of your Philips Hue Bridge, then press Pair with Bridge (or press it within 30 seconds after starting pairing)."
   },
   "device_definition": {
@@ -27,7 +27,7 @@
     "config_fields": [
       {
         "key": "host",
-        "label": "Hue Bridge IP Address or Hostname",
+        "label": "Hue Bridge IPv4 Address or Hostname",
         "type": "string",
         "placeholder": "192.168.1.50"
       },
@@ -39,9 +39,9 @@
       },
       {
         "key": "use_tls",
-        "label": "Use HTTPS/TLS (auto-enabled on port 443)",
+        "label": "Use HTTPS/TLS (always enabled on port 443)",
         "type": "boolean",
-        "default": false
+        "default": true
       },
       {
         "key": "target_type",

@@ -16,9 +16,9 @@ If a bridge's TLS certificate changes, connections are refused until the old `pi
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `host` | string | — | Hue Bridge IP address or hostname |
+| `host` | string | — | Hue Bridge IPv4 address or hostname (max 63 chars; IPv4 only) |
 | `port` | number | `443` | Bridge port (`443` for HTTPS, `80` for HTTP) |
-| `use_tls` | boolean | `false` | Enable HTTPS/TLS (automatically enabled when `port == 443`) |
+| `use_tls` | boolean | `true` | Enable HTTPS/TLS (always enabled when `port == 443`; explicit `false` uses HTTP on non-443 ports; omitted on non-443 ports defaults to HTTP) |
 | `target_type` | string | `"light"` | Target type: `"light"` or `"group"` |
 | `target_id` | string | `"1"` | Light or group ID (`"0"` with `"group"` targets all lights) |
 | `app_key` | string | — | Optional app key override (leave empty to use the paired key) |
@@ -41,9 +41,9 @@ If a bridge's TLS certificate changes, connections are refused until the old `pi
 ### Optional Commands
 - `ColorTempWarm` (2700 K / 370 mireds)
 - `ColorTempNeutral` (4000 K / 250 mireds)
-- `ColorTempCool` (6500 K / 153 mireds)
+- `ColorTempCool` (6500 K / 154 mireds)
 - `ColorloopOn` / `ColorloopOff`
 
 ## State Reporting
 
-The plugin reads the Hub device list via `GET /api/inventory`, refreshes immediately on `config_changed` events covering `"devices"`, and polls each device with `stateSource: "plugin"` to report `available` and `power` (`on`/`off`).
+The plugin reads the Hub device list via `GET /api/inventory` (up to 16 tracked devices), refreshes immediately on `config_changed` events covering `"devices"`, and polls each device with `stateSource: "plugin"` to report `available`, `power` (`on`/`off`/`unknown`), `level` (`0.0000`–`1.0000`), `color_temp` (`0.0000`–`1.0000` for 2000–6500 K when in `ct` mode), and `hue` (`0.0000`–`1.0000` when in `hs`/`xy` mode).
