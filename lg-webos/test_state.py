@@ -286,6 +286,7 @@ def device(i, host=HOST, source='plugin', inputs=None):
 
 
 reports = []  # (time, the datagram)
+replies = []  # plg_reply / plg_setup_reply datagrams
 
 
 def hub_read():
@@ -293,6 +294,18 @@ def hub_read():
         m = json.loads(hub.recv(8192))
         if 'reporter' in m:
             reports.append((time.monotonic(), m))
+        elif 'id' in m:
+            replies.append(m)
+
+
+def send_raw(p, obj):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    s.sendto(json.dumps(obj).encode(), p.sock)
+    s.close()
+
+
+def wait_reply(rid, timeout=3.0):
+    return wait_for(lambda: next((r for r in list(replies) if r.get('id') == rid), None), timeout)
 
 
 os.makedirs(WORK, exist_ok=True)
@@ -637,7 +650,8 @@ def test_volume():
         for v in (0, 1, 2, 3, 2, 1, 0):
             tv.say_volume(vol(v, 'external_arc'))
             time.sleep(0.3)
-        check('G4 external_arc (Theatre Quad), its counter 0 to 3: not known', ok and vol_now(None) and set(volumes(t)) == {None})
+        check('G4 external_arc (Theatre Quad), its counter 0 to 3: not known',
+              ok and vol_now(None) and set(volumes(t)) == {None} and reports[-1][1]['states'][0]['muted'] is None)
         check('the power stays on', set(powers(t)) == {'on'})
         t = time.monotonic()
         time.sleep(2.5)
@@ -733,6 +747,70 @@ def test_volume():
         gaps = [b[0] - a[0] for a, b in zip(reports, reports[1:])]
         check('never two reports within a second (%.2f s)' % min(gaps), min(gaps) >= 1.0)
         check('the app: one subscription for each connection', len(tv.asubs) == len(tv.subs) and len(tv.listed) == len(tv.subs))
+
+        # ---- setup RPC, command_sent filtering, and plg_reply
+        replies.clear()
+        tv.say_volume(old(42))
+        vol_now(0.42)
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'get_config', 'request_id': 's1'})
+        r = wait_reply('s1')
+        check('setup get_config ok', r and r.get('ok') is True and 'message' in r.get('data', {}))
+
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'status', 'request_id': 's2', 'params': {}})
+        r = wait_reply('s2')
+        check('setup status preserves >15 B scenario and omits device_config',
+              r and r.get('ok') is True and 'soundOutput: mastervolume_tv_speaker' in r['data']['message']
+              and 'device_config' not in r['data'])
+
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'status', 'request_id': 's3',
+                     'params': {'host': '192.0.2.5'}})
+        r = wait_reply('s3')
+        check('setup status for another host does not leak s_live',
+              r and r.get('ok') is True and 'live: not monitored' in r['data']['message']
+              and 'power: unknown' in r['data']['message'] and 'mastervolume_tv_speaker' not in r['data']['message'])
+
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'list_inputs', 'request_id': 's4',
+                     'params': {'host': '192.0.2.5'}})
+        r = wait_reply('s4')
+        check('setup list_inputs for another host returns no cached inputs',
+              r and r.get('ok') is True and 'No external input list cached' in r['data']['message'])
+
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'apply_config', 'request_id': 's5',
+                     'params': {'host': HOST, 'mac': 'aa-bb-cc-dd-ee-ff'}})
+        r = wait_reply('s5')
+        check('setup apply_config normalizes MAC and emits device_config',
+              r and r.get('ok') is True and r['data']['device_config'] == {'host': HOST, 'mac': 'AA:BB:CC:DD:EE:FF'})
+
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'apply_config', 'request_id': 's6',
+                     'params': {'host': HOST, 'mac': 'not-a-mac'}})
+        r = wait_reply('s6')
+        check('setup apply_config rejects invalid MAC', r and r.get('ok') is False)
+
+        send_raw(p, {'plugin_id': 'lg-webos', 'command': 'setup', 'action': 'apply_config', 'request_id': 's7',
+                     'params': {}, 'host': '192.0.2.99', 'mac': '11:22:33:44:55:66'})
+        r = wait_reply('s7')
+        check('setup params parsing does not leak trailing outer keys',
+              r and r.get('ok') is True and r['data']['values']['host'] == HOST and r['data']['values']['mac'] == '')
+
+        pr_n, ar_n = len(tv.reads), len(tv.areads)
+        send_raw(p, {'event': 'command_sent', 'device': 'other', 'power': 'on', 'input': 'HDMI 1'})
+        time.sleep(0.3)
+        check('command_sent for another device is ignored', len(tv.reads) == pr_n and len(tv.areads) == ar_n)
+        send_raw(p, {'event': 'command_sent', 'device': 'avr', 'linkedTo': ['1'], 'power': 'on', 'input': 'HDMI 1'})
+        check('command_sent linkedTo refreshes power only',
+              wait_for(lambda: len(tv.reads) == pr_n + 1, 2) and len(tv.areads) == ar_n)
+        send_raw(p, {'event': 'command_sent', 'device': '1', 'input': 'HDMI 1'})
+        check('command_sent for matching device refreshes app', wait_for(lambda: len(tv.areads) == ar_n + 1, 2))
+
+        p.send('Home', id='r_nohost')
+        r = wait_reply('r_nohost')
+        check('missing host replies ok: false', r and r.get('ok') is False)
+        p.send('Connect', id='r_conn', config=cfg)
+        r = wait_reply('r_conn')
+        check('Connect replies ok: true', r and r.get('ok') is True)
+        p.send('Disconnect', id='r_disc', config=cfg)
+        r = wait_reply('r_disc')
+        check('Disconnect replies ok: true', r and r.get('ok') is True)
     finally:
         rc = p.stop()
     check('stops on SIGTERM', rc == 0)
