@@ -1096,10 +1096,13 @@ int main(int argc, char **argv) {
                 handle(buf);
             }
         }
-        if (p[2].fd >= 0 && s_inv && s_inv->fd == p[2].fd && inv_step(s_inv, p[2].revents, inv_device)) {
-            inv_done();
-            free(s_inv);
-            s_inv = NULL;
+        if (p[2].fd >= 0 && s_inv && s_inv->fd == p[2].fd) {
+            if (inv_step(s_inv, p[2].revents, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                if (s_inv_next) s_inv_next = s_inv->next;
+                free(s_found); s_found = NULL;
+                free(s_inv); s_inv = NULL;
+            }
         }
     }
     if (s_fd >= 0) close(s_fd);
