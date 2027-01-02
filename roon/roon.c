@@ -14,6 +14,13 @@
 #include "../common/plugin.h"
 #include "../common/ws.h"
 #include "../common/hub_devices.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "roon"
 #define VERSION "0.3.4"
@@ -104,7 +111,8 @@ static int s_req;             /* last request id */
 static int s_info_req, s_reg_req, s_sub_req, s_get_req;
 static char s_core[80], s_core_name[80], s_core_version[64];
 static char s_names[300];     /* the zones Roon has, for the Check button */
-static char s_in[131072];     /* one message; a longer one is cut, and what was cut is not used */
+#define IN_CAP 131072 /* one message; a longer one is cut, and what was cut is not used */
+static char *s_in;    /* allocated while connected */
 
 static int s_sock = -1;       /* the plugin's datagram socket, for the answers to commands */
 static int s_state_on, s_dirty;
@@ -219,6 +227,8 @@ static void asks_drop(const char *why);
 static void disconnect(const char *why) {
     if (s_st != ST_OFF) printf("[-] " ID ": %s\n", why);
     ws_close(&s_ws);
+    tmp_free(s_in, IN_CAP);
+    s_in = NULL;
     uint64_t now = plg_mono_ms();
     s_ping_at = 0;
     if (s_st == ST_READY) s_away_at = now + AWAY_MS;
@@ -265,10 +275,12 @@ static void do_connect(void) {
     /* Connect to the address found here: ws_connect() given the name would look it up again in
      * this process, and that lookup can block (plain ws, so no TLS name to check) */
     char ip[16];
-    int found = plg_lookup(s_srv.host, ip, LOOKUP_MS) == 0;
+    if (!s_in) s_in = tmp_alloc(IN_CAP);
+    int found = s_in && plg_lookup(s_srv.host, ip, LOOKUP_MS) == 0;
     if (!found || ws_connect(&s_ws, ip, s_srv.port, "/api", NULL, NULL, NET_TIMEOUT_MS) != 0) {
         char m[200];
-        if (found) snprintf(m, sizeof(m), "No Roon Server at %s:%d", s_srv.host, s_srv.port);
+        if (!s_in) snprintf(m, sizeof(m), "Out of memory");
+        else if (found) snprintf(m, sizeof(m), "No Roon Server at %s:%d", s_srv.host, s_srv.port);
         else snprintf(m, sizeof(m), "The Hub cannot look up the name '%s' (quickly enough): set the server's IP address", s_srv.host);
         if (!s_said_away) printf("[-] " ID ": %s\n", m); /* once, not at every try */
         s_said_away = 1;
@@ -720,13 +732,14 @@ static int cfg_server(const char *buf, server_t *srv) {
 
 /* ---- The Hub's device list: the server to keep a connection to, the devices to report ---- */
 
-static inv_t s_inv = {.fd = -1};
-static dev_t_ s_found[MAX_DEVS]; /* the devices of the list being read */
+static inv_t *s_inv;
+static uint64_t s_inv_next;
+static dev_t_ *s_found; /* the devices of the list being read */
 static int s_nfound;
 
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
-    if (s_nfound == MAX_DEVS) return;
+    if (!s_found || s_nfound == MAX_DEVS) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
     dev_t_ *d = &s_found[s_nfound];
@@ -740,8 +753,11 @@ static void inv_device(const char *dev, const char *cfg) {
 }
 
 static void inv_done(void) {
+    if (!s_found) return;
     if (s_nfound != s_ndev || memcmp(s_dev, s_found, sizeof(dev_t_) * (size_t)s_ndev) != 0) s_dirty = 1;
     memcpy(s_dev, s_found, sizeof(s_dev));
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
+    s_found = NULL;
     act_stale();
     s_ndev = s_nfound;
     /* the server in use stays while a device has it */
@@ -782,7 +798,7 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
     char want[128];
     plg_json_str(buf, "zone", want, sizeof(want));
     if (cfg_server(buf, &srv) != 0 || !want[0]) return "the device needs a server address and a zone";
-    if (!same_server(&srv, &s_srv)) s_inv.next = 0; /* the settings changed: the reports need them too */
+    if (!same_server(&srv, &s_srv)) s_inv_next = 0; /* the settings changed: the reports need them too */
     use_server(&srv);
     int i = zone_get(follow(want));
     if (i < 0) return "more zones than the plugin has room for";
@@ -848,7 +864,7 @@ static void handle(const char *buf) {
     if (plg_streq(m.action, "start_pair")) { /* the Check button */
         s_pair_until = plg_mono_ms() + PAIR_MS;
         s_pair_check = 1; /* once the device list was read: the settings may be a moment old */
-        s_inv.next = 0;
+        s_inv_next = 0;
         return;
     }
     const char *why = run_command(buf, &m);
@@ -901,9 +917,19 @@ static void read_new_zones(void) {
 static int work(int fd) {
     uint64_t now = plg_mono_ms();
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
-    if (s_inv.fd < 0 && now >= s_inv.next) {
+    if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         s_nfound = 0;
-        inv_start(&s_inv);
+        if (!s_found) s_found = tmp_alloc(MAX_DEVS * sizeof(*s_found));
+        if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
+        if (s_found && s_inv) {
+            inv_start(s_inv);
+            s_inv_next = s_inv->next;
+            if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL; }
+        } else {
+            tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
+            s_inv_next = now + 5000;
+        }
     }
     if (s_pair_until && now >= s_pair_until)
         pair_end(0, s_st == ST_WAIT ? "Roon has not allowed this Hub yet: " ENABLE ", then check again" : "No answer from Roon");
@@ -930,7 +956,7 @@ static int work(int fd) {
 
     now = plg_mono_ms();
     int timeout = -1;
-    sooner(&timeout, s_inv.fd >= 0 ? s_inv.deadline : s_inv.next, now);
+    sooner(&timeout, s_inv && s_inv->fd >= 0 ? s_inv->deadline : s_inv_next, now);
     int reports = 0;
     for (int i = 0; i < s_ndev; i++) reports |= s_dev[i].report;
     static int reported_some; /* after the last device goes: one empty report */
@@ -966,13 +992,19 @@ int main(int argc, char **argv) {
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
     s_sock = fd;
-    static char buf[8192];
+    char *buf = tmp_alloc(8192);
+    if (!buf) {
+        printf("[-] " ID ": Out of memory\n");
+        close(fd);
+        unlink(path);
+        return 1;
+    }
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
         int timeout = work(fd);
         struct pollfd p[3] = {{.fd = fd, .events = POLLIN}, {.fd = s_ws.fd, .events = POLLIN},
-                              {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+                              {.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT}};
         int r = poll(p, 3, timeout);
         if (r < 0) {
             if (errno == EINTR) continue;
@@ -981,21 +1013,32 @@ int main(int argc, char **argv) {
         }
         if (p[0].revents & POLLIN) {
             ssize_t n;
-            while ((n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
+            while ((n = recv(fd, buf, 8192 - 1, MSG_DONTWAIT)) >= 0) {
                 buf[n] = '\0';
                 handle(buf);
             }
         }
-        if (p[2].fd >= 0 && s_inv.fd == p[2].fd && inv_step(&s_inv, p[2].revents, inv_device)) inv_done();
-        if (p[1].fd >= 0 && s_ws.fd == p[1].fd && p[1].revents) { /* handle() may have closed it */
-            int n = ws_recv(&s_ws, s_in, sizeof(s_in));
+        if (p[2].fd >= 0 && s_inv && s_inv->fd == p[2].fd) {
+            if (inv_step(s_inv, p[2].revents, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                if (s_inv_next) s_inv_next = s_inv->next;
+                tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            }
+        }
+        if (p[1].fd >= 0 && s_ws.fd == p[1].fd && p[1].revents && s_in) { /* handle() may have closed it */
+            int n = ws_recv(&s_ws, s_in, IN_CAP);
             if (n < 0) lost("Roon closed the connection");
-            else if (n >= (int)sizeof(s_in) - 1) printf("[-] " ID ": a message from Roon is too long, not used\n");
+            else if (n >= IN_CAP - 1) printf("[-] " ID ": a message from Roon is too long, not used\n");
             else if (n > 0) on_message(s_in, (size_t)n);
         }
     }
     ws_close(&s_ws);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    tmp_free(s_in, IN_CAP);
+    tmp_free(buf, 8192);
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    tmp_free(s_inv, sizeof(*s_inv));
     close(fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");
