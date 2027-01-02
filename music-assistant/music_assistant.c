@@ -936,7 +936,11 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     s_sock = fd;
     char *buf = tmp_alloc(8192);
-    if (!buf) return 1;
+    if (!buf) {
+        close(fd);
+        unlink(path);
+        return 1;
+    }
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
@@ -957,9 +961,10 @@ int main(int argc, char **argv) {
             }
         }
         if (p[2].fd >= 0 && s_inv && s_inv->fd == p[2].fd) {
-            if (inv_step(s_inv, p[2].revents, inv_device)) inv_done();
+            int done = inv_step(s_inv, p[2].revents, inv_device);
+            if (done) inv_done();
             if (s_inv->fd < 0) {
-                if (s_inv_next) s_inv_next = s_inv->next;
+                if (!done || s_inv_next) s_inv_next = s_inv->next;
                 tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
                 tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
