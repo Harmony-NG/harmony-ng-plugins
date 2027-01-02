@@ -39,6 +39,7 @@ class FakeHubApi:
         self.lock = threading.Lock()
         self.devices = []
         self.mqtt = {'connected': True, 'v2': True, 'baseTopic': 'harmony', 'broker': '127.0.0.1', 'port': 1883}
+        self.capabilities = []
         self.status_code = 200
         self.inv_hits = 0
         self.status_hits = 0
@@ -62,7 +63,7 @@ class FakeHubApi:
                     with api.lock:
                         api.status_hits += 1
                         code = api.status_code
-                        body = json.dumps({'ok': True, 'mqtt': api.mqtt}).encode() if code == 200 else b'{}'
+                        body = json.dumps({'ok': True, 'capabilities': api.capabilities, 'mqtt': api.mqtt}).encode() if code == 200 else b'{}'
                     self.send_response(code)
                     self.send_header('Content-Type', 'application/json')
                     self.send_header('Content-Length', str(len(body)))
@@ -85,6 +86,10 @@ class FakeHubApi:
         with self.lock:
             self.mqtt.update(kw)
 
+    def set_capabilities(self, caps):
+        with self.lock:
+            self.capabilities = list(caps)
+
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
@@ -95,6 +100,7 @@ class MqttHub(Hub):
 
     def __init__(self, *args, **kw):
         self.publishes = []
+        self.sub_ops = []
         super().__init__(*args, **kw)
 
     def read(self, timeout=0.0):
@@ -109,6 +115,9 @@ class MqttHub(Hub):
             msg = None
         if isinstance(msg, dict) and msg.get('action') == 'mqtt_publish':
             self.publishes.append(msg)
+            return msg
+        if isinstance(msg, dict) and msg.get('action') in ('mqtt_subscribe', 'mqtt_unsubscribe', 'mqtt_unsubscribe_all'):
+            self.sub_ops.append(msg)
             return msg
         self.answers.append(msg if isinstance(msg, dict) else {'not a JSON object': data})
         return self.answers[-1]
@@ -388,6 +397,111 @@ def main():
                 hub.event('config_changed', {'files': ['devices']})
                 st32 = wait_state(hub, lambda s: len(s) == 32, timeout=3.0)
                 check('reports all 32 devices without dropping any', st32 is not None and len(st32) == 32)
+                check('legacy Hub without plugin_mqtt_subscribe sends no mqtt_subscribe',
+                      not any(op['action'] == 'mqtt_subscribe' for op in hub.sub_ops))
+            finally:
+                hub.stop()
+
+        # 3. Subscribe-forward IPC (capability plugin_mqtt_subscribe, PR #1502)
+        print('[*] Subscribe-forward IPC: live confirmed state, bridge/state, unsubscribe, >4KB event')
+        api.set_capabilities(['plugin_mqtt_subscribe'])
+        api.set_mqtt(connected=True, v2=True, baseTopic='harmony')
+        dev_a = {'base_topic': 'z2m', 'friendly_name': 'Desk Lamp', 'brightness_step': 10, 'transition': 0}
+        dev_b = {'base_topic': 'z2m', 'friendly_name': 'Floor Lamp', 'brightness_step': 10, 'transition': 0}
+        dev_c = {'base_topic': 'z2m2', 'friendly_name': 'Shade', 'transition': 0}
+        api.set_devices([
+            {'id': '1', 'plugin': 'zigbee2mqtt', 'stateSource': 'plugin', 'config': dev_a},
+            {'id': '2', 'plugin': 'zigbee2mqtt', 'stateSource': 'plugin', 'config': dev_b},
+            {'id': '3', 'plugin': 'zigbee2mqtt', 'stateSource': 'plugin', 'config': dev_c},
+        ])
+        with tempfile.TemporaryDirectory(prefix='hng_z2m_') as tmp:
+            hub = MqttHub(BIN, tmp, MANIFEST, dev_a)
+            try:
+                assert hub.started
+                want_subs = {'z2m/Desk Lamp', 'z2m/Floor Lamp', 'z2m2/Shade', 'z2m/bridge/state', 'z2m2/bridge/state'}
+                check('subscribes to device state topics and deduplicated bridge/state topics',
+                      wait_for(lambda: (hub.drain() or True) and
+                               {op['topic'] for op in hub.sub_ops if op['action'] == 'mqtt_subscribe'} == want_subs, 3.0))
+                sub_list = [op['topic'] for op in hub.sub_ops if op['action'] == 'mqtt_subscribe']
+                check('bridge/state subscribed once per unique base_topic',
+                      sub_list.count('z2m/bridge/state') == 1 and sub_list.count('z2m2/bridge/state') == 1)
+
+                # Before first mqtt_message, still reported as assumed
+                st = wait_state(hub, lambda s: len(s) == 3, timeout=3.0)
+                check('unconfirmed devices start assumed/unknown',
+                      st is not None and all(e.get('assumed') is True and e.get('power') == 'unknown' for e in st))
+
+                # Confirmed state via mqtt_message (color_temp)
+                hub.event('mqtt_message', {
+                    'topic': 'z2m/Desk Lamp',
+                    'payload': json.dumps({'state': 'ON', 'brightness': 127, 'color_mode': 'color_temp', 'color_temp': 250}),
+                    'retained': True,
+                })
+                st = wait_state(hub, lambda s: any(e['device'] == '1' and e.get('power') == 'on' for e in s), timeout=3.0)
+                d1 = next((e for e in (st or []) if e['device'] == '1'), {})
+                check('confirmed lamp drops assumed and reports on/level/color_temp',
+                      'assumed' not in d1 and d1.get('power') == 'on' and
+                      abs(d1.get('level', -1) - 0.5) < 0.01 and
+                      abs(d1.get('color_temp', -1) - ((4000 - 2000) / 4500.0)) < 0.01 and
+                      'hue' not in d1)
+
+                # color_mode=hs overrides color_temp even when color_temp is present
+                hub.event('mqtt_message', {
+                    'topic': 'z2m/Desk Lamp',
+                    'payload': json.dumps({'state': 'ON', 'color_mode': 'hs', 'color_temp': 250, 'color': {'hue': 180}}),
+                    'retained': False,
+                })
+                st = wait_state(hub, lambda s: any(e['device'] == '1' and 'hue' in e for e in s), timeout=3.0)
+                d1 = next((e for e in (st or []) if e['device'] == '1'), {})
+                check('color_mode=hs reports hue without color_temp',
+                      abs(d1.get('hue', -1) - 0.5) < 0.01 and 'color_temp' not in d1)
+
+                # Cover CLOSED -> power off, and >4KB event received intact
+                pad = 'x' * 4200
+                hub.event('mqtt_message', {
+                    'topic': 'z2m2/Shade',
+                    'payload': json.dumps({'pad': pad, 'state': 'CLOSED'}),
+                    'retained': False,
+                })
+                st = wait_state(hub, lambda s: any(e['device'] == '3' and e.get('power') == 'off' for e in s), timeout=3.0)
+                d3 = next((e for e in (st or []) if e['device'] == '3'), {})
+                check('large >4KB mqtt_message parsed intact (CLOSED -> off)',
+                      'assumed' not in d3 and d3.get('power') == 'off')
+
+                # bridge/state offline affects only z2m, not z2m2
+                hub.event('mqtt_message', {'topic': 'z2m/bridge/state', 'payload': 'offline', 'retained': True})
+                st = wait_state(hub, lambda s: any(e['device'] == '1' and e.get('available') is False for e in s), timeout=3.0)
+                by_id = {e['device']: e for e in (st or [])}
+                check('plain bridge/state offline marks only matching base_topic unavailable',
+                      by_id.get('1', {}).get('available') is False and
+                      by_id.get('2', {}).get('available') is False and
+                      by_id.get('3', {}).get('available') is True)
+
+                # JSON bridge/state online restores availability
+                hub.event('mqtt_message', {'topic': 'z2m/bridge/state', 'payload': '{"state":"online"}', 'retained': False})
+                st = wait_state(hub, lambda s: any(e['device'] == '1' and e.get('available') is True for e in s), timeout=3.0)
+                by_id = {e['device']: e for e in (st or [])}
+                check('JSON bridge/state online restores availability and confirmed power',
+                      by_id.get('1', {}).get('available') is True and by_id.get('1', {}).get('power') == 'on')
+
+                # config_changed removing dev_b unsubscribes Floor Lamp but keeps z2m/bridge/state
+                hub.sub_ops.clear()
+                api.set_devices([
+                    {'id': '1', 'plugin': 'zigbee2mqtt', 'stateSource': 'plugin', 'config': dev_a},
+                    {'id': '3', 'plugin': 'zigbee2mqtt', 'stateSource': 'plugin', 'config': dev_c},
+                ])
+                hub.event('config_changed', {'files': ['devices']})
+                check('removed device sends mqtt_unsubscribe and keeps shared bridge/state',
+                      wait_for(lambda: (hub.drain() or True) and
+                               any(op['action'] == 'mqtt_unsubscribe' and op['topic'] == 'z2m/Floor Lamp' for op in hub.sub_ops), 3.0) and
+                      not any(op['action'] == 'mqtt_unsubscribe' and op['topic'] == 'z2m/bridge/state' for op in hub.sub_ops))
+
+                # Clean shutdown sends mqtt_unsubscribe_all
+                hub.sub_ops.clear()
+                hub.stop()
+                hub.drain()
+                check('SIGTERM shutdown sends mqtt_unsubscribe_all',
+                      any(op['action'] == 'mqtt_unsubscribe_all' for op in hub.sub_ops))
             finally:
                 hub.stop()
     finally:
