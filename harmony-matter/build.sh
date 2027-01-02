@@ -2,13 +2,13 @@
 # Builds harmony-matter, a static Rust program, for one platform (build_plugins.sh calls it).
 #   PLATFORM=v4-time64 MATTER_TOOLCHAIN_BIN=<musl toolchain>/bin sh harmony-matter/build.sh <out file>
 # The Hub binary (v4-time64) uses no library of the Hub. It needs Bootlin's
-# mips32--musl--stable-2025.08-1 as the linker, and the nightly below, because Rust has no
+# mips32-musl toolchain as the linker, and a nightly (both in ../scripts/pins.txt), because Rust has no
 # prebuilt standard library for the Hub's CPU. The linux-* platforms need only stable Rust with
 # the platform's musl target (rustup target add).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
-NIGHTLY="${MATTER_NIGHTLY:-nightly-2026-12-01}"
+NIGHTLY=$(sh "$here/../scripts/pin.sh" harmony-matter-rust)
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/../build/harmony-matter}"
 cd "$here"
 case "$PLATFORM" in

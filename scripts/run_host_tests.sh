@@ -5,8 +5,8 @@
 #  - android-tv key names, app links and generated client certificate (test_android_tv.c)
 #  - android-tv against a fake TV over TLS (test_fake_tv.py: holds, releases owed to the TV,
 #    stale repeats, errors, a TV that does not ping, lost sessions, the device state reports)
-# Needs gcc, python3, openssl, and BearSSL sources in BEARSSL_DIR. Host BearSSL is built once
-# into $WORK/bearssl_host.
+# Needs gcc, python3, openssl, and for plugins with TLS the BearSSL sources in BEARSSL_DIR. Host BearSSL
+# is built once into $WORK/bearssl_host. ./build_and_test.sh <plugin> fetches what is missing.
 #
 # Without settings every test runs, one after the other. CI runs them on several machines at the
 # same time: HOST_GROUP=<1..HOST_GROUPS> HOST_GROUPS=<n> runs one group (scripts/host_groups.sh deals
@@ -21,10 +21,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 HOST_GROUP=${HOST_GROUP-}
 HOST_GROUPS=${HOST_GROUPS-}
-export PLUGINS="${PLUGINS-all}" # host_groups.sh deals only the tests of these
-for p in $PLUGINS; do
-    [ "$p" = all ] || [ -d "$ROOT/$p" ] || { echo "[!] PLUGINS: there is no plugin $p" >&2; exit 1; }
-done
+PLUGINS=$(sh "$ROOT/scripts/plugin_names.sh" ${PLUGINS-all})
+export PLUGINS # host_groups.sh deals only the tests of these
 case "$HOST_GROUP:$HOST_GROUPS" in
     :|rust:) ;;
     *) sh "$ROOT/scripts/host_groups.sh" "$HOST_GROUPS" "$HOST_GROUP" check ;; # refuses a wrong group
@@ -46,6 +44,7 @@ mine() {
 }
 
 bash "$ROOT/scripts/test_host_groups.sh"
+bash "$ROOT/scripts/test_plugin_names.sh"
 echo "[*] which plugins a change needs"
 python3 "$ROOT/scripts/test_changed_plugins.py"
 echo "[*] device templates (devices/*.json and devices/index.json)"
@@ -57,10 +56,14 @@ bash "$ROOT/scripts/test_publish_index.sh"
 python3 "$ROOT/scripts/test_publish_releases.py"
 echo "[*] BD Remote plugins (ps3-bd-remote input, ps3 output): one code space"
 python3 "$ROOT/scripts/check_bd_plugins.py" "$ROOT"
-: "${BEARSSL_DIR:?set BEARSSL_DIR to the BearSSL source tree}"
 WORK="${WORK:-$ROOT/build/host_tests}"
-LIB="$WORK/bearssl_host/libbearssl.a"
 mkdir -p "$WORK"
+# For the plugins with TLS. harmony-matter does not use it.
+LIB=""
+if [ "$HOST_GROUP" != rust ] && sh "$ROOT/scripts/needs_bearssl.sh" $PLUGINS; then
+    : "${BEARSSL_DIR:?set BEARSSL_DIR to the BearSSL source tree}"
+    LIB="$WORK/bearssl_host/libbearssl.a"
+fi
 
 if mine jmgo-n3-ultimate; then
     echo "[*] jmgo-n3-ultimate virtual-clock simulation"
@@ -76,8 +79,7 @@ if mine openwebif; then
     timeout 30 python3 "$ROOT/openwebif/test.py" "$WORK/openwebif"
 fi
 
-# harmony-matter does not use it
-if [ "$HOST_GROUP" != rust ] && [ -n "$PLUGINS" ] && [ ! -f "$LIB" ]; then
+if [ -n "$LIB" ] && [ ! "$LIB" -nt "$BEARSSL_DIR/src" ]; then
     echo "[*] Building BearSSL for the host..."
     mkdir -p "$WORK/bearssl_host/o"
     (cd "$BEARSSL_DIR" && find src -name '*.c' -print0 | OUT="$WORK/bearssl_host/o" xargs -0 -n 1 -P "$(nproc)" \
@@ -194,7 +196,7 @@ build_tv() {
     shift 3
     mine "$d/$t${PART:+:$PART}" || return 0
     echo "[*] $d against a fake device"
-    gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "$@" "$ROOT/$d/$src" "$LIB" -o "$WORK/$d"
+    gcc -Wall -Werror -I"$ROOT/common" ${LIB:+-I"$BEARSSL_DIR/inc"} "$@" "$ROOT/$d/$src" ${LIB:+"$LIB"} -o "$WORK/$d"
     rm -rf "$WORK/${d}_e2e"
     timeout 180 python3 "$ROOT/$d/$t" "$WORK/$d" "$WORK/${d}_e2e" || {
         echo "--- plugin log ---"; cat "$WORK/${d}_e2e/plugin.log"; exit 1; }
@@ -289,6 +291,33 @@ build_tv sonos-upnp sonos_upnp.c test_now_playing.py -DSONOS_TIMEOUT_MS=1000 '-D
     -DINVENTORY_MS=1500
 build_tv music-assistant music_assistant.c test_fake_ma.py -DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 \
     -DRETRY_MS=500 -DJOB_TTL_MS=2500 -DRESULT_TIMEOUT_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
+KODI=(-DHUB_API_PORT=18091 -DINVENTORY_MS=1000 -DGRACE_MS=3000 -DLEAVING_MS=2000 -DSILENT_MS=1500 -DPONG_MS=700 -DANSWER_MS=1500
+    -DCONNECT_MS=1500 -DSTABLE_MS=2000 -DRETRY_MS=200,400,800 -DEAGER_MS=200 -DEAGER_FOR_MS=2500 -DSTOP_MS=500 -DSTARTING_MS=2500 -DREAD_PLAYER_MS=3000 -DREAD_WIND_MS=600
+    -DLOADING_MS=4000 -DREPORT_MS=300 -DHEARTBEAT_MS=2000 -DPAIR_MS=4000 -g -fsanitize=address,undefined -fno-sanitize-recover=all)
+if mine kodi:self-check; then
+    echo "[*] kodi self-check"
+    gcc -Wall -Werror -Wno-unused-function -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$BEARSSL_DIR/inc" \
+        -I"$ROOT/common" "$ROOT/kodi/test_kodi.c" "$LIB" -o "$WORK/kodi_selfcheck"
+    (cd "$WORK" && ./kodi_selfcheck)
+fi
+PART=state build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=keys build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=scroll build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=sound build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=saver build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=joins build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=loading build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=config build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DINVENTORY_MS=1000/-DINVENTORY_MS=60000}"
+PART=shutdown build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DREPORT_MS=300/-DREPORT_MS=2000}" -DREPORT_SOON_MS=1100 \
+    -DSHUTDOWN_MS=2000 -DCHECK_MS=1000 -DSLOW_MS=2000 -DBACK_MS=1500 -include "$ROOT/kodi/test_net.h"
+PART=wakes build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DREPORT_MS=300/-DREPORT_MS=2000}" -DREPORT_SOON_MS=1100 \
+    -DSHUTDOWN_MS=2000 -DCHECK_MS=1000 -DBACK_MS=1500 -include "$ROOT/kodi/test_net.h"
+PART=slow build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]/-DREPORT_MS=300/-DREPORT_MS=2000}" -DREPORT_SOON_MS=1100 \
+    -DSHUTDOWN_MS=2000 -DCHECK_MS=1000 -DBACK_MS=1500 -DSLOW_MS=6000 -DRECHECK_MS=1000 -include "$ROOT/kodi/test_net.h"
+PART=races build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=leaving build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=outages build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}"
+PART=retry build_tv kodi kodi.c test_fake_kodi.py "${KODI[@]}" -include "$ROOT/kodi/test_tries.h"
 ROON=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRETRY_MS=500 -DJOB_TTL_MS=2500
     -DANSWER_MS=1500 -DQUIET_MS=2500 -DPAIR_MS=4000 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
 PART=keys build_tv roon roon.c test_fake_roon.py "${ROON[@]}"

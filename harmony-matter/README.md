@@ -105,8 +105,9 @@ differs from the C plugins in this repository:
   install that pulls files from the repository therefore does not work: upload the archive from
   `dist/`.
 
-`build.sh` lists what a Hub build needs: Bootlin's `mips32--musl--stable-2025.08-1` toolchain in
-`MATTER_TOOLCHAIN_BIN`, and the pinned nightly with `rust-src`, because Rust has no prebuilt
+`build.sh` lists what a Hub build needs: the `harmony-matter` toolchain of
+[`../scripts/pins.txt`](../scripts/pins.txt) in `MATTER_TOOLCHAIN_BIN` (`../scripts/get_toolchain.sh` fetches it),
+and the nightly named there with `rust-src`, because Rust has no prebuilt
 standard library for the Hub's CPU. The `linux-*` builds need stable Rust and `rustup target add`
 for the platform's musl target. `../build_plugins.sh` runs it when these are there, and leaves the
 plugin out with a note when they are not.
