@@ -322,7 +322,7 @@ done
 # 7. Package into dist/. The archives are reproducible (sorted names, no times or owners, modes
 # not taken from the umask: 0644/0755), so the same binaries always give the same SHA-256.
 mkdir -p "$PLUGINS_ROOT/dist"
-for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr epson-projector fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion mantelmount-udp oppo-bluray xbox $ONLY_SOME; do
+for p in jmgo-n3-ultimate openwebif roku-ecp ps5-wake switch2-wake wol sony-bravia sony-audio sony-bravia-theatre onkyo-eiscp yamaha-musiccast denon-avr epson-projector fire-tv android-adb samsung-tv samsung-soundbar lg-webos ps5-remote ps5-ava android-tv apple-tv sonos-upnp sky-q wiim eversolo weather wled music-assistant roon lyrion mantelmount-udp oppo-bluray xbox madvr $ONLY_SOME; do
     wants "$p" || continue
     echo "[*] Packaging $p..."
     # The manifest names the platform: the Hub refuses a plugin of another platform, or of none.

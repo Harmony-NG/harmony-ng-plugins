@@ -31,6 +31,10 @@ madVR Envy video processors with IP control (TCP port 44077).
 
 If you find this plugin useful, consider supporting development:
 
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-pink?style=for-the-badge&logo=github)](https://github.com/sponsors/mase1981)
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/meirmiyara)
+[![PayPal](https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/mmiyara)
+
 Your support helps maintain this plugin. Thank you!
 ---
 
@@ -46,11 +50,8 @@ One TCP connection carries text lines. The Envy answers each command with `OK` o
 
 ## Installation
 
-1. In the Hub's web app open **Settings -> Plugins -> Repositories**, paste `https://raw.githubusercontent.com/mase1981/hng-intg-list/main/repository.json` and add it.
-2. Open the **Marketplace** tab and install **madVR Envy**.
-3. Add a device with the plugin **madVR Envy** (device type `madvr`).
-
-Without the repository, download `madvr-v<version>-plugin-v4-time64.tar.gz` from the [**Releases**](https://github.com/mase1981/hng-intg-madvr/releases) page and upload it under **Settings -> Plugins -> Install another way**, with the SHA-256 from the `madvr.hash` file of the same release.
+1. In the Hub's web app go to **Settings -> Plugins** and install **madVR Envy** from the Marketplace.
+2. Add a device with the plugin **madVR Envy** (device type `madvr`).
 
 ## Configuration
 
@@ -161,4 +162,10 @@ MIT License - see the LICENSE file.
 ## Support & Community
 
 - **GitHub Issues**: [Report bugs and ask for features](https://github.com/mase1981/hng-intg-madvr/issues)
-- **Developer**: Meir Miyara
+- **Developer**: [Meir Miyara](https://www.linkedin.com/in/meirmiyara)
+
+---
+
+**Made with care for the Harmony-NG community**
+
+**Thank You**: Meir Miyara
