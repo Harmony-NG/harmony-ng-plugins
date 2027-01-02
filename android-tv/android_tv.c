@@ -17,11 +17,26 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <errno.h>
 
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
+
 #include "bearssl.h"
+static int is_input_cmd(const char *cmd);
+#define HUB_INPUTS is_input_cmd
 #include "hub_devices.h"
+#include "events.h"
 #include "wol.h"
+
+static int is_input_cmd(const char *cmd) {
+    return plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:") || plg_prefix(cmd, "HDMI") ||
+           plg_streq(cmd, "Input") || plg_streq(cmd, "TV Input");
+}
 
 #define ATV_PORT_CONTROL 6466
 #define ATV_PORT_PAIR    6467
@@ -441,6 +456,105 @@ static int parse_remote_start(const unsigned char *msg, size_t len) {
         }
     }
     return on;
+}
+
+static void atv_friendly_pkg(const char *pkg, const char *label, char *out, size_t out_sz) {
+    static const struct { const char *pkg, *name; } map[] = {
+        {"com.netflix.ninja", "Netflix"},
+        {"com.google.android.youtube.tv", "YouTube"},
+        {"com.amazon.amazonvideo.livingroom", "Prime Video"},
+        {"com.disney.disneyplus", "Disney+"},
+        {"com.spotify.tv.android", "Spotify"},
+        {"com.plexapp.android", "Plex"},
+        {"org.xbmc.kodi", "Kodi"},
+        {"com.google.android.tvlauncher", "Home"},
+        {"com.google.android.apps.tv.launcherx", "Home"},
+    };
+    if (pkg && pkg[0]) {
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+            if (plg_streq(pkg, map[i].pkg)) {
+                snprintf(out, out_sz, "%s", map[i].name);
+                return;
+            }
+        }
+    }
+    if (label && label[0]) {
+        snprintf(out, out_sz, "%.32s", label);
+        return;
+    }
+    if (pkg && pkg[0]) {
+        const char *dot = strrchr(pkg, '.');
+        snprintf(out, out_sz, "%.32s", dot && dot[1] ? dot + 1 : pkg);
+    } else {
+        out[0] = '\0';
+    }
+}
+
+/* Parse RemoteSetVolumeLevel (Field 50) and RemoteImeKeyInject (Field 20). */
+static void parse_remote_extra(const unsigned char *msg, size_t len,
+                               int *vol_out, int *muted_out,
+                               char *model_out, size_t model_sz,
+                               char *pkg_out, size_t pkg_sz,
+                               char *label_out, size_t label_sz) {
+    const unsigned char *end = msg + len, *data, *d2, *d3;
+    int field, wire;
+    uint64_t val;
+    while (msg < end) {
+        msg = read_field(msg, end, &field, &wire, &val, &data);
+        if (!msg) return;
+        if (field == 50 && wire == 2) {
+            uint64_t vmax = 0, vcur = 0;
+            int has_max = 0, muted = 0;
+            char model_tmp[64] = "";
+            int has_model = 0;
+            while (data < msg) {
+                data = read_field(data, msg, &field, &wire, &val, &d2);
+                if (!data) return;
+                if (field == 3 && wire == 2) {
+                    size_t n = (size_t)(data - d2);
+                    if (n >= sizeof(model_tmp)) n = sizeof(model_tmp) - 1;
+                    memcpy(model_tmp, d2, n);
+                    model_tmp[n] = '\0';
+                    has_model = 1;
+                } else if (field == 6 && wire == 0) {
+                    vmax = val;
+                    has_max = 1;
+                } else if (field == 7 && wire == 0) {
+                    vcur = val;
+                } else if (field == 8 && wire == 0) {
+                    muted = val != 0;
+                }
+            }
+            if (has_model && model_out && model_sz) snprintf(model_out, model_sz, "%s", model_tmp);
+            if (muted_out) *muted_out = muted;
+            if (vol_out && has_max && vmax > 0) {
+                if (vcur >= vmax) *vol_out = 100;
+                else if (vmax > UINT64_MAX / 100ULL) *vol_out = (int)(vcur / (vmax / 100ULL));
+                else *vol_out = (int)((vcur * 100ULL) / vmax);
+            }
+        } else if (field == 20 && wire == 2) {
+            while (data < msg) {
+                data = read_field(data, msg, &field, &wire, &val, &d2);
+                if (!data) return;
+                if (field != 1 || wire != 2) continue;
+                while (d2 < data) {
+                    d2 = read_field(d2, data, &field, &wire, &val, &d3);
+                    if (!d2) return;
+                    if (field == 10 && wire == 2 && label_out && label_sz) {
+                        size_t n = (size_t)(d2 - d3);
+                        if (n >= label_sz) n = label_sz - 1;
+                        memcpy(label_out, d3, n);
+                        label_out[n] = '\0';
+                    } else if (field == 12 && wire == 2 && pkg_out && pkg_sz) {
+                        size_t n = (size_t)(d2 - d3);
+                        if (n >= pkg_sz) n = pkg_sz - 1;
+                        memcpy(pkg_out, d3, n);
+                        pkg_out[n] = '\0';
+                    }
+                }
+            }
+        }
+    }
 }
 
 /* Build RemoteKeyInject (Field 10) */
@@ -946,11 +1060,15 @@ static const uint8_t s_remote_set_active[] = {
 };
 
 typedef struct {
-    int fd;
     br_ssl_client_context sc;
     br_sslio_context ioc;
     permissive_x509_context px509;
     unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
+} ctl_tls_t;
+
+typedef struct {
+    int fd;
+    ctl_tls_t *tls;
     char host[64];
     int connected;
     uint64_t connected_ms; /* when the session was ready */
@@ -958,6 +1076,11 @@ typedef struct {
     unsigned rx_msgs;      /* messages from the TV on this session, pings included */
     unsigned rx_pings;
     int power;             /* what the TV said on this session: 1 on, 0 in standby, -1 nothing yet */
+    int volume;            /* 0-100, -1 unknown */
+    int muted;             /* 0/1, -1 unknown */
+    char app[40];          /* friendly foreground app name */
+    char app_pkg[96];      /* raw foreground package name */
+    char model[64];        /* player_model from RemoteSetVolumeLevel */
 } ctl_session_t;
 
 static ctl_session_t s_ctl;
@@ -991,12 +1114,20 @@ static void ctl_disconnect(const char *why) {
     }
     s_up_sent.keycode = 0;
     if (s_ctl.connected || s_ctl.fd >= 0) {
-        br_ssl_engine_close(&s_ctl.sc.eng);
+        if (s_ctl.tls) br_ssl_engine_close(&s_ctl.tls->sc.eng);
         if (s_ctl.fd >= 0) close(s_ctl.fd);
         s_ctl.fd = -1;
         s_ctl.connected = 0;
         s_ctl.host[0] = '\0';
     }
+    s_ctl.power = -1;
+    s_ctl.volume = -1;
+    s_ctl.muted = -1;
+    s_ctl.app[0] = '\0';
+    s_ctl.app_pkg[0] = '\0';
+    s_ctl.model[0] = '\0';
+    tmp_free(s_ctl.tls, sizeof(*s_ctl.tls));
+    s_ctl.tls = NULL;
 }
 
 /* Why the session failed, after a failed read or write: the socket error (ETIMEDOUT = the TV
@@ -1005,11 +1136,11 @@ static const char *ctl_fail_reason(char *buf, size_t sz) {
     int so_err = 0;
     socklen_t slen = sizeof(so_err);
     if (s_ctl.fd >= 0) getsockopt(s_ctl.fd, SOL_SOCKET, SO_ERROR, &so_err, &slen);
-    int tls_err = br_ssl_engine_last_error(&s_ctl.sc.eng);
+    int tls_err = s_ctl.tls ? br_ssl_engine_last_error(&s_ctl.tls->sc.eng) : BR_ERR_OK;
     if (so_err || s_sock_err > 0) snprintf(buf, sz, "%s", strerror(so_err ? so_err : s_sock_err));
     else if (s_sock_err == 0) snprintf(buf, sz, "closed by the TV");
     else if (tls_err != BR_ERR_OK) snprintf(buf, sz, "TLS error %d", tls_err);
-    else if (br_ssl_engine_current_state(&s_ctl.sc.eng) == BR_SSL_CLOSED) snprintf(buf, sz, "TLS close from the TV");
+    else if (s_ctl.tls && br_ssl_engine_current_state(&s_ctl.tls->sc.eng) == BR_SSL_CLOSED) snprintf(buf, sz, "TLS close from the TV");
     else snprintf(buf, sz, "message from the TV not readable");
     return buf;
 }
@@ -1103,8 +1234,13 @@ static int ctl_open_session(const char *host, int fd) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
 
-    memset(&s_ctl.px509, 0, sizeof(s_ctl.px509));
-    s_ctl.px509.vtable = &px509_vtable;
+    s_ctl.tls = tmp_alloc(sizeof(*s_ctl.tls));
+    if (!s_ctl.tls) {
+        close(fd);
+        return -1;
+    }
+    ctl_tls_t *t = s_ctl.tls;
+    t->px509.vtable = &px509_vtable;
 
     br_x509_certificate chain[1];
     chain[0].data = s_cert;
@@ -1114,13 +1250,13 @@ static int ctl_open_session(const char *host, int fd) {
     br_skey_decoder_init(&skdc);
     br_skey_decoder_push(&skdc, s_key, s_key_len);
 
-    init_bearssl_client_trimmed(&s_ctl.sc);
-    br_ssl_engine_set_x509(&s_ctl.sc.eng, &s_ctl.px509.vtable);
-    br_ssl_engine_set_buffer(&s_ctl.sc.eng, s_ctl.iobuf, sizeof(s_ctl.iobuf), 1);
+    init_bearssl_client_trimmed(&t->sc);
+    br_ssl_engine_set_x509(&t->sc.eng, &t->px509.vtable);
+    br_ssl_engine_set_buffer(&t->sc.eng, t->iobuf, sizeof(t->iobuf), 1);
 
     if (br_skey_decoder_last_error(&skdc) == 0 && br_skey_decoder_key_type(&skdc) == BR_KEYTYPE_RSA) {
         const br_rsa_private_key *sk = br_skey_decoder_get_rsa(&skdc);
-        br_ssl_client_set_single_rsa(&s_ctl.sc, chain, 1, sk, br_rsa_pkcs1_sign_get_default());
+        br_ssl_client_set_single_rsa(&t->sc, chain, 1, sk, br_rsa_pkcs1_sign_get_default());
     }
 
     s_ctl.fd = fd;
@@ -1128,8 +1264,8 @@ static int ctl_open_session(const char *host, int fd) {
     s_ctl_tx_fd = &s_ctl.fd;
     s_ctl_tx = 0;
     s_up_sent.keycode = 0;
-    br_ssl_client_reset(&s_ctl.sc, host, 0);
-    br_sslio_init(&s_ctl.ioc, &s_ctl.sc.eng, sock_read, &s_ctl.fd, sock_write, &s_ctl.fd);
+    br_ssl_client_reset(&t->sc, host, 0);
+    br_sslio_init(&t->ioc, &t->sc.eng, sock_read, &s_ctl.fd, sock_write, &s_ctl.fd);
 
     /* Handshake on 6466:
      * 1. Read RemoteConfigure from TV
@@ -1138,31 +1274,31 @@ static int ctl_open_session(const char *host, int fd) {
      * 4. Send our RemoteSetActive
      */
     unsigned char tmp[2048];
-    int r = read_delimited_msg(&s_ctl.ioc, tmp, sizeof(tmp));
+    int r = read_delimited_msg(&t->ioc, tmp, sizeof(tmp));
     if (r < 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    if (br_sslio_write_all(&s_ctl.ioc, s_remote_configure, sizeof(s_remote_configure)) != 0 ||
-        br_sslio_flush(&s_ctl.ioc) != 0) {
+    if (br_sslio_write_all(&t->ioc, s_remote_configure, sizeof(s_remote_configure)) != 0 ||
+        br_sslio_flush(&t->ioc) != 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    r = read_delimited_msg(&s_ctl.ioc, tmp, sizeof(tmp));
+    r = read_delimited_msg(&t->ioc, tmp, sizeof(tmp));
     if (r < 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    if (br_sslio_write_all(&s_ctl.ioc, s_remote_set_active, sizeof(s_remote_set_active)) != 0 ||
-        br_sslio_flush(&s_ctl.ioc) != 0) {
+    if (br_sslio_write_all(&t->ioc, s_remote_set_active, sizeof(s_remote_set_active)) != 0 ||
+        br_sslio_flush(&t->ioc) != 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    if (check_tv_pin(host, &s_ctl.px509) != 0) {
+    if (check_tv_pin(host, &t->px509) != 0) {
         ctl_disconnect(NULL);
         return -1;
     }
@@ -1171,6 +1307,9 @@ static int ctl_open_session(const char *host, int fd) {
     s_ctl.connected_ms = s_ctl.last_rx_ms = mono_ms();
     s_ctl.rx_msgs = s_ctl.rx_pings = 0;
     s_ctl.power = -1;
+    s_ctl.volume = -1;
+    s_ctl.muted = -1;
+    s_ctl.app[0] = s_ctl.app_pkg[0] = s_ctl.model[0] = '\0';
     snprintf(s_ctl.host, sizeof(s_ctl.host), "%s", host);
     /* The TV's MAC, for Wake-on-LAN when it is off the network later */
     make_data_dir();
@@ -1218,7 +1357,7 @@ static int ctl_write_payload(const unsigned char *payload, size_t payload_len) {
     size_t hdr_len = encode_varint(frame, payload_len);
     if (hdr_len + payload_len > sizeof(frame)) return -1;
     memcpy(&frame[hdr_len], payload, payload_len);
-    if (br_sslio_write_all(&s_ctl.ioc, frame, hdr_len + payload_len) != 0 || br_sslio_flush(&s_ctl.ioc) != 0) {
+    if (br_sslio_write_all(&s_ctl.tls->ioc, frame, hdr_len + payload_len) != 0 || br_sslio_flush(&s_ctl.tls->ioc) != 0) {
         return -1;
     }
     return 0;
@@ -1317,7 +1456,7 @@ static int handle_ctl_read(void) {
     if (!s_ctl.connected || s_ctl.fd < 0) return -1;
 
     unsigned char buf[2048];
-    int rlen = read_delimited_msg(&s_ctl.ioc, buf, sizeof(buf));
+    int rlen = read_delimited_msg(&s_ctl.tls->ioc, buf, sizeof(buf));
     if (rlen < 0) return -1;
     s_ctl.last_rx_ms = mono_ms();
     s_ctl.rx_msgs++;
@@ -1330,6 +1469,16 @@ static int handle_ctl_read(void) {
     if (on >= 0 && on != s_ctl.power) {
         printf("[*] android-tv: %s is %s\n", s_ctl.host, on ? "on" : "in standby");
         s_ctl.power = on;
+    }
+    int vol = -1, muted = -1;
+    char model[64] = "", pkg[96] = "", label[40] = "";
+    parse_remote_extra(buf, (size_t)rlen, &vol, &muted, model, sizeof(model), pkg, sizeof(pkg), label, sizeof(label));
+    if (vol >= 0) s_ctl.volume = vol;
+    if (muted >= 0) s_ctl.muted = muted;
+    if (model[0]) snprintf(s_ctl.model, sizeof(s_ctl.model), "%s", model);
+    if (pkg[0] || label[0]) {
+        snprintf(s_ctl.app_pkg, sizeof(s_ctl.app_pkg), "%s", pkg);
+        atv_friendly_pkg(pkg, label, s_ctl.app, sizeof(s_ctl.app));
     }
 
     /* Parse RemoteMessage fields */
@@ -1382,8 +1531,8 @@ static int handle_ctl_read(void) {
                 /* Echo back RemotePingResponse (Field 9) */
                 unsigned char resp[32];
                 size_t rlen_resp = build_ping_response(resp, sizeof(resp), val1);
-                int ok = rlen_resp > 0 && br_sslio_write_all(&s_ctl.ioc, resp, rlen_resp) == 0 &&
-                         br_sslio_flush(&s_ctl.ioc) == 0;
+                int ok = rlen_resp > 0 && br_sslio_write_all(&s_ctl.tls->ioc, resp, rlen_resp) == 0 &&
+                         br_sslio_flush(&s_ctl.tls->ioc) == 0;
                 if (s_debug) {
                     printf("[d] android-tv: +%u ms: TV ping %u (val1 %llu), %s\n", ctl_age_ms(), s_ctl.rx_pings,
                            (unsigned long long)val1, ok ? "answered" : "answer not written");
@@ -1410,8 +1559,8 @@ static int handle_ctl_read(void) {
  * is written into it. Returns 0 while the session is up, -1 when it ended (it is closed). */
 static int ctl_read_pending(void) {
     for (;;) {
-        if (!s_ctl.connected || s_ctl.fd < 0) return -1;
-        if (!(br_ssl_engine_current_state(&s_ctl.sc.eng) & BR_SSL_RECVAPP)) {
+        if (!s_ctl.connected || !s_ctl.tls || s_ctl.fd < 0) return -1;
+        if (!(br_ssl_engine_current_state(&s_ctl.tls->sc.eng) & BR_SSL_RECVAPP)) {
             struct pollfd p = { .fd = s_ctl.fd, .events = POLLIN, .revents = 0 };
             if (poll(&p, 1, 0) <= 0 || !(p.revents & (POLLIN | POLLERR | POLLHUP))) return 0;
         }
@@ -1580,15 +1729,17 @@ static int send_google_tv_app_link(const char *host, const char *link) {
 
 static int send_channel_digits(const char *host, const char *digits) {
     if (!digits) return -1;
+    int sent = 0;
     for (size_t i = 0; digits[i]; i++) {
         char d = digits[i];
         if (d >= '0' && d <= '9') {
             int kcode = KEYCODE_0 + (d - '0');
-            send_google_tv_key(host, kcode, DIR_SHORT, 0);
+            if (send_google_tv_key(host, kcode, DIR_SHORT, 0) != 0) return -1;
+            sent++;
             usleep(100000);
         }
     }
-    return 0;
+    return sent > 0 ? 0 : -1;
 }
 
 /* =========================================================================
@@ -2017,12 +2168,17 @@ static void do_finish_pair(const char *pin_code) {
 typedef struct {
     char id[64];
     char host[64];
+    int report_volume;
+    int n_in;
+    struct { char name[64], cmd[64]; } in[16];
 } atv_dev_t;
-static atv_dev_t s_devs[ATV_MAX_DEVS], s_listed[ATV_MAX_DEVS];
+static atv_dev_t *s_devs, *s_listed;
 static int s_ndevs, s_nlisted;
 static int s_told[ATV_MAX_DEVS];   /* the power in the last report, as s_ctl.power */
+static char s_told_sig[ATV_MAX_DEVS][160];
 static int s_devs_new;             /* the list changed since the last report */
-static inv_t s_inv;                /* fd -1 when no read is in progress, set in main() */
+static inv_t *s_inv;               /* NULL when no read is in progress */
+static uint64_t s_inv_next;
 
 /* The last key or command from the Hub (0: none yet) and its TV */
 static uint64_t s_cmd_ms;
@@ -2046,16 +2202,43 @@ static void inv_device(const char *dev, const char *cfg) {
     plg_json_str(dev, "id", d->id, sizeof(d->id));
     plg_json_str(from, "host", d->host, sizeof(d->host));
     if (!d->host[0]) plg_json_str(from, "ip_address", d->host, sizeof(d->host));
+    char rv[16] = "";
+    plg_json_str(from, "report_volume", rv, sizeof(rv));
+    d->report_volume = !(strcmp(rv, "false") == 0 || strcmp(rv, "0") == 0);
+    d->n_in = 0;
+    for (int i = 0; i < 16; i++) {
+        const char *cmd = NULL;
+        const char *name = inv_input(s_inv, i, &cmd);
+        if (!name) break;
+        snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
+        snprintf(d->in[d->n_in].cmd, sizeof(d->in[0].cmd), "%s", cmd ? cmd : "");
+        d->n_in++;
+    }
     if (d->id[0]) s_nlisted++;
 }
 
 /* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
-    if (s_nlisted == s_ndevs && memcmp(s_listed, s_devs, sizeof(s_devs)) == 0) return;
-    memcpy(s_devs, s_listed, sizeof(s_devs));
-    s_ndevs = s_nlisted;
-    s_devs_new = 1;
-    printf("[*] android-tv: reporting the state of %d device(s)\n", s_ndevs);
+    if (s_nlisted == s_ndevs && (!s_ndevs || memcmp(s_listed, s_devs, (size_t)s_ndevs * sizeof(*s_devs)) == 0)) {
+        tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed));
+        s_listed = NULL;
+        tmp_free(s_inv, sizeof(*s_inv));
+        s_inv = NULL;
+        return;
+    }
+    atv_dev_t *next = s_nlisted ? malloc((size_t)s_nlisted * sizeof(*s_devs)) : NULL;
+    if (!s_nlisted || next) {
+        if (next) memcpy(next, s_listed, (size_t)s_nlisted * sizeof(*s_devs));
+        free(s_devs);
+        s_devs = next;
+        s_ndevs = s_nlisted;
+        s_devs_new = 1;
+        printf("[*] android-tv: reporting the state of %d device(s)\n", s_ndevs);
+    }
+    tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed));
+    s_listed = NULL;
+    tmp_free(s_inv, sizeof(*s_inv));
+    s_inv = NULL;
 }
 
 /* A device without an address is the paired TV, as for its commands */
@@ -2164,16 +2347,42 @@ static void state_session(int busy, short revents) {
  * or off only by what its TV said on the session open now, else it is unknown: a TV in standby
  * can keep its session, and one that is gone may be off, unplugged or without network.
  * Returns 1 when a report has to wait for a moment. */
+static const char *match_atv_input(const atv_dev_t *d, const char *pkg, const char *app_name) {
+    if (!d->n_in || (!pkg[0] && !app_name[0])) return NULL;
+    for (int i = 0; i < d->n_in; i++) {
+        const char *c = d->in[i].cmd;
+        const char *arg = plg_prefix(c, "app:") ? c + 4 : plg_prefix(c, "launch:") ? c + 7 : NULL;
+        if (arg) {
+            if (pkg[0] && plg_streq(arg, pkg)) return d->in[i].name;
+            const app_alias_t *a = find_app_alias(arg);
+            if (pkg[0] && a && a->pkg && plg_streq(a->pkg, pkg)) return d->in[i].name;
+            if (app_name[0] && plg_streq(arg, app_name)) return d->in[i].name;
+        }
+        if (app_name[0] && plg_streq(d->in[i].name, app_name)) return d->in[i].name;
+    }
+    return NULL;
+}
+
 static int state_report(int fd) {
     static uint64_t sent_ms, lost_ms;
     int power[ATV_MAX_DEVS], news = s_devs_new, lost = 0;
     uint64_t now = mono_ms();
     if (!s_ndevs) return 0;
     for (int i = 0; i < s_ndevs; i++) {
-        power[i] = s_ctl.connected && strcmp(dev_host(i), s_ctl.host) == 0 ? s_ctl.power : -1;
-        if (power[i] == s_told[i]) continue;
-        if (power[i] < 0) lost = 1;
-        else news = 1;
+        int match = s_ctl.connected && strcmp(dev_host(i), s_ctl.host) == 0;
+        power[i] = match ? s_ctl.power : -1;
+        int vol = (match && s_devs[i].report_volume && power[i] == 1) ? s_ctl.volume : -1;
+        int muted = (match && s_devs[i].report_volume && power[i] == 1) ? s_ctl.muted : -1;
+        const char *app = (match && power[i] == 1 && s_ctl.app[0]) ? s_ctl.app : "";
+        const char *inp = (match && power[i] == 1) ? match_atv_input(&s_devs[i], s_ctl.app_pkg, s_ctl.app) : NULL;
+        char sig[160];
+        snprintf(sig, sizeof(sig), "%d|%d|%d|%s|%s", power[i], vol, muted, app, inp ? inp : "");
+        if (power[i] != s_told[i]) {
+            if (power[i] < 0) lost = 1;
+            else news = 1;
+        } else if (strcmp(sig, s_told_sig[i]) != 0) {
+            news = 1;
+        }
     }
     if (!lost) lost_ms = 0;
     else if (!lost_ms) lost_ms = now;
@@ -2181,13 +2390,150 @@ static int state_report(int fd) {
     if (!news && !lost && now - sent_ms < ATV_HEARTBEAT_MS) return 0;
     if (sent_ms && now - sent_ms < ATV_REPORT_GAP_MS) return 1;
     for (int i = 0; i < s_ndevs; i++) {
-        hub_state_add(&(hub_state_t){ s_devs[i].id, power[i] >= 0, power[i] ? "on" : "off", -1, -1, NULL, NULL });
+        int match = s_ctl.connected && strcmp(dev_host(i), s_ctl.host) == 0;
+        int vol = (match && s_devs[i].report_volume && power[i] == 1) ? s_ctl.volume : -1;
+        int muted = (match && s_devs[i].report_volume && power[i] == 1) ? s_ctl.muted : -1;
+        const char *app = (match && power[i] == 1 && s_ctl.app[0]) ? s_ctl.app : NULL;
+        const char *inp = (match && power[i] == 1) ? match_atv_input(&s_devs[i], s_ctl.app_pkg, s_ctl.app) : NULL;
+        size_t before = s_states_len;
+        hub_state_add(&(hub_state_t){
+            .id = s_devs[i].id,
+            .available = power[i] >= 0,
+            .power = power[i] ? "on" : "off",
+            .volume = vol,
+            .muted = muted,
+            .playing = NULL,
+            .app = app,
+            .input = inp,
+        });
+        if (s_states_len == before)
+            printf("[-] android-tv: state report buffer full, dropped device '%s'\n", s_devs[i].id);
         s_told[i] = power[i];
+        snprintf(s_told_sig[i], sizeof(s_told_sig[i]), "%d|%d|%d|%s|%s",
+                 power[i], vol, muted, app ? app : "", inp ? inp : "");
     }
     hub_state_send(fd, "android-tv");
     sent_ms = now;
     s_devs_new = 0;
     return 0;
+}
+
+static void setup_reply_checked(int fd, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(fd, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(fd, req_id, 0, "Setup reply too large", NULL);
+}
+
+static void handle_setup(int fd, const char *buf) {
+    char req_id[64], action[64], pobj[1024];
+    plg_json_str(buf, "request_id", req_id, sizeof(req_id));
+    plg_json_str(buf, "action", action, sizeof(action));
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
+    if (plg_streq(action, "get_config")) {
+        setup_reply_checked(fd, req_id, 1, NULL,
+                            "{\"message\":\"Enter TV address to inspect live connection status, reset pinned TV key, or toggle debug logging.\"}");
+        return;
+    }
+    char host[64] = "", mac[32] = "";
+    int report_vol = 1;
+    if (has_params) {
+        plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "mac", mac, sizeof(mac));
+        char rv[16] = "";
+        plg_json_str(pobj, "report_volume", rv, sizeof(rv));
+        if (strcmp(rv, "false") == 0 || strcmp(rv, "0") == 0) report_vol = 0;
+    }
+    if (!host[0]) snprintf(host, sizeof(host), "%s", s_paired_host);
+    if (plg_streq(action, "toggle_debug")) {
+        if (s_debug) {
+            if (unlink(ATV_DATA_DIR "/debug") != 0 && errno != ENOENT) {
+                setup_reply_checked(fd, req_id, 0, strerror(errno), NULL);
+                return;
+            }
+            s_debug = 0;
+        } else {
+            if (plg_write_file(ATV_DATA_DIR "/debug", "1", 0644) != 0) {
+                setup_reply_checked(fd, req_id, 0, "Failed to write debug flag", NULL);
+                return;
+            }
+            s_debug = 1;
+        }
+        setup_reply_checked(fd, req_id, 1, NULL,
+                            s_debug ? "{\"message\":\"Debug logging enabled.\"}" : "{\"message\":\"Debug logging disabled.\"}");
+        return;
+    }
+    if (plg_streq(action, "reset_pin")) {
+        if (!plg_host_name_ok(host)) {
+            setup_reply_checked(fd, req_id, 0, "Enter a valid TV hostname or IP address", NULL);
+            return;
+        }
+        char ppath[256];
+        tv_pin_path(host, ppath, sizeof(ppath));
+        int rm = unlink(ppath);
+        if (rm != 0 && errno != ENOENT) {
+            setup_reply_checked(fd, req_id, 0, strerror(errno), NULL);
+            return;
+        }
+        if (s_ctl.connected && strcmp(s_ctl.host, host) == 0) ctl_close("pin reset");
+        setup_reply_checked(fd, req_id, 1, NULL,
+                            rm == 0 ? "{\"message\":\"Saved TV key pin removed; next connection will re-pin.\"}"
+                                    : "{\"message\":\"No saved TV key pin found for this host.\"}");
+        return;
+    }
+    int is_apply = plg_streq(action, "apply_config");
+    if (plg_streq(action, "status") || is_apply) {
+        if ((is_apply && !host[0]) || (host[0] && !plg_host_name_ok(host))) {
+            setup_reply_checked(fd, req_id, 0, "Invalid hostname or IP address", NULL);
+            return;
+        }
+        char mac_norm[32] = "";
+        if (mac[0]) {
+            unsigned char mraw[6];
+            char mfmt[18];
+            if (wol_parse_mac(mac, mraw) != 0) {
+                setup_reply_checked(fd, req_id, 0, "Invalid MAC address", NULL);
+                return;
+            }
+            wol_format_mac(mraw, mfmt);
+            snprintf(mac_norm, sizeof(mac_norm), "%s", mfmt);
+        } else if (!is_apply && host[0]) {
+            char mpath[256];
+            snprintf(mpath, sizeof(mpath), "%s/mac-%s", ATV_DATA_DIR, host);
+            plg_read_file(mpath, mac_norm, sizeof(mac_norm));
+        }
+        int live_match = s_ctl.connected && (!host[0] || strcmp(s_ctl.host, host) == 0);
+        int l_pwr = live_match ? s_ctl.power : -1;
+        int l_vol = live_match ? s_ctl.volume : -1;
+        int l_muted = live_match ? s_ctl.muted : -1;
+        const char *l_app = (live_match && s_ctl.app[0]) ? s_ctl.app : "-";
+        const char *l_model = (live_match && s_ctl.model[0]) ? s_ctl.model : "";
+        char msg[512], msg_esc[1024], h_esc[128], m_esc[64], data[1800];
+        snprintf(msg, sizeof(msg), "Paired: %s (%s); session: %s%s%s; power: %s, vol: %d, muted: %d, app: %s; debug: %s",
+                 s_is_paired ? "yes" : "no",
+                 s_paired_host[0] ? s_paired_host : "-",
+                 live_match ? "connected" : "disconnected",
+                 l_model[0] ? ", model " : "", l_model,
+                 l_pwr == 1 ? "on" : l_pwr == 0 ? "off" : "unknown",
+                 l_vol, l_muted, l_app,
+                 s_debug ? "on" : "off");
+        plg_json_escape(msg, msg_esc, sizeof(msg_esc));
+        plg_json_escape(host, h_esc, sizeof(h_esc));
+        plg_json_escape(mac_norm, m_esc, sizeof(m_esc));
+        if (is_apply) {
+            snprintf(data, sizeof(data),
+                     "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"mac\":\"%s\",\"report_volume\":%s},"
+                     "\"device_config\":{\"host\":\"%s\",\"report_volume\":%s%s%s%s}}",
+                     msg_esc, h_esc, m_esc, report_vol ? "true" : "false",
+                     h_esc, report_vol ? "true" : "false",
+                     m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
+        } else {
+            snprintf(data, sizeof(data),
+                     "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"mac\":\"%s\",\"report_volume\":%s}}",
+                     msg_esc, h_esc, m_esc, report_vol ? "true" : "false");
+        }
+        setup_reply_checked(fd, req_id, 1, NULL, data);
+        return;
+    }
+    setup_reply_checked(fd, req_id, 0, "unknown setup action", NULL);
 }
 
 /* =========================================================================
@@ -2251,7 +2597,10 @@ static void extract_json_str(const char *buf, const char *key, char *out, size_t
  * ========================================================================= */
 int main(int argc, char **argv) {
     s_ctl.fd = -1;
-    s_inv.fd = -1;
+    s_ctl.power = -1;
+    s_ctl.volume = -1;
+    s_ctl.muted = -1;
+    s_inv_next = 0;
     (void)argc;
     (void)argv;
 
@@ -2314,28 +2663,44 @@ int main(int argc, char **argv) {
 
     const char *hub = getenv("HARMONY_HUB_SOCKET");  /* older firmware takes no reports */
     int reports = hub && hub[0];
+    int has_cfg_ev = plg_event_on("config_changed");
 
     char buf[4096];
     struct pollfd pfd[4] = { { .fd = sfd, .events = POLLIN } };
     while (s_running) {
         int report_waits = 0;
         if (reports) {
-            if (s_inv.fd < 0 && mono_ms() >= s_inv.next) {
+            if ((!s_inv || s_inv->fd < 0) && mono_ms() >= s_inv_next) {
                 s_nlisted = 0;
-                memset(s_listed, 0, sizeof(s_listed));
-                inv_start(&s_inv);
+                if (!s_listed) s_listed = tmp_alloc(ATV_MAX_DEVS * sizeof(*s_listed));
+                else memset(s_listed, 0, ATV_MAX_DEVS * sizeof(*s_listed));
+                if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
+                if (s_listed && s_inv) {
+                    inv_start(s_inv);
+                    if (has_cfg_ev && s_inv->fd >= 0) s_inv->next = mono_ms() + (uint64_t)INVENTORY_MS * 10ULL;
+                    if (s_inv->fd < 0) s_inv->next = mono_ms() + 5000;
+                    s_inv_next = s_inv->next;
+                    if (s_inv->fd < 0) {
+                        tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                        tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
+                    }
+                } else {
+                    tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                    tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
+                    s_inv_next = mono_ms() + 5000;
+                }
             }
             state_session(s_down.keycode || (s_polo && s_polo->active && time(NULL) - s_polo->started_at <= 90), pfd[3].revents);
             report_waits = state_report(sfd);
         }
 
-        int up = s_ctl.connected && s_ctl.fd >= 0;
+        int up = s_ctl.connected && s_ctl.tls && s_ctl.fd >= 0;
         pfd[1] = (struct pollfd){ .fd = up ? s_ctl.fd : -1, .events = POLLIN };  /* -1: poll() skips it */
-        pfd[2] = (struct pollfd){ .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT };
+        pfd[2] = (struct pollfd){ .fd = s_inv ? s_inv->fd : -1, .events = (s_inv && s_inv->sent) ? POLLIN : POLLOUT };
         pfd[3] = (struct pollfd){ .fd = s_try_fd, .events = POLLOUT };
 
         /* Messages BearSSL already decrypted are read without waiting: poll() does not see them */
-        int buffered = up && (br_ssl_engine_current_state(&s_ctl.sc.eng) & BR_SSL_RECVAPP);
+        int buffered = up && (br_ssl_engine_current_state(&s_ctl.tls->sc.eng) & BR_SSL_RECVAPP);
         int timeout = buffered ? 0 : ((held.keycode || s_down.owed_ms || report_waits) ? 100 : 1000);
         int pr = poll(pfd, 4, timeout);
         if (pr < 0) {
@@ -2343,7 +2708,15 @@ int main(int argc, char **argv) {
             break;
         }
 
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[2].revents, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pfd[2].revents, inv_device)) {
+                inv_done();
+            } else if (s_inv->fd < 0) {
+                s_inv_next = s_inv->next;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
+            }
+        }
 
         if (held.keycode && mono_ms() - held.last_ms > ATV_HOLD_DEADLINE_MS) {
             int k = held.keycode;
@@ -2396,13 +2769,37 @@ int main(int argc, char **argv) {
         }
         buf[n] = '\0';
 
+        char ev[32];
+        if (plg_event(buf, ev, sizeof(ev))) {
+            if (strcmp(ev, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
+                s_inv_next = mono_ms();
+            } else if (strcmp(ev, "command_sent") == 0) {
+                char pwr[16], inp[64];
+                plg_json_str(buf, "power", pwr, sizeof(pwr));
+                plg_json_str(buf, "input", inp, sizeof(inp));
+                if ((pwr[0] || inp[0]) && !s_refused && s_next_try_ms > mono_ms() + ATV_STATE_SOON_MS)
+                    s_next_try_ms = mono_ms() + ATV_STATE_SOON_MS;
+            }
+            continue;
+        }
+
+        char raw_cmd[256] = {0};
+        extract_json_str(buf, "command", raw_cmd, sizeof(raw_cmd));
+        if (plg_streq(raw_cmd, "setup")) {
+            handle_setup(sfd, buf);
+            continue;
+        }
+
+        char req_id[32] = {0};
+        extract_json_str(buf, "id", req_id, sizeof(req_id));
+        plg_msg_t rmsg;
+        memset(&rmsg, 0, sizeof(rmsg));
+        snprintf(rmsg.id, sizeof(rmsg.id), "%s", req_id);
+
         char host[64] = {0};
         extract_json_str(buf, "host", host, sizeof(host));
         if (!host[0]) extract_json_str(buf, "ip_address", host, sizeof(host));
         if (!host[0] && s_paired_host[0]) strcpy(host, s_paired_host);
-
-        char raw_cmd[256] = {0};
-        extract_json_str(buf, "command", raw_cmd, sizeof(raw_cmd));
 
         char action[32] = "tap";
         extract_json_str(buf, "action", action, sizeof(action));
@@ -2433,7 +2830,10 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        if (!host[0]) continue;
+        if (!host[0]) {
+            plg_reply(sfd, &rmsg, 0, "no host configured");
+            continue;
+        }
         s_cmd_ms = mono_ms();
         snprintf(s_cmd_host, sizeof(s_cmd_host), "%s", host);
         reconnect_once = 1;
@@ -2473,8 +2873,12 @@ int main(int argc, char **argv) {
             if (strcasecmp(cmd, "Disconnect") == 0) {
                 if (s_ctl.connected) printf("[*] android-tv: Disconnected from %s\n", s_ctl.host);
                 ctl_close("Disconnect command");
+                plg_reply(sfd, &rmsg, 1, NULL);
             } else if (ctl_connect(host, 0) != 0) {
                 printf("[-] android-tv: Connect to %s failed\n", host);
+                plg_reply(sfd, &rmsg, 0, "connect failed");
+            } else {
+                plg_reply(sfd, &rmsg, 1, NULL);
             }
             continue;
         }
@@ -2484,12 +2888,17 @@ int main(int argc, char **argv) {
         if (is_wake) {
             char mac[32] = {0};
             extract_json_str(buf, "mac", mac, sizeof(mac));
+            int ok = 0;
             if (strcasecmp(cmd, "PowerOn") == 0 && ctl_connect(host, 0) == 0) {
-                if (send_google_tv_key(host, KEYCODE_WAKEUP, DIR_SHORT, 0) != 0) printf("[-] android-tv: wake key not sent\n");
+                ok = send_google_tv_key(host, KEYCODE_WAKEUP, DIR_SHORT, 0) == 0;
+                if (!ok) printf("[-] android-tv: wake key not sent\n");
             } else if (wol_wake(ATV_DATA_DIR, host, mac, "", 0) != 0) {
                 printf("[-] android-tv: %s is off the network and its MAC is not known: set the device's "
                        "MAC Address, or turn the TV on once while the plugin runs\n", host);
+            } else {
+                ok = 1;
             }
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "wake failed");
             continue;
         }
 
@@ -2497,7 +2906,9 @@ int main(int argc, char **argv) {
         if (strncasecmp(cmd, "text:", 5) == 0) {
             const char *text = cmd + 5;
             printf("[*] android-tv: Sending text '%s' to %s:%d\n", text, host, ATV_PORT_CONTROL);
-            if (send_google_tv_text(host, text) != 0) printf("[-] android-tv: text not sent\n");
+            int ok = send_google_tv_text(host, text) == 0;
+            if (!ok) printf("[-] android-tv: text not sent\n");
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "text not sent");
             continue;
         }
 
@@ -2505,18 +2916,24 @@ int main(int argc, char **argv) {
         if (strncasecmp(cmd, "app:", 4) == 0) {
             const char *app = cmd + 4;
             printf("[*] android-tv: Launching app '%s' on %s:%d\n", app, host, ATV_PORT_CONTROL);
-            if (send_google_tv_app_link(host, app) != 0) printf("[-] android-tv: app launch not sent\n");
+            int ok = send_google_tv_app_link(host, app) == 0;
+            if (!ok) printf("[-] android-tv: app launch not sent\n");
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "app launch failed");
             continue;
         }
         if (strncasecmp(cmd, "launch:", 7) == 0) {
             const char *app = cmd + 7;
             printf("[*] android-tv: Launching app '%s' on %s:%d\n", app, host, ATV_PORT_CONTROL);
-            if (send_google_tv_app_link(host, app) != 0) printf("[-] android-tv: app launch not sent\n");
+            int ok = send_google_tv_app_link(host, app) == 0;
+            if (!ok) printf("[-] android-tv: app launch not sent\n");
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "app launch failed");
             continue;
         }
         if (strncasecmp(cmd, "http://", 7) == 0 || strncasecmp(cmd, "https://", 8) == 0) {
             printf("[*] android-tv: Launching URL '%s' on %s:%d\n", cmd, host, ATV_PORT_CONTROL);
-            if (send_google_tv_app_link(host, cmd) != 0) printf("[-] android-tv: URL not sent\n");
+            int ok = send_google_tv_app_link(host, cmd) == 0;
+            if (!ok) printf("[-] android-tv: URL not sent\n");
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "URL launch failed");
             continue;
         }
 
@@ -2524,7 +2941,8 @@ int main(int argc, char **argv) {
         if (strncasecmp(cmd, "channel:", 8) == 0) {
             const char *ch = cmd + 8;
             printf("[*] android-tv: Switching channel '%s' on %s:%d\n", ch, host, ATV_PORT_CONTROL);
-            send_channel_digits(host, ch);
+            int ok = send_channel_digits(host, ch) == 0;
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "channel not sent");
             continue;
         }
 
@@ -2532,30 +2950,31 @@ int main(int argc, char **argv) {
         int kcode = map_google_tv_keycode(cmd);
         if (kcode == KEYCODE_UNKNOWN) {
             printf("[-] android-tv: Unknown/unsupported command '%s', ignoring\n", cmd);
+            plg_reply(sfd, &rmsg, 0, "unknown command");
             continue;
         }
         if (s_debug) printf("[d] android-tv: Keycode %d ('%s', dir=%d) -> %s:%d\n", kcode, cmd, direction, host, ATV_PORT_CONTROL);
         if (direction == DIR_START_LONG) {
-            /* The key the TV still has down (this key on another TV too) goes up first in
-             * send_google_tv_key(), which tracks what is down on the TV (s_down): a key-up sent
-             * here as well tried a TV that does not answer twice */
             held.keycode = kcode;
             snprintf(held.host, sizeof(held.host), "%s", host);
         } else if (direction == DIR_END_LONG && held.keycode == kcode) {
             held.keycode = 0;
         }
-        /* A key-up logs itself when it cannot be sent (it stays owed) */
-        if (send_google_tv_key(host, kcode, direction, strcmp(action, "press") == 0) != 0 && direction != DIR_END_LONG) {
+        int ok = send_google_tv_key(host, kcode, direction, strcmp(action, "press") == 0) == 0;
+        if (!ok && direction != DIR_END_LONG) {
             printf("[-] android-tv: key %d not sent\n", kcode);
         }
-        /* The hold deadline counts from when the key went out: a connect before it (1-2 s)
-         * released a key the Hub still held */
         if (direction == DIR_START_LONG) held.last_ms = mono_ms();
+        if (strcmp(action, "repeat") != 0)
+            plg_reply(sfd, &rmsg, ok, ok ? NULL : "key not sent");
     }
 
     polo_close();
     state_try_end(0);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(s_listed, ATV_MAX_DEVS * sizeof(*s_listed));
+    free(s_devs);
     ctl_close("plugin stopping");
     close(sfd);
     unlink(sock_path);
