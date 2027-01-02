@@ -327,6 +327,19 @@ LYRION=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRET
 PART=keys build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=app build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
 PART=outages build_tv lyrion lyrion.c test_fake_lyrion.py "${LYRION[@]}"
+SPOTIFY=(-DHUB_API_PORT=18090 -DINVENTORY_MS=1500 -DSTATE_HEARTBEAT_MS=3000 -DRETRY_MS=500 -DJOB_TTL_MS=2500
+    -DANSWER_MS=2500 -DPAIR_MS=6000 -DPOLL_APP_MS=500 -DPOLL_PLAY_MS=1500 -DPOLL_IDLE_MS=4000 -DMISSING_MS=800
+    -DSETTLE_MS=200 -DSETTLED_MS=900 -DBREAK_MS=3000 -DQUOTA_MS=3000 -DASKED_MAX_MS=8000 -DTOGGLE_OLD_MS=1000 -DKEEP_MS=1500 -DKEY_MS=2000 -DAPP_MS=1500 -DACT_LOOK_MS=500
+    -DACT_POLL_MS=700 -DACT_IDLE_MS=60000 -DQUEUE_MS=100 -DDAY_MAX=200 '-DHUB_FETCH="./hub_fetch"')
+PART=sign build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=keys build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=speakers build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=app build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=queue build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=budget build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=trouble build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=day build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
+PART=late build_tv spotify spotify.c test_fake_spotify.py "${SPOTIFY[@]}"
 WLED=(-g -fsanitize=address,undefined -Wextra -DHUB_API_PORT=18091 -DINVENTORY_MS=60000 -DHEARTBEAT_MS=2000 -DRETRY_MS=200 -DRETRY_MAX_MS=800
     -DPING_MS=800 -DPING_WAIT_MS=600 -DJOB_TTL_MS=1500 -DREPLY_MS=2000 -DAWAY_MS=1000
     -DQUIET_MS=300 -DPRESETS_MS=400 -DFIRST_MS=500 -DHOLD_MS=1500 -DLIST_MS=700 -DLIST_QUIET_MS=250 -DFLAGS_MS=500 -DSOON_MS=100 -DSTEADY_MS=500 -DIDLE_MS=4000 -DSTATE_OLD_MS=2000 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve)
