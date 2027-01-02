@@ -12,6 +12,13 @@
  * What an app on a remote asks is in app.h. */
 #include "../common/plugin.h"
 #include "../common/hub_devices.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "lyrion"
 #define NET_TIMEOUT_MS 2000       /* connect, and any write */
@@ -305,7 +312,7 @@ static void disconnect(const char *why) {
     if (s_st != ST_OFF) printf("[-] " ID ": %s\n", why);
     if (s_fd >= 0) close(s_fd);
     s_fd = -1;
-    free(s_in);
+    tmp_free(s_in, IN_CAP);
     s_in = NULL;
     for (int i = 0; i < CALLS; i++) call_close(i);
     uint64_t now = plg_mono_ms();
@@ -339,7 +346,7 @@ static void do_connect(void) {
     s_head_n = s_in_n = 0;
     s_in_chunks = 0;
     s_left = 0;
-    if (!s_in) s_in = malloc(IN_CAP);
+    if (!s_in) s_in = tmp_alloc(IN_CAP);
     int found = s_in && plg_lookup(s_srv.host, s_ip, LOOKUP_MS) == 0;
     s_fd = found ? plg_tcp_connect(s_ip, s_srv.port, NET_TIMEOUT_MS) : -1;
     if (s_fd < 0 || post("[{\"channel\":\"/meta/handshake\",\"version\":\"1.0\",\"supportedConnectionTypes\":[\"streaming\"]}]") != 0) {
@@ -830,7 +837,7 @@ static void inv_done(void) {
     if (!s_found) return;
     if (s_nfound != s_ndev || memcmp(s_dev, s_found, sizeof(dev_t_) * (size_t)s_ndev) != 0) s_dirty = 1;
     memcpy(s_dev, s_found, sizeof(s_dev));
-    free(s_found);
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
     s_found = NULL;
     s_act_stale = 1;
     s_ndev = s_nfound;
@@ -999,15 +1006,15 @@ static int work(int fd) {
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
     if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         s_nfound = 0;
-        if (!s_found) s_found = calloc(MAX_DEVS, sizeof(*s_found));
-        if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+        if (!s_found) s_found = tmp_alloc(MAX_DEVS * sizeof(*s_found));
+        if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
         if (s_found && s_inv) {
             inv_start(s_inv);
             s_inv_next = s_inv->next;
-            if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_found); s_found = NULL; }
+            if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL; }
         } else {
-            free(s_inv); s_inv = NULL;
-            free(s_found); s_found = NULL;
+            tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
             s_inv_next = now + 5000;
         }
     }
@@ -1072,7 +1079,7 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     s_sock = fd;
     for (int i = 0; i < CALLS; i++) s_call[i].fd = -1;
-    char *buf = malloc(8192);
+    char *buf = tmp_alloc(8192);
     if (!buf) return 1;
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
@@ -1100,15 +1107,18 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, p[2].revents, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 if (s_inv_next) s_inv_next = s_inv->next;
-                free(s_found); s_found = NULL;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
     }
     if (s_fd >= 0) close(s_fd);
     for (int i = 0; i < CALLS; i++) call_close(i);
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(buf, 8192);
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
+    tmp_free(s_in, IN_CAP);
     close(fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");
