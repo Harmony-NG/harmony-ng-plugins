@@ -16,7 +16,7 @@
   ],
   "pairing": {
     "supported": true,
-    "type": "confirm",
+    "type": "listen",
     "requires_host": true,
     "timeout_s": 10,
     "title": "Discover DIRECTV Receiver / Genie Clients",

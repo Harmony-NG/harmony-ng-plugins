@@ -96,9 +96,20 @@ class MockShefServer:
         self.key_events = queue.Queue()
         self.tune_events = queue.Queue()
         self.tuned_polls = 0
+        self.mode_polls = 0
+        self.mode_poll_events = queue.Queue()
         self.slow_poll = False
         self.poll_entered = threading.Event()
         self.slow_poll_release = threading.Event()
+        self.chunked = False
+        self.key_delay = 0.0
+        self.drop_key_conn = False
+        self.key_http_code = 200
+        self.key_resp_override = None
+        self.mode_delay_once = 0.0
+        self.mode_fail_count = 0
+        self.mode_by_client = {}
+        self.tuned_by_client = {}
 
         shef = self
 
@@ -111,12 +122,23 @@ class MockShefServer:
             def send_json(self, code, obj):
                 body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 try:
+                    with shef.lock:
+                        use_chunked = shef.chunked
                     self.send_response(code)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    self.wfile.write(body)
+                    if use_chunked:
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        mid = max(1, len(body) // 2)
+                        for part in (body[:mid], body[mid:]):
+                            self.wfile.write(f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n")
+                        self.wfile.write(b"0\r\n\r\n")
+                    else:
+                        self.send_header("Content-Length", str(len(body)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(body)
                 except OSError:
                     pass
 
@@ -151,7 +173,23 @@ class MockShefServer:
                         shef.poll_entered.set()
                         shef.slow_poll_release.wait(timeout=3.5)
                     with shef.lock:
-                        mode = shef.mode
+                        shef.mode_polls += 1
+                        shef.mode_poll_events.put((client_addr, now))
+                        delay = shef.mode_delay_once
+                        if delay > 0:
+                            shef.mode_delay_once = 0.0
+                        fail_n = shef.mode_fail_count
+                        if fail_n > 0:
+                            shef.mode_fail_count -= 1
+                        mode = shef.mode_by_client.get(client_addr, shef.mode)
+                    if delay > 0:
+                        time.sleep(delay)
+                    if fail_n > 0:
+                        try:
+                            self.connection.close()
+                        except OSError:
+                            pass
+                        return
                     self.send_json(200, {
                         "mode": mode,
                         "status": {"code": 200, "commandResult": 0, "msg": "OK.", "query": "/info/mode"},
@@ -165,7 +203,7 @@ class MockShefServer:
                     with shef.lock:
                         shef.tuned_polls += 1
                         headless = shef.headless_hs17
-                        payload = dict(shef.tuned_payload)
+                        payload = dict(shef.tuned_by_client.get(client_addr, shef.tuned_payload))
                     if headless and client_addr in (None, "", "0"):
                         self.send_json(500, {
                             "status": {"code": 500, "commandResult": 1, "msg": "Internal Error.", "query": "/tv/getTuned"}
@@ -178,10 +216,26 @@ class MockShefServer:
                     key = qs.get("key", [None])[0]
                     hold = qs.get("hold", [None])[0]
                     shef.key_events.put((key, hold, client_addr, now))
-                    self.send_json(200, {
+                    with shef.lock:
+                        kdelay = shef.key_delay
+                        drop = shef.drop_key_conn
+                        kcode = shef.key_http_code
+                        kover = shef.key_resp_override
+                    if kdelay > 0:
+                        time.sleep(kdelay)
+                    if drop:
+                        try:
+                            self.connection.close()
+                        except OSError:
+                            pass
+                        return
+                    if kover is not None:
+                        self.send_json(kcode, kover)
+                        return
+                    self.send_json(kcode, {
                         "hold": hold,
                         "key": key,
-                        "status": {"code": 200, "commandResult": 0, "msg": "OK.", "query": "/remote/processKey"},
+                        "status": {"code": kcode, "commandResult": 0 if kcode == 200 else 1, "msg": "OK.", "query": "/remote/processKey"},
                     })
                     return
 
@@ -218,6 +272,20 @@ class MockShefServer:
             self.key_events.get_nowait()
         while not self.tune_events.empty():
             self.tune_events.get_nowait()
+        while not self.mode_poll_events.empty():
+            self.mode_poll_events.get_nowait()
+
+    def wait_mode_poll(self, client_addr=None, timeout=3.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            rem = max(0.05, end - time.monotonic())
+            try:
+                ca, ts = self.mode_poll_events.get(timeout=rem)
+            except queue.Empty:
+                return None
+            if client_addr is None or ca == client_addr:
+                return (ca, ts)
+        return None
 
     def close(self):
         self.srv.shutdown()
@@ -236,8 +304,10 @@ class MockHub:
         )
         self.lock = threading.Lock()
         self.reports = []
+        self.report_times = []
         self.replies = {}
         self.utf8_errors = []
+        self.inv_delay = 0.0
 
         hub = self
 
@@ -253,6 +323,10 @@ class MockHub:
                     with hub.lock:
                         body = json.dumps({"ok": True, "capabilities": list(hub.capabilities)}).encode("utf-8")
                 elif path == "/api/inventory":
+                    with hub.lock:
+                        dly = hub.inv_delay
+                    if dly > 0:
+                        time.sleep(dly)
                     with hub.lock:
                         body = json.dumps({"devices": hub.devices, "activities": []}, indent=2).encode("utf-8")
                 else:
@@ -301,6 +375,7 @@ class MockHub:
             with self.lock:
                 if "states" in msg:
                     self.reports.append(msg)
+                    self.report_times.append(time.monotonic())
                 elif "id" in msg:
                     self.replies[msg["id"]] = msg
 
@@ -500,9 +575,10 @@ def test_manifest():
           "manifest.json" in m.get("files", []) and m.get("entrypoint") in m.get("files", []))
 
     pairing = m.get("pairing", {})
-    check("manifest pairing block valid",
+    check("manifest pairing block valid (type='listen', requires_host=true)",
           isinstance(pairing, dict) and pairing.get("supported") is True
-          and pairing.get("requires_host") is True and bool(pairing.get("type")))
+          and pairing.get("requires_host") is True and pairing.get("type") == "listen",
+          str(pairing))
 
     dd = m.get("device_definition", {})
     check("manifest device_definition has device_type and display_name",
@@ -732,10 +808,15 @@ def main():
         check("Tune:4-1 reply ok=true", rep is not None and rep.get("ok") is True, str(rep))
 
         # ------------------------------------------------------------------
-        # 5. Pairing / discovery
+        # 5. Pairing / discovery (incl. Point 5 & Smaller Points 3-4)
         # ------------------------------------------------------------------
         print("[*] 5. Pairing / discovery")
         plugin.clear_status()
+        with shef.lock:
+            shef.locations = [
+                {"clientAddr": "0", "locationName": "DVR"},
+                {"clientAddr": "AC919B15F871", "locationName": "LIVING RM DTV"},
+            ]
         plugin.send(
             "pair",
             action="start_pair",
@@ -749,6 +830,51 @@ def main():
         msg = (st or {}).get("message", "")
         check("Pairing status includes SHEF version 2.5 and discovered 'LIVING RM DTV' AC919B15F871",
               "2.5" in msg and "LIVING RM DTV" in msg and "AC919B15F871" in msg, repr(msg))
+        st_cfg = (st or {}).get("config", {})
+        check("Discover does NOT auto-fill client_addr (safe for HR34/44/54 + 1 client)",
+              isinstance(st_cfg, dict) and "client_addr" not in st_cfg, repr(st_cfg))
+
+        # Discover dead port -> clean "No answer", no "HTTP -1", no "External Device"
+        plugin.clear_status()
+        plugin.send(
+            "pair",
+            action="start_pair",
+            host="127.0.0.1",
+            port=dead_port,
+            config={"host": "127.0.0.1", "port": dead_port},
+        )
+        st_dead = plugin.read_status(timeout=5.0)
+        dead_msg = (st_dead or {}).get("message", "")
+        check("Discover dead port -> 'No answer' without 'HTTP -1' or 'External Device'",
+              st_dead is not None and st_dead.get("ok") is False
+              and "No answer" in dead_msg
+              and "HTTP -1" not in dead_msg
+              and "External Device" not in dead_msg,
+              repr(dead_msg))
+
+        # Discover 12 clients -> truncation notice "(+N more)"
+        with shef.lock:
+            shef.locations = [
+                {"clientAddr": f"AC919B15F8{i:02X}", "locationName": f"ROOM_{i:02d}_BOX"}
+                for i in range(12)
+            ]
+        plugin.clear_status()
+        plugin.send(
+            "pair",
+            action="start_pair",
+            host="127.0.0.1",
+            port=shef.port,
+            config={"host": "127.0.0.1", "port": shef.port},
+        )
+        st_many = plugin.read_status(timeout=5.0)
+        many_msg = (st_many or {}).get("message", "")
+        check("Discover 12 clients includes '(+... more)' truncation notice",
+              st_many is not None and "(+" in many_msg and "more)" in many_msg, repr(many_msg))
+        with shef.lock:
+            shef.locations = [
+                {"clientAddr": "0", "locationName": "GENIE2"},
+                {"clientAddr": "AC919B15F871", "locationName": "LIVING RM DTV"},
+            ]
 
         # ------------------------------------------------------------------
         # 6. Live device_state_media reporting over HARMONY_HUB_SOCKET
@@ -790,8 +916,8 @@ def main():
             title_val = media_field(s_bug, "title")
             artist_val = media_field(s_bug, "artist")
             album_val = media_field(s_bug, "album")
-            check("HS17 offset > duration bug: elapsed != 41853 (and if non-null, 0 <= elapsed <= 7200)",
-                  elapsed_val != 41853 and (elapsed_val is None or (0 <= elapsed_val <= 7200)),
+            check("HS17 offset > duration bug: elapsed falls back to startTime (~1200, not 41853 or 7200)",
+                  elapsed_val is not None and 1180 <= elapsed_val <= 1225,
                   f"elapsed={elapsed_val}, duration={dur_val}")
             check("duration == 7200, minor 65535 not shown in app",
                   dur_val == 7200 and (app_val is None or "65535" not in app_val),
@@ -1263,6 +1389,605 @@ def main():
                 replies=True,
             )
             check("fake_hub.check_rules() passed", True)
+
+        # ------------------------------------------------------------------
+        # 13. Security, HTTP errors, uncertain outcomes, chunked, hostname, stale & release queue
+        # ------------------------------------------------------------------
+        print("[*] 13. Security, HTTP errors, uncertain outcome, chunked, hostname & queue")
+        work_dir_13 = os.path.join(work_dir, "s13")
+        sock_dir_13 = os.path.join(sock_dir, "s13")
+        os.makedirs(work_dir_13, exist_ok=True)
+        os.makedirs(sock_dir_13, exist_ok=True)
+        hub3 = MockHub(
+            sock_dir_13,
+            capabilities=["device_state", "device_state_media", "plugin_state", "plugin_reply", "plugin_events", "now_playing"],
+        )
+        with hub3.lock:
+            hub3.devices = []
+        plugin3 = PluginRunner(
+            binary,
+            work_dir_13,
+            hub3.sock_path,
+            hub3.api_port,
+            extra_env={"HARMONY_EVENTS": "config_changed,command_sent"},
+            sock_dir=sock_dir_13,
+        )
+        try:
+            shef.drain()
+            # Injection guards
+            plugin3.send("Guide", action="tap", id="inj1", config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AC91&key=off"})
+            r_inj1 = hub3.get_reply("inj1")
+            plugin3.send("Key:up&hold=keyDown", action="tap", id="inj2", config={"host": "127.0.0.1", "port": shef.port})
+            r_inj2 = hub3.get_reply("inj2")
+            check("Injection '&' in client_addr and Key: rejected with zero HTTP requests",
+                  r_inj1 is not None and r_inj1.get("ok") is False
+                  and r_inj2 is not None and r_inj2.get("ok") is False
+                  and shef.pop_key(timeout=0.25) is None,
+                  f"inj1={r_inj1}, inj2={r_inj2}")
+
+            # HTTP 500 error
+            with shef.lock:
+                shef.key_http_code = 500
+            plugin3.send("Select", action="tap", id="h500", config={"host": "127.0.0.1", "port": shef.port})
+            r_500 = hub3.get_reply("h500")
+            with shef.lock:
+                shef.key_http_code = 200
+            check("HTTP 500 replies ok=false with 'HTTP 500'",
+                  r_500 is not None and r_500.get("ok") is False and "HTTP 500" in (r_500.get("error") or r_500.get("reason") or ""),
+                  str(r_500))
+
+            # JSON refusal with dirty control chars
+            with shef.lock:
+                shef.key_resp_override = {"status": {"code": 200, "commandResult": 1, "msg": "Bad\x07  \u0085Refusal"}}
+            plugin3.send("Select", action="tap", id="jref", config={"host": "127.0.0.1", "port": shef.port})
+            r_ref = hub3.get_reply("jref")
+            with shef.lock:
+                shef.key_resp_override = None
+            ref_txt = (r_ref or {}).get("reason") or (r_ref or {}).get("error") or ""
+            check("JSON commandResult=1 replies ok=false with sanitized msg",
+                  r_ref is not None and r_ref.get("ok") is False
+                  and ref_txt == "Bad Refusal" and valid_str_field(ref_txt, 127),
+                  str(r_ref))
+
+            # Point 1: uncertain HTTP outcome (delayed > 1.5s & connection dropped) -> NO reply
+            shef.drain()
+            with shef.lock:
+                shef.key_delay = 1.8
+            plugin3.send("PowerToggle", action="tap", id="unc1", config={"host": "127.0.0.1", "port": shef.port})
+            ev_unc1 = shef.pop_key(timeout=2.0)
+            rep_unc1 = hub3.get_reply("unc1", timeout=2.2)
+            with shef.lock:
+                shef.key_delay = 0.0
+            check("Point 1: delayed PowerToggle (1.8s) sends key and sends NO reply",
+                  ev_unc1 is not None and ev_unc1[0] == "power" and rep_unc1 is None,
+                  f"ev={ev_unc1}, rep={rep_unc1}")
+
+            shef.drain()
+            with shef.lock:
+                shef.drop_key_conn = True
+            plugin3.send("PowerToggle", action="tap", id="unc2", config={"host": "127.0.0.1", "port": shef.port})
+            ev_unc2 = shef.pop_key(timeout=2.0)
+            rep_unc2 = hub3.get_reply("unc2", timeout=0.6)
+            with shef.lock:
+                shef.drop_key_conn = False
+            check("Point 1: dropped PowerToggle connection sends NO reply",
+                  ev_unc2 is not None and ev_unc2[0] == "power" and rep_unc2 is None,
+                  f"ev={ev_unc2}, rep={rep_unc2}")
+
+            plugin3.send("PowerToggle", action="tap", id="dead1", config={"host": "127.0.0.1", "port": dead_port})
+            rep_dead1 = hub3.get_reply("dead1", timeout=2.0)
+            dead1_txt = (rep_dead1 or {}).get("reason") or (rep_dead1 or {}).get("error") or ""
+            check("Point 1: unreachable dead port still replies ok=false ('receiver unreachable')",
+                  rep_dead1 is not None and rep_dead1.get("ok") is False and "unreachable" in dead1_txt,
+                  str(rep_dead1))
+
+            # Chunked HTTP response
+            with shef.lock:
+                shef.chunked = True
+            plugin3.clear_status()
+            plugin3.send("pair", action="start_pair", host="127.0.0.1", port=shef.port,
+                         config={"host": "127.0.0.1", "port": shef.port})
+            st_chk = plugin3.read_status(timeout=4.0)
+            with shef.lock:
+                shef.chunked = False
+            check("Chunked HTTP /info/getVersion + /info/getLocations decoded cleanly",
+                  st_chk is not None and st_chk.get("ok") is True and "2.5" in (st_chk.get("message") or ""),
+                  str(st_chk))
+
+            # Hostname resolution (localhost)
+            shef.drain()
+            plugin3.send("Guide", action="tap", id="host1", config={"host": "localhost", "port": shef.port})
+            ev_host = shef.pop_key(timeout=2.0)
+            rep_host = hub3.get_reply("host1", timeout=2.0)
+            check("Hostname 'localhost' resolves and dispatches command",
+                  ev_host is not None and ev_host[0] == "guide" and rep_host is not None and rep_host.get("ok") is True,
+                  f"ev={ev_host}, rep={rep_host}")
+
+            # Smaller Point 1: stale tap (>1.5s) dropped silently
+            shef.drain()
+            stale_tap_ts = int(time.clock_gettime(time.CLOCK_MONOTONIC) * 1000) - 2500
+            plugin3.send("Menu", action="tap", id="stale_tap", ts=stale_tap_ts,
+                         config={"host": "127.0.0.1", "port": shef.port})
+            check("Stale tap (>1500 ms) dropped with no HTTP request or reply",
+                  shef.pop_key(timeout=0.3) is None and hub3.get_reply("stale_tap", timeout=0.2) is None)
+
+            # Smaller Point 2: slow receiver (0.35s/key) release cancels queued repeats
+            shef.drain()
+            with shef.lock:
+                shef.key_delay = 0.35
+            cfg_fast = {"host": "127.0.0.1", "port": shef.port}
+            plugin3.send("DirectionDown", action="press", id="q_p", config=cfg_fast)
+            for _ in range(4):
+                plugin3.send("DirectionDown", action="repeat", config=cfg_fast)
+            time.sleep(0.08)
+            plugin3.send("DirectionDown", action="release", config=cfg_fast)
+            time.sleep(1.2)
+            with shef.lock:
+                shef.key_delay = 0.0
+            seen_down = 0
+            while shef.pop_key(timeout=0.05) is not None:
+                seen_down += 1
+            check(f"Slow receiver release cancels queued repeats (sent {seen_down} <= 2 keys)",
+                  1 <= seen_down <= 2, f"seen_down={seen_down}")
+
+            # ------------------------------------------------------------------
+            # 14. Power watch (Point 2), 1-poll grace (Point 6), REPORT_GAP_MS (Point 7),
+            #     quick poll, linked device & 2-3s force report
+            # ------------------------------------------------------------------
+            print("[*] 14. Power watch, 1-poll grace, REPORT_GAP_MS, linked events & force report")
+            with shef.lock:
+                shef.mode = 0
+                shef.mode_by_client = {
+                    "AA0000000001": 0,
+                    "AA0000000002": 0,
+                    "AA0000000003": 0,
+                }
+                shef.tuned_payload = {
+                    "callsign": "ESPNHD",
+                    "duration": 7200,
+                    "episodeTitle": "Live",
+                    "major": 206,
+                    "minor": 65535,
+                    "offset": 100,
+                    "programId": "P100",
+                    "title": "Sports",
+                    "status": {"code": 200, "commandResult": 0, "msg": "OK.", "query": "/tv/getTuned"},
+                }
+            with hub3.lock:
+                hub3.devices = [
+                    {"id": "p1", "name": "P1", "plugin": "directv-shef", "stateSource": "plugin",
+                     "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001", "poll_interval": 60}},
+                    {"id": "p2", "name": "P2", "plugin": "directv-shef", "stateSource": "plugin",
+                     "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000002", "poll_interval": 60}},
+                    {"id": "p3", "name": "P3", "plugin": "directv-shef", "stateSource": "plugin",
+                     "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000003", "poll_interval": 60}},
+                ]
+            plugin3.send_raw({"event": "config_changed", "data": {"files": ["devices"]}})
+            check("3 unwatched now_playing devices come online",
+                  wait_for(lambda: all(hub3.last_state(x) and hub3.last_state(x).get("power") == "on"
+                                       for x in ("p1", "p2", "p3")), timeout=8.0) is True)
+
+            # Quick poll after command on poll_interval=60
+            shef.drain()
+            plugin3.send("ChannelUp", action="tap", id="qp1", device_id="p1",
+                         config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001"})
+            check("Quick poll after ChannelUp arrives within 2.5s",
+                  shef.wait_mode_poll("AA0000000001", timeout=2.5) is not None)
+
+            # Linked device command_sent triggers poll within 2.5s
+            shef.drain()
+            plugin3.send_raw({
+                "event": "command_sent",
+                "data": {"device": "other_tv", "linkedTo": ["p2"], "power": "on", "command": "PowerOn"},
+            })
+            check("Linked device power event triggers poll within 2.5s",
+                  shef.wait_mode_poll("AA0000000002", timeout=2.5) is not None)
+
+            # Report 2-3s after own power event even when mode stays "on"
+            idx_fr = hub3.report_count()
+            t_fr = time.monotonic()
+            plugin3.send_raw({
+                "event": "command_sent",
+                "data": {"device": "p2", "power": "on", "command": "PowerOn"},
+            })
+            fr_rep = wait_for(lambda: hub3.find_report_after(idx_fr), timeout=5.0)
+            fr_dt = time.monotonic() - t_fr
+            check(f"Own power event emits forced report in 1.8..4.5s ({fr_dt:.2f}s)",
+                  fr_rep is not None and 1.8 <= fr_dt <= 4.5, f"dt={fr_dt:.2f}s")
+
+            # Point 2: receiver switches to mode=1 after 3.0s -> all 3 paths detect "off" < 5.5s
+            idx_p2 = hub3.report_count()
+            t_p2 = time.monotonic()
+            plugin3.send("PowerOff", action="tap", id="po1", device_id="p1",
+                         config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001"})
+            plugin3.send_raw({"event": "command_sent", "data": {"device": "p2", "power": "off", "command": "PowerOff"}})
+            plugin3.send_raw({"event": "command_sent", "data": {"device": "p3", "power": "toggle", "command": "PowerToggle"}})
+
+            def _flip_off_after_3s():
+                time.sleep(3.0)
+                with shef.lock:
+                    shef.mode_by_client["AA0000000001"] = 1
+                    shef.mode_by_client["AA0000000002"] = 1
+                    shef.mode_by_client["AA0000000003"] = 1
+
+            threading.Thread(target=_flip_off_after_3s, daemon=True).start()
+            all_off = wait_for(
+                lambda: all(hub3.find_state_after(idx_p2, x, lambda st: st.get("power") == "off")
+                            for x in ("p1", "p2", "p3")),
+                timeout=6.0,
+            )
+            dt_p2 = time.monotonic() - t_p2
+            check(f"Point 2: PowerOff, IR off, and IR toggle all detect 'off' after 3s switch ({dt_p2:.2f}s < 6.0s)",
+                  bool(all_off) and dt_p2 < 6.0,
+                  f"p1={hub3.last_state('p1')}, p2={hub3.last_state('p2')}, p3={hub3.last_state('p3')}")
+
+            # Point 7: REPORT_GAP_MS throttling (two rapid changes never dropped)
+            idx_gap = hub3.report_count()
+            plugin3.send_raw({"event": "command_sent", "data": {"device": "p1", "power": "on", "command": "PowerOn"}})
+            with shef.lock:
+                shef.mode_by_client["AA0000000001"] = 0
+                shef.mode_by_client["AA0000000002"] = 0
+            time.sleep(0.2)
+            plugin3.send_raw({"event": "command_sent", "data": {"device": "p2", "power": "on", "command": "PowerOn"}})
+            both_on = wait_for(
+                lambda: hub3.find_state_after(idx_gap, "p1", lambda st: st.get("power") == "on")
+                and hub3.find_state_after(idx_gap, "p2", lambda st: st.get("power") == "on"),
+                timeout=5.5,
+            )
+            with hub3.lock:
+                rtimes = hub3.report_times[idx_gap:]
+            min_gap = min((rtimes[i] - rtimes[i - 1] for i in range(1, len(rtimes))), default=99.0)
+            check(f"Point 7: rapid reports respect REPORT_GAP_MS (min_gap={min_gap:.2f}s) and drop none",
+                  bool(both_on) and min_gap >= 1.0,
+                  f"min_gap={min_gap:.2f}s, count={len(rtimes)}")
+
+            # Point 6: 1 failed/slow poll keeps device available; 2 consecutive failures -> unavailable
+            idx_f1 = hub3.report_count()
+            with shef.lock:
+                shef.mode_delay_once = 1.8
+            plugin3.send("ChannelUp", action="tap", id="f1_trig", device_id="p1",
+                         config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001"})
+            time.sleep(3.5)
+            unavail_once = hub3.find_state_after(idx_f1, "p1", lambda st: st.get("available") is False)
+            check("Point 6: single slow/failed /info/mode keeps device available",
+                  unavail_once is None and (hub3.last_state("p1") or {}).get("available") is True,
+                  str(unavail_once))
+
+            with shef.lock:
+                shef.mode_fail_count = 3
+            plugin3.send("ChannelUp", action="tap", id="f2_trig", device_id="p1",
+                         config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001"})
+            s_unavail2 = wait_for(
+                lambda: hub3.find_state_after(idx_f1, "p1", lambda st: st.get("available") is False),
+                timeout=6.0,
+            )
+            with shef.lock:
+                shef.mode_fail_count = 0
+            check("Point 6: two consecutive failures mark device unavailable",
+                  s_unavail2 is not None and s_unavail2.get("power") == "unknown", str(s_unavail2))
+
+            # ------------------------------------------------------------------
+            # 15. Point 3 (media_watch persistence) & Point 4 (pause detection)
+            # ------------------------------------------------------------------
+            print("[*] 15. media_watch persistence & pause detection")
+            rc3, _ = plugin3.stop()
+            plugin3.close_log()
+            plugin3 = None
+
+            with hub3.lock:
+                hub3.inv_delay = 0.5
+                hub3.devices = [
+                    {"id": "w1", "name": "Watched", "plugin": "directv-shef", "stateSource": "plugin",
+                     "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001", "poll_interval": 2}},
+                ]
+            with shef.lock:
+                shef.mode_by_client = {"AA0000000001": 0}
+                shef.tuned_by_client = {
+                    "AA0000000001": {
+                        "callsign": "HBOHD",
+                        "duration": 3600,
+                        "episodeTitle": "Ep 1",
+                        "major": 501,
+                        "minor": 65535,
+                        "offset": 300,
+                        "programId": "PRG_PAUSE_1",
+                        "title": "Movie Night",
+                        "status": {"code": 200, "commandResult": 0, "msg": "OK.", "query": "/tv/getTuned"},
+                    }
+                }
+            idx_w = hub3.report_count()
+            plugin3 = PluginRunner(binary, work_dir_13, hub3.sock_path, hub3.api_port, sock_dir=sock_dir_13)
+            # Send media_watch IMMEDIATELY before delayed /api/inventory finishes
+            plugin3.send_raw({
+                "type": "media_watch",
+                "plugin_id": "directv-shef",
+                "active": True,
+                "devices": ["w1"],
+                "ts": 1000,
+            })
+            s_early = wait_for(
+                lambda: hub3.find_state_after(idx_w, "w1", lambda st: media_field(st, "title") == "Movie Night"),
+                timeout=6.0,
+            )
+            check("Point 3: media_watch arriving before delayed inventory still shows title",
+                  s_early is not None and s_early.get("playing") == "playing", str(s_early))
+
+            # Change poll_interval on watched device -> must re-apply watch and keep title
+            with hub3.lock:
+                hub3.inv_delay = 0.0
+                hub3.devices[0]["config"]["poll_interval"] = 3
+            idx_cfg = hub3.report_count()
+            plugin3.send_raw({"event": "config_changed", "data": {"files": ["devices"]}})
+            s_re = wait_for(
+                lambda: hub3.find_state_after(idx_cfg, "w1", lambda st: media_field(st, "title") == "Movie Night"),
+                timeout=4.0,
+            )
+            check("Point 3: changing setting on watched device keeps media_watch active",
+                  s_re is not None, str(s_re))
+
+            # Point 4: same programId & same offset across >= 1s -> "paused" + PlayPause sends play
+            shef.drain()
+            idx_mv = hub3.report_count()
+            with shef.lock:
+                shef.tuned_by_client["AA0000000001"]["offset"] = 310
+            s_mv = wait_for(
+                lambda: hub3.find_state_after(
+                    idx_mv, "w1",
+                    lambda st: media_field(st, "elapsed") == 310 and st.get("playing") == "playing",
+                ),
+                timeout=5.0,
+            )
+            check("Point 4: advancing offset reports playing='playing'",
+                  s_mv is not None and s_mv.get("playing") == "playing", str(s_mv))
+
+            s_paused = wait_for(
+                lambda: hub3.find_state_after(
+                    idx_mv, "w1",
+                    lambda st: media_field(st, "elapsed") == 310 and st.get("playing") == "paused",
+                ),
+                timeout=6.0,
+            )
+            check("Point 4: unchanged offset across polls >=1s reports playing='paused'",
+                  s_paused is not None and media_field(s_paused, "elapsed") == 310, str(s_paused))
+
+            shef.drain()
+            plugin3.send("PlayPause", action="tap", id="pp_resume", device_id="w1",
+                         config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001"})
+            ev_pp_r = shef.pop_key(timeout=2.0)
+            check("Point 4: PlayPause while paused sends key=play",
+                  ev_pp_r is not None and ev_pp_r[0] == "play", str(ev_pp_r))
+
+            # Advance offset -> back to playing -> PlayPause sends pause
+            with shef.lock:
+                shef.tuned_by_client["AA0000000001"]["offset"] = 330
+            idx_unp = hub3.report_count()
+            s_unp = wait_for(
+                lambda: hub3.find_state_after(idx_unp, "w1", lambda st: st.get("playing") == "playing"),
+                timeout=5.0,
+            )
+            shef.drain()
+            plugin3.send("PlayPause", action="tap", id="pp_pause", device_id="w1",
+                         config={"host": "127.0.0.1", "port": shef.port, "client_addr": "AA0000000001"})
+            ev_pp_p = shef.pop_key(timeout=2.0)
+            check("Point 4: advancing offset flips back to 'playing' and PlayPause sends key=pause",
+                  s_unp is not None and ev_pp_p is not None and ev_pp_p[0] == "pause",
+                  f"s_unp={s_unp}, ev={ev_pp_p}")
+
+            # Bogus offset > duration must NOT trigger "paused"
+            with shef.lock:
+                shef.tuned_by_client["AA0000000001"]["offset"] = 99999
+                shef.tuned_by_client["AA0000000001"]["startTime"] = int(time.time()) - 500
+            idx_bog = hub3.report_count()
+            s_bog = wait_for(
+                lambda: hub3.find_state_after(idx_bog, "w1", lambda st: st.get("playing") == "playing"),
+                timeout=5.0,
+            )
+            time.sleep(1.3)
+            bog_paused = hub3.find_state_after(idx_bog, "w1", lambda st: st.get("playing") == "paused")
+            check("Point 4: bogus offset > duration does NOT trigger 'paused'",
+                  s_bog is not None and bog_paused is None,
+                  f"s_bog={s_bog}, bog_paused={bog_paused}")
+
+            # ------------------------------------------------------------------
+            # 16. 16 devices with long texts + now_playing in one report
+            # ------------------------------------------------------------------
+            print("[*] 16. 16-device report capacity with hub_state_add_media()")
+            with hub3.lock:
+                hub3.devices = [
+                    {"id": f"d{i:02d}", "name": f"Dev {i}", "plugin": "directv-shef", "stateSource": "plugin",
+                     "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": f"BB00000000{i:02X}", "poll_interval": 2}}
+                    for i in range(16)
+                ]
+            with shef.lock:
+                shef.tuned_by_client = {}
+                shef.mode_by_client = {f"BB00000000{i:02X}": 0 for i in range(16)}
+                shef.tuned_payload = {
+                    "callsign": "VERYLONGCH",
+                    "duration": 3600,
+                    "episodeTitle": "E" * 90,
+                    "major": 206,
+                    "minor": 65535,
+                    "offset": 10,
+                    "programId": "P16",
+                    "title": "T" * 90,
+                    "status": {"code": 200, "commandResult": 0, "msg": "OK.", "query": "/tv/getTuned"},
+                }
+            idx_16 = hub3.report_count()
+            plugin3.send_raw({"event": "config_changed", "data": {"files": ["devices"]}})
+            plugin3.send_raw({
+                "type": "media_watch",
+                "plugin_id": "directv-shef",
+                "active": True,
+                "devices": [f"d{i:02d}" for i in range(16)],
+                "ts": 2000,
+            })
+            r16 = wait_for(
+                lambda: hub3.find_report_after(idx_16, lambda r: len(r.get("states", [])) == 16),
+                timeout=8.0,
+            )
+            check("All 16 devices with long texts + now_playing fit in one report",
+                  r16 is not None and len(r16.get("states", [])) == 16,
+                  f"got={len(r16.get('states', [])) if r16 else 0}")
+        finally:
+            if plugin3 is not None:
+                if plugin3.proc.poll() is None:
+                    plugin3.proc.kill()
+                    plugin3.proc.wait(timeout=2.0)
+                plugin3.close_log()
+            hub3.close()
+
+        # ------------------------------------------------------------------
+        # 17. Short-interval helper binary: heartbeat, watch expiry & NET_UP==0
+        # ------------------------------------------------------------------
+        gcc = shutil.which("gcc")
+        src_c = os.path.join(SCRIPT_DIR, "directv_shef.c")
+        common_dir = os.path.join(os.path.dirname(SCRIPT_DIR), "common")
+        if gcc and os.path.isfile(src_c) and os.path.isdir(common_dir):
+            print("[*] 17. Heartbeat, watch expiry & NET_UP==0 (short-interval helper)")
+            short_bin = os.path.join(sock_dir, "directv_shef_short")
+            net_hdr = os.path.join(sock_dir, "test_net.h")
+            with open(net_hdr, "w", encoding="utf-8") as nf:
+                nf.write("#ifndef TEST_NET_H\n#define TEST_NET_H\n"
+                         "#include <stdlib.h>\n"
+                         "#define NET_UP(fd) (getenv(\"DTV_TEST_NET_DOWN\") ? 0 : 1)\n"
+                         "#endif\n")
+            comp = subprocess.run(
+                [gcc, "-O1", "-g",
+                 "-DWATCH_EXPIRY_MS=2000ULL", "-DHEARTBEAT_MS=3000ULL",
+                 "-include", net_hdr, f"-I{common_dir}", src_c, "-o", short_bin],
+                capture_output=True, text=True,
+            )
+            check("Compiled directv_shef_short helper binary", comp.returncode == 0, comp.stderr[:300])
+            if comp.returncode == 0:
+                wd_s = os.path.join(work_dir, "short")
+                sd_s = os.path.join(sock_dir, "short")
+                os.makedirs(wd_s, exist_ok=True)
+                os.makedirs(sd_s, exist_ok=True)
+                hub4 = MockHub(
+                    sd_s,
+                    capabilities=["device_state", "device_state_media", "plugin_state", "plugin_reply", "plugin_events", "now_playing"],
+                )
+                with hub4.lock:
+                    hub4.devices = [
+                        {"id": "sh1", "name": "Short1", "plugin": "directv-shef", "stateSource": "plugin",
+                         "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "CC0000000001", "poll_interval": 2}},
+                    ]
+                with shef.lock:
+                    shef.mode_by_client = {"CC0000000001": 0}
+                    shef.tuned_by_client = {
+                        "CC0000000001": {
+                            "callsign": "CNNHD",
+                            "duration": 3600,
+                            "episodeTitle": "News",
+                            "major": 202,
+                            "minor": 65535,
+                            "offset": 50,
+                            "programId": "PSHORT",
+                            "title": "Headline",
+                            "status": {"code": 200, "commandResult": 0, "msg": "OK.", "query": "/tv/getTuned"},
+                        }
+                    }
+                p4 = None
+                p5 = None
+                try:
+                    p4 = PluginRunner(short_bin, wd_s, hub4.sock_path, hub4.api_port, sock_dir=sd_s)
+                    s_init = wait_for(lambda: hub4.last_state("sh1"), timeout=5.0)
+                    check("Short helper reports initial state", s_init is not None and s_init.get("power") == "on")
+
+                    # Heartbeat with unchanged state within 4.5s
+                    idx_hb = hub4.report_count()
+                    hb_rep = wait_for(lambda: hub4.find_report_after(idx_hb), timeout=4.5)
+                    check("Heartbeat report arrives within 4.5s (HEARTBEAT_MS=3000)", hb_rep is not None)
+
+                    # Watch expiry after 2s, and config_changed does NOT re-activate expired watch
+                    p4.send_raw({
+                        "type": "media_watch",
+                        "plugin_id": "directv-shef",
+                        "active": True,
+                        "devices": ["sh1"],
+                        "ts": 3000,
+                    })
+                    s_on = wait_for(lambda: hub4.find_state_after(idx_hb, "sh1", lambda st: media_field(st, "title") == "Headline"),
+                                    timeout=4.0)
+                    idx_exp = hub4.report_count()
+                    s_exp = wait_for(
+                        lambda: hub4.find_state_after(idx_exp, "sh1", lambda st: media_field(st, "title") is None and st.get("playing") is None),
+                        timeout=4.5,
+                    )
+                    idx_no_res = hub4.report_count()
+                    p4.send_raw({"event": "config_changed", "data": {"files": ["devices"]}})
+                    time.sleep(1.5)
+                    resurrected = hub4.find_state_after(idx_no_res, "sh1", lambda st: media_field(st, "title") == "Headline")
+                    check("Watch expires after 2s and config_changed does NOT resurrect it",
+                          s_on is not None and s_exp is not None and resurrected is None,
+                          f"on={bool(s_on)}, exp={bool(s_exp)}, res={resurrected}")
+                    p4.stop()
+                    p4.close_log()
+                    p4 = None
+
+                    # NET_UP == 0 check: dead port keeps device available=true, power="on"
+                    wd_n = os.path.join(work_dir, "netdown")
+                    os.makedirs(wd_n, exist_ok=True)
+                    with hub4.lock:
+                        hub4.reports = []
+                        hub4.devices = [
+                            {"id": "nd1", "name": "NetDown", "plugin": "directv-shef", "stateSource": "plugin",
+                             "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "CC0000000001", "poll_interval": 2}},
+                        ]
+                    p5 = PluginRunner(short_bin, wd_n, hub4.sock_path, hub4.api_port,
+                                      extra_env={"DTV_TEST_NET_DOWN": "1"}, sock_dir=sd_s)
+                    s_nd_on = wait_for(lambda: hub4.last_state("nd1"), timeout=5.0)
+                    # Fail 5 consecutive /info/mode polls on the same port; with NET_UP==0 it must stay available=true, power="on"
+                    idx_nd = hub4.report_count()
+                    with shef.lock:
+                        shef.mode_fail_count = 5
+                    p5.send("ChannelUp", action="tap", id="nd_trig1", device_id="nd1",
+                            config={"host": "127.0.0.1", "port": shef.port, "client_addr": "CC0000000001"})
+                    time.sleep(1.6)
+                    p5.send("ChannelUp", action="tap", id="nd_trig2", device_id="nd1",
+                            config={"host": "127.0.0.1", "port": shef.port, "client_addr": "CC0000000001"})
+                    time.sleep(2.0)
+                    with shef.lock:
+                        shef.mode_fail_count = 0
+                    nd_unavail = hub4.find_state_after(idx_nd, "nd1", lambda st: st.get("available") is False)
+                    check("NET_UP==0 keeps device available=true, power='on' despite failing polls",
+                          s_nd_on is not None and s_nd_on.get("power") == "on" and nd_unavail is None,
+                          f"on={s_nd_on}, unavail={nd_unavail}")
+                    p5.stop()
+                    p5.close_log()
+                    p5 = None
+
+                    # Idle CPU check: poll_interval=0 with s_reported==0 must NOT busy-spin
+                    wd_id = os.path.join(work_dir, "idle")
+                    os.makedirs(wd_id, exist_ok=True)
+                    with hub4.lock:
+                        hub4.reports = []
+                        hub4.devices = [
+                            {"id": "idle1", "name": "Idle", "plugin": "directv-shef", "stateSource": "plugin",
+                             "config": {"host": "127.0.0.1", "port": shef.port, "client_addr": "", "poll_interval": 0}},
+                        ]
+                    p5 = PluginRunner(binary, wd_id, hub4.sock_path, hub4.api_port, sock_dir=sd_s)
+                    time.sleep(0.3)
+
+                    def _proc_cpu_s(pid):
+                        with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as sf:
+                            parts = sf.read().rsplit(")", 1)[1].split()
+                        return (int(parts[11]) + int(parts[12])) / os.sysconf("SC_CLK_TCK")
+
+                    if os.path.isfile(f"/proc/{p5.proc.pid}/stat"):
+                        c0 = _proc_cpu_s(p5.proc.pid)
+                        time.sleep(0.6)
+                        cd = _proc_cpu_s(p5.proc.pid) - c0
+                        check(f"Idle poll_interval=0 with s_reported==0 does not busy-spin (cpu={cd:.3f}s < 0.10s)",
+                              cd < 0.10, f"cpu_delta={cd:.3f}s")
+                finally:
+                    for px in (p4, p5):
+                        if px is not None:
+                            if px.proc.poll() is None:
+                                px.proc.kill()
+                                px.proc.wait(timeout=2.0)
+                            px.close_log()
+                    hub4.close()
 
     finally:
         for p in (plugin, plugin2):

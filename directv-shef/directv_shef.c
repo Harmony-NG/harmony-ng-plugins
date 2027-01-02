@@ -34,10 +34,19 @@ static uint16_t dtv_hub_api_port(void) {
 #define DTV_RETRY_MS     250
 #define DTV_QUICK_MS     1200
 #define REPORT_GAP_MS    1200
+#ifndef HEARTBEAT_MS
 #define HEARTBEAT_MS     20000
+#endif
 #define CAP_RETRY_MS     10000ULL
+#ifndef WATCH_EXPIRY_MS
 #define WATCH_EXPIRY_MS  150000ULL
+#endif
+#define DTV_PWR_POLL_MS  1000ULL
+#define DTV_PWR_WATCH_MS 15000ULL
+#define DTV_STALE_CMD_MS 1500ULL
+#define DTV_Q_MAX        8
 #define MAX_DEVS         16
+#define DTV_UNCERTAIN    (-3)
 #define DTV_ABORTED      (-2)
 #define DTV_ERR          (-1)
 
@@ -312,7 +321,9 @@ static int dtv_json_status_check(const char *json, char *err_msg, size_t err_sz)
     int64_t code = dtv_json_top_int64(obj, "code", -1, &has_code);
     if ((has_cr || has_code) && (!has_cr || cr == 0) && (!has_code || code == 200)) return 0;
     if (err_msg && err_sz) {
-        dtv_json_top_str(obj, "msg", err_msg, err_sz);
+        char raw_msg[192] = "";
+        dtv_json_top_str(obj, "msg", raw_msg, sizeof(raw_msg));
+        hub_media_text(raw_msg, err_msg, err_sz);
         if (!err_msg[0]) snprintf(err_msg, err_sz, "SHEF command failed");
     }
     return -1;
@@ -396,9 +407,11 @@ static int dtv_tcp_connect(const char *host, int port, uint64_t end_ms, int abor
 
 static int dtv_send_all(int fd, const void *buf, size_t len, uint64_t end_ms, int abort_fd) {
     const char *p = (const char *)buf;
+    int sent_any = 0;
     while (len > 0) {
         ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
         if (n > 0) {
+            sent_any = 1;
             p += n;
             len -= (size_t)n;
             continue;
@@ -406,9 +419,10 @@ static int dtv_send_all(int fd, const void *buf, size_t len, uint64_t end_ms, in
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
             int w = dtv_wait_fd(fd, POLLOUT, end_ms, abort_fd);
             if (w == 1) continue;
-            return (w == DTV_ABORTED) ? DTV_ABORTED : DTV_ERR;
+            if (w == DTV_ABORTED) return DTV_ABORTED;
+            return sent_any ? DTV_UNCERTAIN : DTV_ERR;
         }
-        return DTV_ERR;
+        return sent_any ? DTV_UNCERTAIN : DTV_ERR;
     }
     return 0;
 }
@@ -462,7 +476,7 @@ static int dtv_decode_chunked(const char *in, size_t in_len, char *out, size_t o
 }
 
 /* Non-blocking, abortable HTTP/1.1 GET. Returns HTTP status code (>= 100), DTV_ABORTED (-2),
- * or DTV_ERR (-1). */
+ * DTV_UNCERTAIN (-3) if the request was sent without a complete response, or DTV_ERR (-1). */
 static int dtv_http_get(const char *host, int port, const char *path, char *resp_buf, size_t resp_sz,
                         int timeout_ms, int abort_fd) {
     if (resp_buf && resp_sz) resp_buf[0] = '\0';
@@ -488,6 +502,7 @@ static int dtv_http_get(const char *host, int port, const char *path, char *resp
     }
 
     char raw[8192];
+    raw[0] = '\0';
     size_t got = 0;
     const char *hdr_end = NULL;
     int is_chunked = 0;
@@ -504,12 +519,12 @@ static int dtv_http_get(const char *host, int port, const char *path, char *resp
                     break;
                 }
                 if (w != 1) {
-                    if (got == 0) rc = DTV_ERR;
+                    if (got == 0) rc = DTV_UNCERTAIN;
                     break;
                 }
                 continue;
             }
-            if (got == 0) rc = DTV_ERR;
+            if (got == 0) rc = DTV_UNCERTAIN;
             break;
         }
         if (n == 0) break;
@@ -544,11 +559,11 @@ static int dtv_http_get(const char *host, int port, const char *path, char *resp
     close(fd);
 
     if (rc == DTV_ABORTED) return DTV_ABORTED;
-    if (rc == DTV_ERR || strncmp(raw, "HTTP/", 5) != 0 || !hdr_end) return DTV_ERR;
+    if (rc == DTV_UNCERTAIN || strncmp(raw, "HTTP/", 5) != 0 || !hdr_end) return DTV_UNCERTAIN;
 
     const char *sp = strchr(raw, ' ');
     int code = sp ? atoi(sp + 1) : -1;
-    if (code < 100) return DTV_ERR;
+    if (code < 100) return DTV_UNCERTAIN;
 
     const char *body = hdr_end + 4;
     size_t blen = got - (size_t)(body - raw);
@@ -698,6 +713,7 @@ typedef struct {
     int available;
     int watched;
     int has_controls;
+    int fail_count;
     char power[16];
     char playing[16];
     char app[33];
@@ -707,9 +723,23 @@ typedef struct {
     int elapsed;
     int duration;
     uint64_t elapsed_at_ms;
+    int prev_offset;
+    uint64_t prev_offset_ms;
+    char prev_prog_key[168];
     uint64_t next_poll_ms;
     uint64_t force_report_ms;
+    uint64_t pwr_watch_until_ms;
+    char pwr_watch_from[16];
+    char pwr_watch_want[16];
 } dtv_dev_t;
+
+typedef struct {
+    char data[4096];
+} dtv_qitem_t;
+
+static dtv_qitem_t s_q[DTV_Q_MAX];
+static int s_q_head;
+static int s_q_count;
 
 static dtv_dev_t s_devs[MAX_DEVS];
 static int s_ndevs;
@@ -720,11 +750,11 @@ static int s_cap_media = -1;
 static int s_cap_np = -1;
 static uint64_t s_cap_next_ms;
 static int s_watch_active;
+static int s_watch_has_msg;
+static char s_watch_buf[4096];
 static uint64_t s_watch_seen_ms;
 static int s_inv_reload;
 static uint64_t s_last_report_ms;
-static uint64_t s_session;
-static uint64_t s_seq;
 
 static inv_t s_inv = {.fd = -1};
 static dtv_dev_t s_found[MAX_DEVS];
@@ -740,6 +770,9 @@ static void dtv_clear_media(dtv_dev_t *d, const char *playing) {
     d->elapsed = -1;
     d->duration = -1;
     d->elapsed_at_ms = 0;
+    d->prev_offset = -1;
+    d->prev_offset_ms = 0;
+    d->prev_prog_key[0] = '\0';
     d->has_controls = 0;
 }
 
@@ -747,11 +780,33 @@ static void dtv_init_dev(dtv_dev_t *d) {
     d->known = 0;
     d->available = 0;
     d->watched = 0;
+    d->fail_count = 0;
     snprintf(d->power, sizeof(d->power), "unknown");
     dtv_clear_media(d, "");
     d->next_poll_ms = 0;
     d->force_report_ms = 0;
+    d->pwr_watch_until_ms = 0;
+    d->pwr_watch_from[0] = '\0';
+    d->pwr_watch_want[0] = '\0';
 }
+
+static void dtv_apply_watch(void) {
+    if (!s_watch_has_msg) return;
+    for (int i = 0; i < s_ndevs; i++) {
+        dtv_dev_t *d = &s_devs[i];
+        int now_watched = s_watch_active && plg_json_has(s_watch_buf, "devices", d->device_id);
+        if (!d->watched && now_watched) {
+            d->watched = 1;
+            d->next_poll_ms = 0;
+        } else if (d->watched && !now_watched) {
+            d->watched = 0;
+            dtv_clear_media(d, "");
+            s_dirty = 1;
+        }
+    }
+}
+
+static void dtv_expire_watch(void);
 
 static dtv_dev_t *dtv_find_dev(const char *id) {
     if (!id || !id[0]) return NULL;
@@ -846,138 +901,83 @@ static void dtv_inv_done(void) {
     if (!changed) return;
     memcpy(s_devs, s_found, sizeof(s_devs));
     s_ndevs = s_nfound;
+    dtv_expire_watch();
+    dtv_apply_watch();
     if (removed) s_dirty = 1;
     printf("[*] " PLG_ID ": tracking %d device(s)\n", s_ndevs);
 }
 
 /* ---- State serialization and reporting ---- */
 
-static void dtv_fmt_json_str_or_null(const char *s, char *out, size_t out_sz) {
-    if (!s || !s[0]) {
-        snprintf(out, out_sz, "null");
-        return;
-    }
-    char esc[264];
-    plg_json_escape(s, esc, sizeof(esc));
-    if (!esc[0]) {
-        snprintf(out, out_sz, "null");
-        return;
-    }
-    int n = snprintf(out, out_sz, "\"%s\"", esc);
-    if (n < 0 || (size_t)n >= out_sz) snprintf(out, out_sz, "null");
-}
-
-static size_t dtv_fmt_dev_state(const dtv_dev_t *d, uint64_t now_ms, char *out, size_t out_sz, int compact) {
-    char id_esc[140], playing_j[48], app_j[96], title_j[272], artist_j[272], album_j[272];
-    char elapsed_j[20], dur_j[20];
-    plg_json_escape(d->device_id, id_esc, sizeof(id_esc));
-    const char *pwr = d->available ? d->power : "unknown";
-    dtv_fmt_json_str_or_null(d->available ? d->playing : NULL, playing_j, sizeof(playing_j));
-    dtv_fmt_json_str_or_null(d->available ? d->app : NULL, app_j, sizeof(app_j));
-
-    int pos = snprintf(out, out_sz,
-                       "{\"device\":\"%s\",\"available\":%s,\"power\":\"%s\",\"input\":null,"
-                       "\"volume\":null,\"muted\":null,\"playing\":%s,\"app\":%s",
-                       id_esc, d->available ? "true" : "false", pwr, playing_j, app_j);
-    if (pos < 0 || (size_t)pos >= out_sz) return 0;
-
-    if (s_cap_media != 0 && !compact) {
-        dtv_fmt_json_str_or_null(d->available ? d->title : NULL, title_j, sizeof(title_j));
-        dtv_fmt_json_str_or_null(d->available ? d->artist : NULL, artist_j, sizeof(artist_j));
-        dtv_fmt_json_str_or_null(d->available ? d->album : NULL, album_j, sizeof(album_j));
-
-        if (d->available && d->elapsed >= 0) {
-            int cur_elapsed = d->elapsed;
-            if (strcmp(d->playing, "playing") == 0 && d->elapsed_at_ms > 0 && now_ms >= d->elapsed_at_ms) {
-                uint64_t adv = (now_ms - d->elapsed_at_ms) / 1000ULL;
-                if (adv > 86400ULL) adv = 86400ULL;
-                cur_elapsed += (int)adv;
-                if (d->duration > 0 && cur_elapsed > d->duration) cur_elapsed = d->duration;
-            }
-            snprintf(elapsed_j, sizeof(elapsed_j), "%d", cur_elapsed);
-        } else {
-            snprintf(elapsed_j, sizeof(elapsed_j), "null");
-        }
-
-        if (d->available && d->duration > 0) snprintf(dur_j, sizeof(dur_j), "%d", d->duration);
-        else snprintf(dur_j, sizeof(dur_j), "null");
-
-        int m = snprintf(out + pos, out_sz - (size_t)pos,
-                         ",\"title\":%s,\"artist\":%s,\"album\":%s,\"elapsed\":%s,\"duration\":%s",
-                         title_j, artist_j, album_j, elapsed_j, dur_j);
-        if (m < 0 || (size_t)m >= out_sz - (size_t)pos) return 0;
-        pos += m;
-    }
-
-    if (s_cap_np == 1) {
-        const char *ctrls = (d->available && d->has_controls)
-                            ? "[\"Play\",\"Pause\",\"PlayPause\",\"Stop\",\"Previous\",\"Next\"]"
-                            : "null";
-        int m = snprintf(out + pos, out_sz - (size_t)pos,
-                         ",\"controls\":%s,\"shuffle\":null,\"repeat\":null", ctrls);
-        if (m < 0 || (size_t)m >= out_sz - (size_t)pos) return 0;
-        pos += m;
-    }
-
-    if ((size_t)pos + 2 > out_sz) return 0;
-    out[pos++] = '}';
-    out[pos] = '\0';
-    return (size_t)pos;
-}
-
-static int dtv_hub_send_state(int sock_fd, const char *states_json) {
-    if (!s_has_hub_sock || !states_json || !states_json[0]) return 0;
-    if (!s_session) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        s_session = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
-    }
-    char pid_esc[96], buf[8192];
-    plg_json_escape(PLG_ID, pid_esc, sizeof(pid_esc));
-    int n = snprintf(buf, sizeof(buf),
-                     "{\"reporter\":\"%s\",\"session\":%llu,\"seq\":%llu,\"states\":%s}",
-                     pid_esc, (unsigned long long)s_session,
-                     (unsigned long long)++s_seq, states_json);
-    if (n < 0 || (size_t)n >= sizeof(buf)) return -1;
-    return plg_hub_sendto(sock_fd, buf);
-}
-
 static void dtv_report_states(int sock_fd) {
     if (!s_has_hub_sock) return;
     uint64_t now = plg_mono_ms();
     if (s_ndevs == 0) {
         if (!s_reported) return;
-        dtv_hub_send_state(sock_fd, "[]");
+        s_states_len = 0;
+        hub_state_send(sock_fd, PLG_ID);
         s_last_report_ms = now;
         s_dirty = 0;
         s_reported = 0;
         return;
     }
 
-    char states[8000];
-    size_t pos = 0;
-    states[pos++] = '[';
+    s_states_len = 0;
     for (int i = 0; i < s_ndevs; i++) {
-        char entry[1600];
-        size_t reserve = (size_t)(s_ndevs - 1 - i) * 240;
-        size_t elen = dtv_fmt_dev_state(&s_devs[i], now, entry, sizeof(entry), 0);
-        size_t need = elen + (i > 0 ? 1 : 0) + 2;
-        if (elen == 0 || pos + need + reserve > sizeof(states)) {
-            elen = dtv_fmt_dev_state(&s_devs[i], now, entry, sizeof(entry), 1);
-            need = elen + (i > 0 ? 1 : 0) + 2;
+        dtv_dev_t *d = &s_devs[i];
+        long cur_elapsed = -1;
+        if (d->available && d->elapsed >= 0) {
+            cur_elapsed = d->elapsed;
+            if (strcmp(d->playing, "playing") == 0 && d->elapsed_at_ms > 0 && now >= d->elapsed_at_ms) {
+                uint64_t adv = (now - d->elapsed_at_ms) / 1000ULL;
+                if (adv > 86400ULL) adv = 86400ULL;
+                cur_elapsed += (long)adv;
+                if (d->duration > 0 && cur_elapsed > d->duration) cur_elapsed = d->duration;
+            }
         }
-        if (elen == 0 || pos + need > sizeof(states)) continue;
-        if (pos > 1) states[pos++] = ',';
-        memcpy(states + pos, entry, elen);
-        pos += elen;
-        if (s_devs[i].force_report_ms > 0 && now >= s_devs[i].force_report_ms) {
-            s_devs[i].force_report_ms = 0;
+
+        hub_state_t st = {
+            .id = d->device_id,
+            .available = d->available,
+            .power = d->power,
+            .volume = -1,
+            .muted = -1,
+            .playing = d->playing,
+            .app = d->app
+        };
+        hub_media_t hm = {
+            .title = d->title,
+            .artist = d->artist,
+            .album = d->album,
+            .elapsed = cur_elapsed,
+            .duration = d->duration > 0 ? d->duration : -1
+        };
+        size_t tail = (size_t)(s_ndevs - 1 - i) * (s_cap_np == 1 ? 235 : 155) + (s_cap_np == 1 ? 98 : 0);
+        size_t before = s_states_len;
+        if (s_cap_media == 0) {
+            hub_state_add(&st);
+        } else {
+            hub_state_add_media(&st, &hm, tail);
+        }
+        if (s_cap_np == 1 && s_states_len > before && s_states[s_states_len - 1] == '}') {
+            const char *ctrls = (d->available && d->has_controls)
+                                ? "[\"Play\",\"Pause\",\"PlayPause\",\"Stop\",\"Previous\",\"Next\"]"
+                                : "null";
+            char extra[128];
+            int cn = snprintf(extra, sizeof(extra),
+                              ",\"controls\":%s,\"shuffle\":null,\"repeat\":null}", ctrls);
+            if (cn > 0 && (size_t)cn < sizeof(extra) &&
+                s_states_len - 1 + (size_t)cn + 1 <= sizeof(s_states)) {
+                memcpy(s_states + s_states_len - 1, extra, (size_t)cn + 1);
+                s_states_len += (size_t)cn - 1;
+            }
+        }
+        if (d->force_report_ms > 0 && now >= d->force_report_ms) {
+            d->force_report_ms = 0;
         }
     }
-    states[pos++] = ']';
-    states[pos] = '\0';
 
-    dtv_hub_send_state(sock_fd, states);
+    hub_state_send(sock_fd, PLG_ID);
     s_last_report_ms = now;
     s_dirty = 0;
     s_reported = 1;
@@ -994,7 +994,7 @@ static void dtv_flush_states(int sock_fd) {
             break;
         }
     }
-    if (force_due ||
+    if ((force_due && since >= REPORT_GAP_MS) ||
         (s_dirty && (since >= REPORT_GAP_MS || (s_ndevs == 0 && s_reported))) ||
         (s_ndevs > 0 && since >= HEARTBEAT_MS)) {
         dtv_report_states(sock_fd);
@@ -1004,11 +1004,12 @@ static void dtv_flush_states(int sock_fd) {
 /* ---- Live metadata polling ---- */
 
 static void dtv_apply_tuned(dtv_dev_t *d, const char *resp) {
-    char raw_title[128], ep_title[128], callsign[32], rating[32];
+    char raw_title[128], ep_title[128], callsign[32], rating[32], prog_id[48];
     dtv_json_top_str(resp, "title", raw_title, sizeof(raw_title));
     dtv_json_top_str(resp, "episodeTitle", ep_title, sizeof(ep_title));
     dtv_json_top_str(resp, "callsign", callsign, sizeof(callsign));
     dtv_json_top_str(resp, "rating", rating, sizeof(rating));
+    dtv_json_top_str(resp, "programId", prog_id, sizeof(prog_id));
 
     int has_maj = 0, has_min = 0, has_dur = 0, has_start = 0, has_off = 0;
     int64_t major = dtv_json_top_int64(resp, "major", 0, &has_maj);
@@ -1021,8 +1022,6 @@ static void dtv_apply_tuned(dtv_dev_t *d, const char *resp) {
     int is_vod = dtv_json_top_bool(resp, "isVod", 0, NULL);
     int is_ppv = dtv_json_top_bool(resp, "isPpv", 0, NULL);
     int is_off_air = dtv_json_top_bool(resp, "isOffAir", 0, NULL);
-
-    snprintf(d->playing, sizeof(d->playing), "%s", is_off_air ? "idle" : "playing");
 
     char ch_label[32] = "";
     if (has_maj && major > 0 && major <= 99999) {
@@ -1065,14 +1064,40 @@ static void dtv_apply_tuned(dtv_dev_t *d, const char *resp) {
     if (has_dur && raw_dur > 0 && raw_dur <= 2147483647LL) d->duration = (int)raw_dur;
     else d->duration = -1;
 
+    int valid_off = has_off && raw_off >= 0 && (d->duration <= 0 || raw_off <= (int64_t)d->duration);
+    char prog_key[168];
+    if (prog_id[0]) snprintf(prog_key, sizeof(prog_key), "p:%s|%s", prog_id, ch_label);
+    else snprintf(prog_key, sizeof(prog_key), "t:%s|%s", ch_label, d->title);
+
+    uint64_t now_ms = plg_mono_ms();
+    int is_paused = 0;
+    if (!is_off_air && valid_off) {
+        if (d->prev_offset >= 0 && raw_off == (int64_t)d->prev_offset &&
+            strcmp(prog_key, d->prev_prog_key) == 0) {
+            if (now_ms >= d->prev_offset_ms && now_ms - d->prev_offset_ms >= 1000ULL) {
+                is_paused = 1;
+            }
+        } else {
+            d->prev_offset = (int)raw_off;
+            d->prev_offset_ms = now_ms;
+            snprintf(d->prev_prog_key, sizeof(d->prev_prog_key), "%s", prog_key);
+        }
+    } else {
+        d->prev_offset = -1;
+        d->prev_offset_ms = 0;
+        d->prev_prog_key[0] = '\0';
+    }
+    snprintf(d->playing, sizeof(d->playing), "%s",
+             is_off_air ? "idle" : (is_paused ? "paused" : "playing"));
+
     int64_t now_unix = (int64_t)time(NULL);
-    if (has_off && raw_off >= 0 && (d->duration <= 0 || raw_off <= (int64_t)d->duration)) {
+    if (valid_off) {
         d->elapsed = (int)raw_off;
-        d->elapsed_at_ms = plg_mono_ms();
+        d->elapsed_at_ms = now_ms;
     } else if (has_start && raw_start > 0 && now_unix >= raw_start &&
                (d->duration <= 0 || now_unix - raw_start <= (int64_t)d->duration)) {
         d->elapsed = (int)(now_unix - raw_start);
-        d->elapsed_at_ms = plg_mono_ms();
+        d->elapsed_at_ms = now_ms;
     } else {
         d->elapsed = -1;
         d->elapsed_at_ms = 0;
@@ -1133,6 +1158,8 @@ static void dtv_expire_watch(void) {
     if (s_cap_np != 1 || !s_watch_active) return;
     if (plg_mono_ms() - s_watch_seen_ms < WATCH_EXPIRY_MS) return;
     s_watch_active = 0;
+    s_watch_has_msg = 0;
+    s_watch_buf[0] = '\0';
     for (int i = 0; i < s_ndevs; i++) {
         if (s_devs[i].watched) {
             s_devs[i].watched = 0;
@@ -1140,6 +1167,16 @@ static void dtv_expire_watch(void) {
             s_dirty = 1;
         }
     }
+}
+
+static void dtv_start_pwr_watch(dtv_dev_t *d, const char *want) {
+    if (!d || d->poll_interval_s <= 0) return;
+    uint64_t now = plg_mono_ms();
+    d->pwr_watch_until_ms = now + DTV_PWR_WATCH_MS;
+    snprintf(d->pwr_watch_from, sizeof(d->pwr_watch_from), "%s", d->power);
+    snprintf(d->pwr_watch_want, sizeof(d->pwr_watch_want), "%s", want ? want : "");
+    uint64_t soon = now + DTV_PWR_POLL_MS;
+    if (d->next_poll_ms == 0 || d->next_poll_ms > soon) d->next_poll_ms = soon;
 }
 
 static int dtv_poll_device(int abort_fd, dtv_dev_t *d) {
@@ -1168,12 +1205,11 @@ static int dtv_poll_device(int abort_fd, dtv_dev_t *d) {
         }
     }
 
+    int failed = 0;
     int has_mode = 0;
     int64_t mode = (code >= 200 && code < 300) ? dtv_json_top_int64(resp, "mode", -1, &has_mode) : -1;
     if (!has_mode || (mode != 0 && mode != 1)) {
-        next.available = 0;
-        snprintf(next.power, sizeof(next.power), "unknown");
-        dtv_clear_media(&next, "");
+        failed = 1;
     } else if (mode == 1) {
         next.available = 1;
         snprintf(next.power, sizeof(next.power), "off");
@@ -1200,9 +1236,7 @@ static int dtv_poll_device(int abort_fd, dtv_dev_t *d) {
                     d->next_poll_ms = plg_mono_ms() + poll_ms;
                     return 0;
                 }
-                next.available = 0;
-                snprintf(next.power, sizeof(next.power), "unknown");
-                dtv_clear_media(&next, "");
+                failed = 1;
             } else if (tcode != 200) {
                 dtv_clear_media(&next, "idle");
             } else {
@@ -1212,8 +1246,45 @@ static int dtv_poll_device(int abort_fd, dtv_dev_t *d) {
     }
 
     uint64_t now = plg_mono_ms();
+    if (failed) {
+        if (d->known && d->available && d->fail_count == 0) {
+            d->fail_count = 1;
+            d->next_poll_ms = now + 1000ULL;
+            return 0;
+        }
+        next.available = 0;
+        next.fail_count = (d->fail_count < 2) ? d->fail_count + 1 : 2;
+        next.pwr_watch_until_ms = 0;
+        next.pwr_watch_want[0] = '\0';
+        snprintf(next.power, sizeof(next.power), "unknown");
+        dtv_clear_media(&next, "");
+        next.next_poll_ms = now + poll_ms;
+    } else {
+        next.fail_count = 0;
+        if (next.pwr_watch_until_ms > 0) {
+            int done = 0;
+            if (next.pwr_watch_want[0] && strcmp(next.power, next.pwr_watch_want) == 0) {
+                done = 1;
+            } else if ((strcmp(next.pwr_watch_from, "on") == 0 || strcmp(next.pwr_watch_from, "off") == 0) &&
+                       strcmp(next.power, next.pwr_watch_from) != 0 && strcmp(next.power, "unknown") != 0) {
+                done = 1;
+            } else if (strcmp(next.pwr_watch_from, "unknown") == 0 && !next.pwr_watch_want[0] &&
+                       strcmp(next.power, "unknown") != 0) {
+                done = 1;
+            }
+            if (done || now >= next.pwr_watch_until_ms) {
+                next.pwr_watch_until_ms = 0;
+                next.pwr_watch_want[0] = '\0';
+                next.next_poll_ms = now + poll_ms;
+            } else {
+                next.next_poll_ms = now + DTV_PWR_POLL_MS;
+            }
+        } else {
+            next.next_poll_ms = now + poll_ms;
+        }
+    }
+
     next.known = 1;
-    next.next_poll_ms = now + poll_ms;
     if (dtv_dev_changed(d, &next, now)) s_dirty = 1;
     *d = next;
     return 0;
@@ -1235,27 +1306,28 @@ static void dtv_poll_next(int sock_fd) {
 static int dtv_send_shef_cmd(const char *host, int port, const char *path, char *err_msg, size_t err_sz) {
     char resp[2048];
     int code = dtv_http_get(host, port, path, resp, sizeof(resp), DTV_CMD_MS, -1);
+    if (code == DTV_UNCERTAIN) return DTV_UNCERTAIN;
     if (code < 0) {
         if (err_msg && err_sz) snprintf(err_msg, err_sz, "receiver unreachable");
-        return -1;
+        return DTV_ERR;
     }
     if (code < 200 || code >= 300) {
         if (err_msg && err_sz) snprintf(err_msg, err_sz, "HTTP %d", code);
-        return -1;
+        return DTV_ERR;
     }
     return dtv_json_status_check(resp, err_msg, err_sz);
 }
 
 /* ---- Pairing / discovery ---- */
 
-static void dtv_parse_locations(const char *json, char *summary, size_t sum_sz, char *only_ca,
-                                size_t only_ca_sz, int *non0_count) {
+static void dtv_parse_locations(const char *json, char *summary, size_t sum_sz) {
     summary[0] = '\0';
-    only_ca[0] = '\0';
-    *non0_count = 0;
     const char *arr = dtv_json_top_find(json, "locations");
     if (!arr || *arr != '[') return;
 
+    const size_t reserve = 20;
+    size_t slen = 0;
+    int total = 0, shown = 0, full = 0;
     const char *p = arr + 1;
     for (;;) {
         p = dtv_skip_ws(p);
@@ -1281,15 +1353,29 @@ static void dtv_parse_locations(const char *json, char *summary, size_t sum_sz, 
                 char item[96];
                 if (loc_name[0]) snprintf(item, sizeof(item), "%s = %s", loc_name, disp_ca);
                 else snprintf(item, sizeof(item), "%s", disp_ca);
-                if (summary[0]) dtv_utf8_append(summary, sum_sz, ", ");
-                dtv_utf8_append(summary, sum_sz, item);
-                if (ca_norm[0]) {
-                    (*non0_count)++;
-                    if (*non0_count == 1) snprintf(only_ca, only_ca_sz, "%s", ca_norm);
+                total++;
+                if (!full) {
+                    size_t need = (shown ? 2 : 0) + strlen(item);
+                    if (slen + need + reserve < sum_sz) {
+                        if (shown) {
+                            memcpy(summary + slen, ", ", 2);
+                            slen += 2;
+                        }
+                        size_t ilen = strlen(item);
+                        memcpy(summary + slen, item, ilen);
+                        slen += ilen;
+                        summary[slen] = '\0';
+                        shown++;
+                    } else {
+                        full = 1;
+                    }
                 }
             }
         }
         p = obj_end;
+    }
+    if (total > shown && sum_sz > slen + 1) {
+        snprintf(summary + slen, sum_sz - slen, " (+%d more)", total - shown);
     }
 }
 
@@ -1312,6 +1398,15 @@ static void dtv_handle_pair(int sock_fd, const plg_msg_t *m, int port) {
 
     char ver_resp[2048], loc_resp[4096], ver[32] = "";
     int vcode = dtv_http_get(m->host, port, "/info/getVersion", ver_resp, sizeof(ver_resp), DTV_PAIR_MS, -1);
+    if (vcode < 0) {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "No answer from %s:%d. Check the IP address, port, and that the receiver is powered on.",
+                 m->host, port);
+        plg_status(PLG_ID, 0, m->action, "error", msg, "");
+        dtv_reply(sock_fd, m, 0, msg);
+        return;
+    }
     if (vcode < 200 || vcode >= 300 || dtv_json_status_check(ver_resp, NULL, 0) != 0) {
         char msg[320];
         snprintf(msg, sizeof(msg),
@@ -1325,6 +1420,15 @@ static void dtv_handle_pair(int sock_fd, const plg_msg_t *m, int port) {
     dtv_json_top_str(ver_resp, "version", ver, sizeof(ver));
 
     int lcode = dtv_http_get(m->host, port, "/info/getLocations", loc_resp, sizeof(loc_resp), DTV_PAIR_MS, -1);
+    if (lcode < 0) {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "No answer from %s:%d. Check the IP address, port, and that the receiver is powered on.",
+                 m->host, port);
+        plg_status(PLG_ID, 0, m->action, "error", msg, "");
+        dtv_reply(sock_fd, m, 0, msg);
+        return;
+    }
     if (lcode < 200 || lcode >= 300 || dtv_json_status_check(loc_resp, NULL, 0) != 0) {
         char msg[320];
         snprintf(msg, sizeof(msg),
@@ -1336,9 +1440,8 @@ static void dtv_handle_pair(int sock_fd, const plg_msg_t *m, int port) {
         return;
     }
 
-    char locs[280], only_ca[17];
-    int non0 = 0;
-    dtv_parse_locations(loc_resp, locs, sizeof(locs), only_ca, sizeof(only_ca), &non0);
+    char locs[280];
+    dtv_parse_locations(loc_resp, locs, sizeof(locs));
 
     char msg[448];
     if (ver[0] && locs[0]) {
@@ -1353,15 +1456,53 @@ static void dtv_handle_pair(int sock_fd, const plg_msg_t *m, int port) {
 
     char host_esc[140], cfg[240];
     plg_json_escape(m->host, host_esc, sizeof(host_esc));
-    if (non0 == 1 && only_ca[0]) {
-        snprintf(cfg, sizeof(cfg), "\"host\": \"%s\", \"port\": %d, \"client_addr\": \"%s\"",
-                 host_esc, port, only_ca);
-    } else {
-        snprintf(cfg, sizeof(cfg), "\"host\": \"%s\", \"port\": %d", host_esc, port);
-    }
+    snprintf(cfg, sizeof(cfg), "\"host\": \"%s\", \"port\": %d", host_esc, port);
 
     plg_status(PLG_ID, 1, m->action, "done", msg, cfg);
     dtv_reply(sock_fd, m, 1, msg);
+}
+
+/* ---- Message queue (cancel queued repeats on release) ---- */
+
+static void dtv_q_drain(int fd) {
+    while (s_q_count < DTV_Q_MAX) {
+        int idx = (s_q_head + s_q_count) % DTV_Q_MAX;
+        ssize_t n = recv(fd, s_q[idx].data, sizeof(s_q[idx].data) - 1, MSG_DONTWAIT);
+        if (n < 0) break;
+        if (n == 0) continue;
+        s_q[idx].data[n] = '\0';
+        s_q_count++;
+    }
+}
+
+static int dtv_q_pop(char *out, size_t out_sz) {
+    if (s_q_count <= 0) return 0;
+    dtv_qitem_t *it = &s_q[s_q_head];
+    size_t len = strlen(it->data);
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(out, it->data, len);
+    out[len] = '\0';
+    s_q_head = (s_q_head + 1) % DTV_Q_MAX;
+    s_q_count--;
+    return 1;
+}
+
+static int dtv_q_has_release(const char *dev_id, const char *cmd) {
+    for (int i = 0; i < s_q_count; i++) {
+        const char *q = s_q[(s_q_head + i) % DTV_Q_MAX].data;
+        char ev[32], type_b[32];
+        if (plg_event(q, ev, sizeof(ev))) continue;
+        if (dtv_json_top_str(q, "type", type_b, sizeof(type_b)) && strcmp(type_b, "media_watch") == 0) continue;
+        char q_dev[64], q_cmd[64], q_act[24];
+        plg_json_str(q, "device_id", q_dev, sizeof(q_dev));
+        plg_json_str(q, "command", q_cmd, sizeof(q_cmd));
+        plg_json_str(q, "action", q_act, sizeof(q_act));
+        if (strcmp(q_dev, dev_id) == 0 && strcasecmp(q_cmd, cmd) == 0) {
+            if (strcmp(q_act, "release") == 0) return 1;
+            if (strcmp(q_act, "press") == 0 || strcmp(q_act, "tap") == 0 || !q_act[0]) return 0;
+        }
+    }
+    return 0;
 }
 
 /* ---- Message dispatch ---- */
@@ -1381,7 +1522,6 @@ static int dtv_is_event_repoll_cmd(const char *cmd) {
     char key[36];
     int oneshot = 0;
     if (dtv_map_key(cmd, key, sizeof(key), &oneshot) != 0) return 0;
-    if (strcmp(key, "power") == 0) return 0; /* PR #176: never treat PowerToggle as power-on hint */
     return dtv_should_quick_repoll(key, 0) ||
            strcmp(key, "rew") == 0 || strcmp(key, "ffwd") == 0 ||
            strcmp(key, "replay") == 0 || strcmp(key, "advance") == 0 ||
@@ -1403,7 +1543,18 @@ static void dtv_handle_event(const char *buf, const char *ev) {
         plg_json_str(buf, "command", cmd, sizeof(cmd));
 
         int is_pwr_on_off = (strcmp(pwr, "on") == 0 || strcmp(pwr, "off") == 0);
+        int is_pwr_toggle = (strcmp(pwr, "toggle") == 0);
+        int is_pwr_evt = is_pwr_on_off || is_pwr_toggle;
         int is_own_cmd = dtv_is_event_repoll_cmd(cmd);
+        char mapped_key[36] = "";
+        int oneshot = 0;
+        int cmd_is_pwr = 0;
+        if (cmd[0] && dtv_map_key(cmd, mapped_key, sizeof(mapped_key), &oneshot) == 0) {
+            if (strcmp(mapped_key, "poweron") == 0 || strcmp(mapped_key, "poweroff") == 0 ||
+                strcmp(mapped_key, "power") == 0) {
+                cmd_is_pwr = 1;
+            }
+        }
         uint64_t now = plg_mono_ms();
 
         for (int i = 0; i < s_ndevs; i++) {
@@ -1412,7 +1563,13 @@ static void dtv_handle_event(const char *buf, const char *ev) {
             int is_linked = (!is_own && plg_json_has(buf, "linkedTo", d->device_id));
             if (!is_own && !is_linked) continue;
 
-            if ((is_pwr_on_off || (is_own && is_own_cmd)) && d->poll_interval_s > 0) {
+            if (is_pwr_evt || (is_own && cmd_is_pwr)) {
+                /* Reading after a toggle only polls and never sends a command. */
+                const char *want = is_pwr_on_off ? pwr
+                                 : (strcmp(mapped_key, "poweron") == 0 ? "on"
+                                 : (strcmp(mapped_key, "poweroff") == 0 ? "off" : ""));
+                dtv_start_pwr_watch(d, want);
+            } else if (is_own && is_own_cmd && d->poll_interval_s > 0) {
                 d->next_poll_ms = now + DTV_QUICK_MS;
             }
             if (is_own && is_pwr_on_off) {
@@ -1427,18 +1584,13 @@ static void dtv_handle_media_watch(const char *buf) {
     int active = dtv_json_top_bool(buf, "active", 0, NULL);
     s_watch_seen_ms = plg_mono_ms();
     s_watch_active = active;
-    for (int i = 0; i < s_ndevs; i++) {
-        dtv_dev_t *d = &s_devs[i];
-        int now_watched = active && plg_json_has(buf, "devices", d->device_id);
-        if (!d->watched && now_watched) {
-            d->watched = 1;
-            d->next_poll_ms = 0;
-        } else if (d->watched && !now_watched) {
-            d->watched = 0;
-            dtv_clear_media(d, "");
-            s_dirty = 1;
-        }
+    s_watch_has_msg = 1;
+    if (active) {
+        snprintf(s_watch_buf, sizeof(s_watch_buf), "%s", buf);
+    } else {
+        s_watch_buf[0] = '\0';
     }
+    dtv_apply_watch();
 }
 
 static void dtv_handle_control(int sock_fd, const char *buf, const plg_msg_t *m, const char *ctrl, int port) {
@@ -1485,10 +1637,12 @@ static void dtv_handle_control(int sock_fd, const char *buf, const plg_msg_t *m,
     char base[96], path[128], err[128] = "";
     snprintf(base, sizeof(base), "/remote/processKey?key=%s&hold=keyPress", shef_key);
     dtv_build_path_ca(path, sizeof(path), base, ca);
-    int ok = (dtv_send_shef_cmd(host, port, path, err, sizeof(err)) == 0);
-    if (ok && tracked && tracked->poll_interval_s > 0) {
+    int rc = dtv_send_shef_cmd(host, port, path, err, sizeof(err));
+    if ((rc == 0 || rc == DTV_UNCERTAIN) && tracked && tracked->poll_interval_s > 0) {
         tracked->next_poll_ms = plg_mono_ms() + DTV_QUICK_MS;
     }
+    if (rc == DTV_UNCERTAIN) return;
+    int ok = (rc == 0);
     dtv_reply(sock_fd, m, ok, ok ? "" : err);
 }
 
@@ -1537,6 +1691,13 @@ static void dtv_handle_msg(int sock_fd, const char *buf) {
 
     if (m.stale) return;
 
+    char ts_s[24];
+    plg_json_str(buf, "ts", ts_s, sizeof(ts_s));
+    uint64_t ts_ms = strtoull(ts_s, NULL, 10);
+    if (!m.is_release && ts_ms > 0 && plg_mono_ms() > ts_ms + DTV_STALE_CMD_MS) {
+        return;
+    }
+
     char ctrl[32] = "";
     dtv_json_top_str(buf, "control", ctrl, sizeof(ctrl));
     if (ctrl[0]) {
@@ -1579,10 +1740,12 @@ static void dtv_handle_msg(int sock_fd, const char *buf) {
         if (has_minor) snprintf(base, sizeof(base), "/tv/tune?major=%d&minor=%d", major, minor);
         else snprintf(base, sizeof(base), "/tv/tune?major=%d", major);
         dtv_build_path_ca(path, sizeof(path), base, ca);
-        int ok = (dtv_send_shef_cmd(m.host, port, path, err, sizeof(err)) == 0);
-        if (ok && tracked && tracked->poll_interval_s > 0) {
+        int rc = dtv_send_shef_cmd(m.host, port, path, err, sizeof(err));
+        if ((rc == 0 || rc == DTV_UNCERTAIN) && tracked && tracked->poll_interval_s > 0) {
             tracked->next_poll_ms = plg_mono_ms() + DTV_QUICK_MS;
         }
+        if (rc == DTV_UNCERTAIN) return;
+        int ok = (rc == 0);
         dtv_reply(sock_fd, &m, ok, ok ? "" : err);
         return;
     }
@@ -1607,37 +1770,65 @@ static void dtv_handle_msg(int sock_fd, const char *buf) {
         return;
     }
 
+    if (m.is_repeat && repeatable) {
+        dtv_q_drain(sock_fd);
+        if (dtv_q_has_release(m.device_id, m.command)) return;
+    }
+
     char base[96], path[128], err[128] = "";
     snprintf(base, sizeof(base), "/remote/processKey?key=%s&hold=keyPress", shef_key);
     dtv_build_path_ca(path, sizeof(path), base, ca);
-    int ok = (dtv_send_shef_cmd(m.host, port, path, err, sizeof(err)) == 0);
-    if (ok && tracked && tracked->poll_interval_s > 0 && dtv_should_quick_repoll(shef_key, 0)) {
-        tracked->next_poll_ms = plg_mono_ms() + DTV_QUICK_MS;
+    int rc = dtv_send_shef_cmd(m.host, port, path, err, sizeof(err));
+    if (tracked && (rc == 0 || rc == DTV_UNCERTAIN)) {
+        if (strcmp(shef_key, "poweron") == 0) dtv_start_pwr_watch(tracked, "on");
+        else if (strcmp(shef_key, "poweroff") == 0) dtv_start_pwr_watch(tracked, "off");
+        else if (strcmp(shef_key, "power") == 0) dtv_start_pwr_watch(tracked, "");
+        else if (rc == 0 && tracked->poll_interval_s > 0 && dtv_should_quick_repoll(shef_key, 0)) {
+            tracked->next_poll_ms = plg_mono_ms() + DTV_QUICK_MS;
+        }
     }
+    if (rc == DTV_UNCERTAIN) return;
+    int ok = (rc == 0);
     if (plg_once(&m)) dtv_reply(sock_fd, &m, ok, ok ? "" : err);
 }
 
 /* ---- Main loop ---- */
 
+static void dtv_min_deadline(int *timeout_ms, uint64_t now, uint64_t deadline) {
+    if (now >= deadline) {
+        *timeout_ms = 0;
+        return;
+    }
+    uint64_t rem = deadline - now;
+    if (rem < (uint64_t)*timeout_ms) *timeout_ms = (int)rem;
+}
+
 static int dtv_calc_poll_timeout(void) {
+    if (s_q_count > 0) return 0;
     uint64_t now = plg_mono_ms();
-    int timeout_ms = 500;
+    int timeout_ms = 60000;
+
+    if (s_inv.fd < 0) dtv_min_deadline(&timeout_ms, now, s_inv.next);
+    else dtv_min_deadline(&timeout_ms, now, s_inv.deadline);
+
+    if (s_ndevs > 0 && s_has_hub_sock) {
+        if (s_cap_media < 0 || s_cap_np < 0) dtv_min_deadline(&timeout_ms, now, s_cap_next_ms);
+        if (s_cap_np == 1 && s_watch_active) dtv_min_deadline(&timeout_ms, now, s_watch_seen_ms + WATCH_EXPIRY_MS);
+        if (s_reported) dtv_min_deadline(&timeout_ms, now, s_last_report_ms + HEARTBEAT_MS);
+    }
+
+    uint64_t gap_at = s_reported ? (s_last_report_ms + REPORT_GAP_MS) : 0;
     for (int i = 0; i < s_ndevs; i++) {
         if (s_devs[i].force_report_ms > 0) {
-            if (now >= s_devs[i].force_report_ms) return 0;
-            uint64_t rem = s_devs[i].force_report_ms - now;
-            if (rem < (uint64_t)timeout_ms) timeout_ms = (int)rem;
+            uint64_t due = s_devs[i].force_report_ms > gap_at ? s_devs[i].force_report_ms : gap_at;
+            dtv_min_deadline(&timeout_ms, now, due);
         }
-        if (s_devs[i].poll_interval_s <= 0) continue;
-        if (now >= s_devs[i].next_poll_ms) return 0;
-        uint64_t rem = s_devs[i].next_poll_ms - now;
-        if (rem < (uint64_t)timeout_ms) timeout_ms = (int)rem;
+        if (s_devs[i].poll_interval_s > 0) dtv_min_deadline(&timeout_ms, now, s_devs[i].next_poll_ms);
     }
+
     if (s_dirty && s_has_hub_sock) {
-        uint64_t since = s_reported ? (now - s_last_report_ms) : REPORT_GAP_MS;
-        if (since >= REPORT_GAP_MS || (s_ndevs == 0 && s_reported)) return 0;
-        uint64_t rem = REPORT_GAP_MS - since;
-        if (rem < (uint64_t)timeout_ms) timeout_ms = (int)rem;
+        if (s_ndevs == 0 && s_reported) return 0;
+        dtv_min_deadline(&timeout_ms, now, gap_at);
     }
     return timeout_ms;
 }
@@ -1672,12 +1863,11 @@ int main(int argc, char **argv) {
         if (r < 0 && errno != EINTR) break;
 
         if (r > 0 && (p[0].revents & POLLIN)) {
-            ssize_t n;
-            while (plg_running && (n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
-                if (n == 0) continue;
-                buf[n] = '\0';
-                dtv_handle_msg(fd, buf);
-            }
+            dtv_q_drain(fd);
+        }
+        while (plg_running && dtv_q_pop(buf, sizeof(buf))) {
+            dtv_handle_msg(fd, buf);
+            if (s_q_count == 0) dtv_q_drain(fd);
         }
 
         if (s_inv.fd >= 0 && inv_step(&s_inv, r > 0 ? p[1].revents : 0, dtv_inv_device)) {

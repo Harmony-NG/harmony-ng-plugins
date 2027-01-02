@@ -37,13 +37,13 @@ Assign the receiver (or HS17/HR54 server) a static DHCP lease on your router so 
 | **SHEF Port** | `port` | `8080` | SHEF HTTP port (default `8080`). |
 | **Client Address** | `client_addr` | `""` | Optional 12-hex-digit MAC of a Genie Mini / Gemini client (colons are stripped automatically, e.g. `ac:91:9b:15:f8:71` → `AC919B15F871`). Leave blank or `0` for standalone/main receivers. |
 
-Use **Pair / Check** (`start_pair`) in the Harmony-NG Web UI to query `/info/getVersion` and `/info/getLocations`, confirming the receiver's SHEF version (`2.5`) and listing every connected Genie client name and `clientAddr` (for example, `LIVING RM DTV` → `AC919B15F871`).
+Use **Discover** (`start_pair`) in the Harmony-NG Web UI to query `/info/getVersion` and `/info/getLocations`, confirming the receiver's SHEF version (`2.5`) and listing every connected Genie client name and `clientAddr` (for example, `LIVING RM DTV` → `AC919B15F871`). `client_addr` is intentionally left blank so you can keep it empty for standalone or main Genie DVR receivers (`HR34`/`HR44`/`HR54`), or copy a Genie Mini / Gemini address from the listed rooms.
 
 ---
 
 ## SHEF Command Reference
 
-All default commands use `PLUGIN:directv-shef:<command>` and map to `/remote/processKey` with `hold=keyPress` (HS17 / C71KW Gemini clients auto-repeat or double-trigger on `keyDown`/`keyUp` during a single tap). One-shot keys (`Select`, `Guide`, `Menu`, `Back`, `Exit`, digits, power, transport, `Tune:...`) act once on `tap`/`press` and ignore `repeat`/`release`; repeatable navigation, channel, and seek keys (`DirectionUp`/`Down`/`Left`/`Right`, `ChannelUp`/`Down`, `Rewind`/`FastForward`) send `keyPress` per Hub repeat datagram.
+Command names and endpoints follow the [DIRECTV SHEF Command Set (DTV-MD-0359)](https://github.com/mikecarlton/directv-control). All default commands use `PLUGIN:directv-shef:<command>` and map to `/remote/processKey` with `hold=keyPress` (HS17 / C71KW Gemini clients auto-repeat or double-trigger on `keyDown`/`keyUp` during a single tap). One-shot keys (`Select`, `Guide`, `Menu`, `Back`, `Exit`, digits, power, transport, `Tune:...`) act once on `tap`/`press` and ignore `repeat`/`release`; repeatable navigation, channel, and seek keys (`DirectionUp`/`Down`/`Left`/`Right`, `ChannelUp`/`Down`, `Rewind`/`FastForward`) send `keyPress` per Hub repeat datagram.
 
 ### Standard Remote Keys (44 Default Commands)
 
@@ -66,7 +66,7 @@ All default commands use `PLUGIN:directv-shef:<command>` and map to `/remote/pro
 | | `Active` | `active` | Active / interactive menu |
 | **Transport** | `Play` | `play` | Play |
 | | `Pause` | `pause` | Pause |
-| | `PlayPause` | `pause` | Toggle play/pause (mapped to SHEF `pause`) |
+| | `PlayPause` | `play` / `pause` | Toggles play/pause (`play` when `"paused"`, `pause` otherwise) |
 | | `Stop` | `stop` | Stop |
 | | `Rewind` | `rew` | Rewind |
 | | `FastForward` | `ffwd` | Fast forward |
@@ -75,7 +75,7 @@ All default commands use `PLUGIN:directv-shef:<command>` and map to `/remote/pro
 | | `Advance` | `advance` | 30-second advance (skip forward) |
 | **Channel & Display** | `ChannelUp` | `chanup` | Channel / page up |
 | | `ChannelDown` | `chandown` | Channel / page down |
-| | `PrevChannel` | `prev` | Return to previous channel |
+| | `ChannelPrev` | `prev` | Return to previous channel |
 | | `Format` | `format` | Aspect ratio / video format |
 | **Color Keys** | `Red` | `red` | Red soft key |
 | | `Green` | `green` | Green soft key |
@@ -137,8 +137,8 @@ The **DIRECTV C71KW (Gemini)** runs Android TV for streaming apps (Netflix, YouT
 To control both in a single Harmony-NG device:
 
 1. Create a **`Combined`** device in Harmony-NG.
-2. Add your **`directv-shef`** commands (`Guide`, `List`, `Record`, `ChannelUp`/`ChannelDown`, `Tune:...`, `Number0`–`Number9`, DVR transport) using the HS17 IP and the Gemini's `client_addr`, and set **State source** to `directv-shef` for live TV Now Playing metadata and power state.
-3. Add **`android-tv`** commands for streaming app launches (`app:netflix`, `app:youtube`), Google Assistant / Search, and Android TV Home/Back when using third-party apps.
+2. Add **`directv-shef` as the first (primary) plugin** on the Combined device — a Combined device takes its state only from its first (primary) plugin, so putting `android-tv` first causes `directv-shef` to report no state for that device. Add your `directv-shef` commands (`Guide`, `List`, `Record`, `ChannelUp`/`ChannelDown`, `Tune:...`, `Number0`–`Number9`, DVR transport) using the HS17 IP and the Gemini's `client_addr`, and set **State source** to `directv-shef` for live TV Now Playing metadata and power state.
+3. Add **`android-tv`** second for streaming app launches (`app:netflix`, `app:youtube`), Google Assistant / Search, and Android TV Home/Back when using third-party apps.
 
 ---
 
@@ -179,4 +179,4 @@ This builds `directv-shef/bin/directv_shef` (`v4-time64`, compiled with `-no-pie
 
 1. Open the Harmony-NG Hub Web UI in your browser (`4.0.1+`, `v4-time64`).
 2. Navigate to **Settings → Plugins** and install **DIRECTV IP Control (SHEF)** from the marketplace (or upload `dist/directv-shef-plugin-v4-time64.tar.gz`).
-3. Add a new **DIRECTV Receiver (SHEF)** device, enter its IP address (and optional `client_addr`), click **Discover** (`start_pair`) to verify connectivity and discover Genie clients, and set **State source** to **Plugin** to enable live Now Playing reporting.
+3. Add a new **DIRECTV Receiver / Genie Client** device, enter its IP address (and optional `client_addr`), click **Discover** (`start_pair`) to verify connectivity and discover Genie clients, and set **State source** to **Plugin** to enable live Now Playing reporting.
