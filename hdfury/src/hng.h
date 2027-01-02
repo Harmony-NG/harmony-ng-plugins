@@ -1,5 +1,5 @@
-/* hng.h 1.9.4 sha256:4219af50c604a6b697767c5e5f8387b5fb4e2a32ee559e6a45dff6f96a78b103 (vendored copy of the framework header, do not edit; hng_gen.py --check verifies it) */
-/* hng.h: the Harmony-NG plugin framework in one header. Version 1.9.4 (semver, HNG_FRAMEWORK_VERSION).
+/* hng.h 1.13.1 sha256:f966139cc5090cab8b87b811935ece1b94591d0975fae0b5f886eee0070028fb (copy of the header of https://github.com/mase1981/hng-framework, change it there; hng-gen --check verifies this copy) */
+/* hng.h: the Harmony-NG plugin framework in one header. Version 1.13.1 (semver, HNG_FRAMEWORK_VERSION).
  *
  * A plugin is one C file: a declaration of the device (the tables) plus the callbacks it needs.
  *
@@ -15,8 +15,15 @@
  * What the engine does: one TCP connection per device (text lines) or, with HNG_HTTP, HTTP(S) requests through a worker process
  * (hng_http.h), a command queue decided at its front, polling by deadlines, state parsing from the rules, the Hub's device list, state reports, pairing, one reply per command.
  *
- * API: 12 functions (hng_main, hng_send, hng_reply, hng_text, hng_num, hng_set_text, hng_set_num, hng_now, hng_wake,
- * hng_token_save, hng_token_load, hng_default_decide) and 8 callbacks (hng_ops_t). Everything else in this file is internal.
+ * Two more kinds of device, each with a #define before this file:
+ *     HNG_WS      websocket: .ws = "/path" (.wss = 1 for TLS); a wire is a text message, a message from the device is a line of any
+ *                 length up to 16 KB (on_line, hng_json). Needs BearSSL (manifest: "requires_libs": ["libbearssl.so.0"]).
+ *     HNG_BINARY  binary over TCP: .frame says where a frame ends, a wire is hex ("AA 01 {value}"), on_frame gets the bytes.
+ *
+ * A text device that answers in JSON, one object per line, has #define HNG_JSON before this file: hng_json, lines up to 16 KB.
+ * API: 15 functions (hng_main, hng_asked, hng_send, hng_reply, hng_cfg, hng_text, hng_num, hng_set_text, hng_set_num, hng_json, hng_now, hng_wake,
+ * hng_token_save, hng_token_load, hng_default_decide; hng_json with HNG_WS, HNG_HTTP or HNG_JSON) and 10 callbacks (hng_ops_t). Everything else
+ * in this file is internal.
  * A wire may hold placeholders: {value} (a slider's number), {key} of a config field, {field+n} and {field-n} (a number of
  * the state, stepped within 0 to 100), {!field} (the device's word for the other of on and off). '\n' splits a wire in two requests.
  * HTTP: a wire is the request target, for a GET; "target\tPOST {json}" (or PUT) sends a JSON body, whose values are JSON text.
@@ -24,11 +31,24 @@
  */
 #ifndef HNG_H
 #define HNG_H
-#define HNG_FRAMEWORK_VERSION "1.9.4"
+#define HNG_FRAMEWORK_VERSION "1.13.1"
 #include <ctype.h>
+#include <limits.h>
 #include <stdarg.h>
 #include "plugin.h"
 #include "wol.h"
+#if defined(HNG_HTTP) + defined(HNG_WS) + defined(HNG_BINARY) > 1
+#error "hng.h: one of HNG_HTTP, HNG_WS and HNG_BINARY"
+#endif
+#if defined(HNG_HTTP) || defined(HNG_WS)
+#include <sys/prctl.h>
+#endif
+#ifdef HNG_WS
+#ifndef PRIVATE_LOG /* ws.h and tls.h would print the address of the unit */
+#define PRIVATE_LOG
+#endif
+#include "ws.h"
+#endif
 
 #ifndef HNG_MAX_DEVS
 #define HNG_MAX_DEVS 8
@@ -44,6 +64,21 @@
 #define HNG_VALUE_LEN 128 /* a title of 127 bytes */
 #define HNG_WIRE_LEN 512
 #define HNG_LINE_MAX 32784 /* a whole answer */
+#elif defined(HNG_WS)
+#define HNG_VALUE_LEN 128
+#define HNG_WIRE_LEN 512
+#ifndef HNG_WS_MAX
+#define HNG_WS_MAX 16384 /* a longer message is dropped; a unit that sends its whole state in one raises it */
+#endif
+#define HNG_LINE_MAX HNG_WS_MAX /* a whole message */
+#elif defined(HNG_BINARY)
+#define HNG_VALUE_LEN 64
+#define HNG_WIRE_LEN 512
+#define HNG_LINE_MAX 1024 /* a whole frame */
+#elif defined(HNG_JSON)
+#define HNG_VALUE_LEN 128
+#define HNG_WIRE_LEN 512
+#define HNG_LINE_MAX 16384 /* one JSON answer */
 #else
 #define HNG_VALUE_LEN 64
 #define HNG_WIRE_LEN 160
@@ -84,6 +119,21 @@ typedef struct hng_dev hng_dev_t;
 typedef struct hng_job hng_job_t;
 
 enum { HNG_SEND, HNG_WAIT, HNG_REFUSE };
+/* What on_line and on_frame may return besides 1: the device said no; or it is news the device sent by itself, not the reply */
+enum { HNG_ERROR = -1, HNG_NEWS = 2 };
+
+/* Where a frame of a binary device ends. Give one of: size, end, len_bytes. Bytes before .start are skipped.
+ * With a length: the frame is the len_at bytes before the field, the field, as many bytes as it says, and .tail more
+ * (negative when the length counts more than what follows it). */
+typedef struct {
+    const char *start;   /* the bytes every frame of the device begins with; NULL: none (no 0x00 in it) */
+    int size;            /* every frame has this many bytes */
+    const char *end;     /* the bytes every frame ends with (no 0x00 in it) */
+    int len_at;          /* position of the length field, counted from 0 */
+    int len_bytes;       /* its width: 1, 2 or 4 */
+    int little;          /* low byte first */
+    int tail;            /* bytes of the frame after what the length counts, e.g. a checksum or an end byte */
+} hng_frame_t;
 
 /* The callbacks; every one may be NULL (the table-driven default runs) */
 typedef struct {
@@ -92,9 +142,11 @@ typedef struct {
     int (*build_poll)(hng_dev_t *d, int step, char *wire, size_t sz);   /* 1 wire written, 0 round over, -1 skip step */
     int (*decide)(hng_dev_t *d, hng_job_t *job, char *wire, size_t sz); /* front job: HNG_SEND with wire, HNG_WAIT, HNG_REFUSE (wire = reason) */
     void (*on_state)(hng_dev_t *d);                                     /* the rules changed the state */
-    void (*on_expire)(hng_dev_t *d, hng_job_t *job);                    /* a job waited too long and is answered ok false */
+    void (*on_expire)(hng_dev_t *d, hng_job_t *job);                    /* a job waited CMD_WAIT_MS (3 s) and is answered ok false */
     void (*on_failure)(hng_dev_t *d, const char *why);                  /* connection failed or broke */
     int (*before_send)(hng_dev_t *d, char *wire, size_t sz);            /* last change of a wire; 0 refuses it */
+    int (*on_frame)(hng_dev_t *d, const unsigned char *frame, size_t n); /* binary: a frame came in; 1 reply, HNG_ERROR, HNG_NEWS */
+    int (*before_frame)(hng_dev_t *d, unsigned char *frame, int n, size_t sz); /* binary: last change of the n bytes (a checksum); the new n, 0 refuses */
 } hng_ops_t;
 
 /* The declaration of a device. Unset numbers and strings take the defaults noted here. */
@@ -103,6 +155,7 @@ typedef struct {
     int port;                        /* default TCP port */
     const char *term;                /* appended to every wire; default "\r" */
     int request;                     /* 0 push: the device sends its state; 1 request: one exchange in flight, the reply answers the command */
+    char eol;                        /* a line of the device ends with this too, e.g. ';' (CR and LF always end one) */
     const char *strip;               /* characters removed from incoming lines (a prompt); default none */
     const char *const *errors;       /* request mode: a reply with one of these (any case) refuses the command */
     int n_errors;
@@ -125,13 +178,22 @@ typedef struct {
     int n_headers;
     const char *basic_user, *basic_pass; /* HTTP basic authentication from these config fields; no user field: an empty user */
     int tls_any;                        /* HTTPS to a device with its own certificate (HNG_TLS_ANY) */
+    const char *ws;                     /* websocket (HNG_WS): the path, may hold {key} of a config field; default "/" */
+    int wss;                            /* websocket over TLS: the unit's key is pinned on first use, Check forgets the pin */
+    const char *ws_origin;              /* websocket: a unit that asks for an Origin header gets this followed by its host, e.g. "ws://" */
+    const hng_frame_t *frame;           /* binary (HNG_BINARY): where a frame ends */
     const char *const *cfg, *const *cfg_default; /* the config fields wires and url use */
     int n_cfg;
     unsigned cfg_secret;                /* bit i: cfg[i] is never logged */
+    const char *wake_mac;               /* the cfg field with the MAC: PowerOn or PowerToggle to a device that cannot be reached sends Wake-on-LAN and is answered ok */
+    const char *learn_mac;              /* the state field with the MAC the device reports: kept in the data folder and used for wake-up when wake_mac is unset or empty */
+    const char *percent;                /* characters that a setting placed in a wire has percent-encoded, e.g. "&=%" for a query string */
+    int away_is_off;                    /* a unit that cannot be reached is reported as there and powered off (a device that closes its port in standby) */
     const hng_select_t *selects;
     int n_selects;
     int poll_ms, reply_ms;           /* defaults 30000 and 1000 */
     int gap_ms;                      /* quiet time before the next request to a device, default 500: small control ports hang when hammered */
+    int linger_ms;                   /* TCP and binary: a device with one session is let go after this long with nothing to say; 0 keeps it */
     hng_ops_t ops;
 } hng_plugin_t;
 
@@ -140,12 +202,15 @@ typedef struct {
 /* ---- API ---- */
 
 int hng_main(int argc, char **argv, const hng_plugin_t *p);            /* the main loop; returns the exit code */
+const char *hng_asked(const hng_dev_t *d);                             /* the wire (as written, before placeholders) whose answer is awaited, "" when none */
 int hng_send(hng_dev_t *d, const char *wire);                          /* queue a wire: it leaves after the gap and, in request mode, the reply before it; 0 queued, -1 down or full */
 void hng_reply(int fd, const char *id, int ok, const char *why);       /* the one reply of a command (fd -1: own socket) */
+const char *hng_cfg(const hng_dev_t *d, const char *key);              /* the value of a setting of .cfg, "" when unset */
 const char *hng_text(const hng_dev_t *d, const char *field);           /* state value of a text or enum field, "" when unknown */
 long hng_num(const hng_dev_t *d, const char *field);                   /* state value of a number field, -1 when unknown */
 void hng_set_text(hng_dev_t *d, const char *field, const char *v);     /* change the state; the Hub gets a report */
 void hng_set_num(hng_dev_t *d, const char *field, long v);
+int hng_json(const char *json, const char *path, char *out, size_t sz); /* HNG_WS, HNG_HTTP: the value at "a.b.0"; 0 when none */
 uint64_t hng_now(void);                                                /* monotonic ms */
 int hng_wake(const char *mac, const char *bcast, int port);            /* magic packet, 3 times; 0 sent */
 int hng_token_save(const char *dir, const char *name, const char *text); /* written whole, renamed, mode 0600 */
@@ -161,7 +226,7 @@ int hng_default_decide(hng_dev_t *d, hng_job_t *job, char *wire, size_t sz); /* 
 #ifndef HNG_LINE_MAX
 #define HNG_LINE_MAX 128
 #endif
-#ifdef HNG_HTTP
+#if defined(HNG_HTTP) || defined(HNG_WS) || defined(HNG_JSON) /* JSON: names and titles are UTF-8 */
 #define HNG_LINE_UTF8 1
 #else
 #define HNG_LINE_UTF8 0
@@ -171,6 +236,7 @@ typedef struct {
     char buf[HNG_LINE_MAX];
     size_t len;
     int iac, over;
+    char eol;
 } hng_line_t;
 
 PLG_FN void hng_line_feed(hng_line_t *l, const unsigned char *d, size_t n, int telnet,
@@ -191,7 +257,7 @@ PLG_FN void hng_line_feed(hng_line_t *l, const unsigned char *d, size_t n, int t
                 continue;
             }
         }
-        if (c == '\r' || c == '\n') {
+        if (c == '\r' || c == '\n' || (l->eol && c == (unsigned char)l->eol)) {
             if (!l->over && l->len) {
                 l->buf[l->len] = '\0';
                 line(ctx, l->buf);
@@ -206,6 +272,54 @@ PLG_FN void hng_line_feed(hng_line_t *l, const unsigned char *d, size_t n, int t
     }
 }
 
+
+/* hng-kit: frame reader for binary protocols, the same buffer: a frame is handed over whole or dropped whole. */
+PLG_FN void hng_frame_feed(hng_line_t *l, const hng_frame_t *f, const unsigned char *d, size_t n,
+                           void (*frame)(void *ctx, const unsigned char *p, size_t n), void *ctx) {
+    size_t sn = f->start ? strlen(f->start) : 0, en = f->end ? strlen(f->end) : 0;
+    unsigned char *b = (unsigned char *)l->buf;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = d[i];
+        if (l->over > 0) { /* the rest of a frame that was too long */
+            l->over--;
+            continue;
+        }
+        if (l->len < sn && c != (unsigned char)f->start[l->len]) {
+            l->len = 0;
+            if (c != (unsigned char)f->start[0]) continue;
+        }
+        b[l->len++] = c;
+        int whole = 0;
+        if (f->size) {
+            whole = l->len >= (size_t)f->size;
+        } else if (en) {
+            whole = l->len >= sn + en && !memcmp(b + l->len - en, f->end, en);
+        } else if (l->len == (size_t)(f->len_at + f->len_bytes)) {
+            unsigned long v = 0;
+            for (int k = 0; k < f->len_bytes; k++) v = v << 8 | b[f->len_at + (f->little ? f->len_bytes - 1 - k : k)];
+            long total = v > 0xFFFF ? -1 : (long)l->len + (long)v + f->tail;
+            if (total < (long)l->len) l->len = 0; /* nonsense: look for the next start */
+            else if (total > (long)sizeof(l->buf)) l->over = (int)(total - (long)l->len), l->len = 0;
+            else whole = (size_t)total == l->len, l->iac = (int)total;
+            if (!whole) continue;
+        } else {
+            whole = l->iac && l->len == (size_t)l->iac;
+        }
+        if (whole) {
+            if (!l->over) {
+                if (en && l->iac < 0) l->iac = 0; /* the end of a frame that did not fit */
+                else frame(ctx, b, l->len);
+            }
+            l->len = 0;
+            if (!en) l->iac = 0;
+        } else if (l->len >= sizeof(l->buf)) { /* too long: keep what an end mark may begin with */
+            size_t keep = en > 1 ? en - 1 : 0;
+            memmove(b, b + l->len - keep, keep);
+            l->len = keep;
+            l->iac = en ? -1 : 0;
+        }
+    }
+}
 
 /* hng-kit: one persistent TCP connection per device. Non-blocking connect with a deadline, a bounded send
  * buffer that takes a whole line or none, partial-send aware flush, back-off for the next try. */
@@ -287,14 +401,17 @@ PLG_FN int hng_conn_finish(hng_conn_t *c, uint64_t now) {
     return -1;
 }
 
-/* The whole text and the terminator, or nothing: -1 when it does not fit */
-PLG_FN int hng_conn_put(hng_conn_t *c, const char *text, const char *term) {
-    size_t a = strlen(text), b = strlen(term);
+/* Both parts, or nothing: -1 when they do not fit */
+PLG_FN int hng_conn_add(hng_conn_t *c, const void *text, size_t a, const void *term, size_t b) {
     if (a + b > sizeof(c->tx) - c->tx_len) return -1;
     memcpy(c->tx + c->tx_len, text, a);
     memcpy(c->tx + c->tx_len + a, term, b);
     c->tx_len += a + b;
     return 0;
+}
+
+PLG_FN int hng_conn_put(hng_conn_t *c, const char *text, const char *term) {
+    return hng_conn_add(c, text, strlen(text), term, strlen(term));
 }
 
 /* 0 fine (maybe data left), -1 the connection broke (closed) */
@@ -314,18 +431,24 @@ PLG_FN int hng_conn_flush(hng_conn_t *c) {
     return 0;
 }
 
-/* Reads what is there and feeds the lines to cb. -1 when the peer closed or the socket broke (closed) */
-PLG_FN int hng_conn_read(hng_conn_t *c, uint64_t now, int telnet, void (*cb)(void *ctx, const char *s), void *ctx) {
-    unsigned char rx[512];
-    ssize_t n = recv(c->fd, rx, sizeof(rx), MSG_DONTWAIT);
+/* What is there: its length, 0 for nothing, -1 when the peer closed or the socket broke (closed) */
+PLG_FN ssize_t hng_conn_recv(hng_conn_t *c, uint64_t now, unsigned char *rx, size_t sz) {
+    ssize_t n = recv(c->fd, rx, sz, MSG_DONTWAIT);
     if (n > 0) {
         c->last_rx = now;
-        hng_line_feed(&c->ln, rx, (size_t)n, telnet, cb, ctx);
-        return 0;
+        return n;
     }
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
     hng_conn_close(c);
     return -1;
+}
+
+/* Reads what is there and feeds the lines to cb. -1 when the peer closed or the socket broke (closed) */
+PLG_FN int hng_conn_read(hng_conn_t *c, uint64_t now, int telnet, void (*cb)(void *ctx, const char *s), void *ctx) {
+    unsigned char rx[512];
+    ssize_t n = hng_conn_recv(c, now, rx, sizeof(rx));
+    if (n > 0) hng_line_feed(&c->ln, rx, (size_t)n, telnet, cb, ctx);
+    return n < 0 ? -1 : 0;
 }
 
 PLG_FN uint64_t hng_backoff_ms(int fails, uint64_t base, uint64_t max) {
@@ -663,6 +786,9 @@ PLG_FN int hng_trace_dump(const hng_trace_t *t, FILE *f) {
 #define REPORT_HEARTBEAT_MS 25000
 #endif
 #define HNG_MISS_MAX 3
+#ifndef HNG_MISS_RETRY_MS
+#define HNG_MISS_RETRY_MS 300000 /* a query given up on is tried once more this often */
+#endif
 #define HNG_TOO_MANY 429
 #define HNG_CONFLICT 409 /* the device has no such value in its present state */
 #define HNG_OUT 8 /* wires a device holds for its turn; one place is kept for the command itself */
@@ -675,6 +801,258 @@ typedef struct {
     long value;
     uint64_t until;
 } hng_out_t;
+
+#if defined(HNG_HTTP) || defined(HNG_WS)
+/* A worker process for a transport that blocks: this end of a socket pair, -1 on failure. In the worker *pid is 0. */
+PLG_FN int hng_fork(int *pid) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -1;
+    *pid = fork();
+    if (*pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        signal(SIGTERM, SIG_DFL);
+        signal(SIGINT, SIG_DFL);
+        signal(SIGCHLD, SIG_DFL);
+        for (int i = 3; i < 256; i++)
+            if (i != sv[1]) close(i);
+        return sv[1];
+    }
+    close(sv[1]);
+    if (*pid < 0) {
+        close(sv[0]);
+        return -1;
+    }
+    fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL, 0) | O_NONBLOCK);
+    return sv[0];
+}
+
+PLG_FN void hng_pin_path(const char *id, const char *host, char *out, size_t sz) {
+    snprintf(out, sz, "%s/pin-%s", plg_data_dir(id), host);
+}
+
+#endif
+
+#if defined(HNG_HTTP) || defined(HNG_WS) || defined(HNG_JSON)
+/* ---- JSON field paths ---- */
+
+PLG_FN const char *hng_js_space(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return p;
+}
+
+/* Past the string that starts at p, NULL when it does not end */
+PLG_FN const char *hng_js_string(const char *p) {
+    for (p++; *p; p++) {
+        if (*p == '\\' && p[1]) p++;
+        else if (*p == '"') return p + 1;
+    }
+    return NULL;
+}
+
+/* Past the value at p, NULL when the text ends inside it */
+PLG_FN const char *hng_js_skip(const char *p) {
+    int depth = 0;
+    p = hng_js_space(p);
+    do {
+        if (*p == '"') {
+            if (!(p = hng_js_string(p))) return NULL;
+        } else if (*p == '{' || *p == '[') {
+            depth++, p++;
+        } else if (*p == '}' || *p == ']') {
+            if (!depth) return NULL;
+            depth--, p++;
+        } else if (!*p) {
+            return NULL;
+        } else if (!depth) {
+            while (*p && !strchr(",}] \t\r\n", *p)) p++;
+        } else {
+            p++;
+        }
+    } while (depth);
+    return p;
+}
+
+PLG_FN int hng_js_hex4(const char *p, unsigned *out) {
+    *out = 0;
+    for (int i = 0; i < 4; i++) {
+        int v = plg_hex_nibble(p[i]);
+        if (v < 0) return -1;
+        *out = *out * 16 + (unsigned)v;
+    }
+    return 0;
+}
+
+/* The string at p, unescaped into out as UTF-8, cut before a character that does not fit */
+PLG_FN void hng_js_text(const char *p, char *out, size_t sz) {
+    size_t o = 0;
+    for (p++; *p && *p != '"'; p++) {
+        char u[4];
+        size_t n = 1;
+        u[0] = *p;
+        if (*p == '\\' && p[1]) {
+            p++;
+            const char *from = "bfnrt", *e = strchr(from, *p);
+            u[0] = e ? "\b\f\n\r\t"[e - from] : *p;
+            unsigned cp, low;
+            if (*p == 'u' && hng_js_hex4(p + 1, &cp) == 0) {
+                p += 4;
+                if (cp >= 0xD800 && cp < 0xDC00 && p[1] == '\\' && p[2] == 'u' && hng_js_hex4(p + 3, &low) == 0 && low >= 0xDC00 && low < 0xE000) {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    p += 6;
+                }
+                if (cp < 0x80) u[0] = (char)cp;
+                else if (cp < 0x800) u[0] = (char)(0xC0 | cp >> 6), u[1] = (char)(0x80 | (cp & 63)), n = 2;
+                else if (cp < 0x10000) u[0] = (char)(0xE0 | cp >> 12), u[1] = (char)(0x80 | (cp >> 6 & 63)), u[2] = (char)(0x80 | (cp & 63)), n = 3;
+                else u[0] = (char)(0xF0 | cp >> 18), u[1] = (char)(0x80 | (cp >> 12 & 63)), u[2] = (char)(0x80 | (cp >> 6 & 63)), u[3] = (char)(0x80 | (cp & 63)), n = 4;
+            }
+        }
+        if (o + n >= sz) break;
+        memcpy(out + o, u, n);
+        o += n;
+    }
+    out[o] = '\0';
+}
+
+/* The value at path ("a.b.0") of a JSON text: a string unescaped, a number or true or false as written.
+ * 0 when there is none: a missing key, null, an object or array, or a text cut off before it. */
+int hng_json(const char *p, const char *path, char *out, size_t sz) {
+    out[0] = '\0';
+    while (*path) {
+        size_t n = strcspn(path, ".");
+        p = hng_js_space(p);
+        if (*p == '{') {
+            for (p = hng_js_space(p + 1);; p = hng_js_space(p + 1)) {
+                if (*p != '"') return 0;
+                const char *key = p + 1, *end = hng_js_string(p);
+                if (!end) return 0;
+                p = hng_js_space(end);
+                if (*p != ':') return 0;
+                p++;
+                if ((size_t)(end - 1 - key) == n && memcmp(key, path, n) == 0) break;
+                if (!(p = hng_js_skip(p))) return 0;
+                p = hng_js_space(p);
+                if (*p != ',') return 0;
+            }
+        } else if (*p == '[') {
+            p++;
+            for (long i = strtol(path, NULL, 10); i > 0; i--) {
+                if (!(p = hng_js_skip(p))) return 0;
+                p = hng_js_space(p);
+                if (*p != ',') return 0;
+                p++;
+            }
+        } else {
+            return 0;
+        }
+        path += n;
+        if (*path == '.') path++;
+    }
+    p = hng_js_space(p);
+    if (*p == '"') {
+        if (!hng_js_string(p)) return 0;
+        hng_js_text(p, out, sz);
+        return 1;
+    }
+    size_t n = strcspn(p, ",}] \t\r\n");
+    if (!n || n >= sz || *p == '{' || *p == '[' || *p == ']' || strncmp(p, "null", 4) == 0) return 0;
+    memcpy(out, p, n);
+    out[n] = '\0';
+    return 1;
+}
+#endif
+
+#ifdef HNG_WS
+#ifndef HNG_WS_OPEN_MS
+#define HNG_WS_OPEN_MS 4000 /* connect, TLS and upgrade */
+#endif
+#ifndef HNG_WS_PING_MS
+#define HNG_WS_PING_MS 15000 /* a quiet unit is pinged; shorter than the silence that ends a connection */
+#endif
+
+static int s_ws_out = -1; /* the worker's end of the pair */
+
+/* ws.h writes the path into the request line and has no place for more headers, so the Origin goes in behind the line */
+PLG_FN void hng_ws_origin(char *path, size_t sz, const char *origin, const char *host) {
+    size_t n = strlen(path);
+    if (origin) snprintf(path + n, sz - n, " HTTP/1.1\r\nOrigin: %s%s\r\nX-Upgrade: websocket", origin, host);
+}
+
+/* A message of the device as one line for the engine */
+PLG_FN void hng_ws_line(char *msg, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)msg[i] < 0x20) msg[i] = ' ';
+    msg[n] = '\n';
+    if (plg_send_all(s_ws_out, msg, n + 1) != 0) _exit(0);
+}
+
+PLG_FN void hng_ws_meanwhile(const char *msg) { /* a message that came while a ping waited for its answer */
+    static char copy[HNG_LINE_MAX];
+    size_t n = strlen(msg);
+    if (n < sizeof(copy) - 1) memcpy(copy, msg, n), hng_ws_line(copy, n);
+}
+
+/* Runs in the worker: '+' once the upgrade is done, then lines both ways; an empty line says the unit is still there */
+PLG_FN void hng_ws_worker(int fd, const char *host, int port, const char *path, int secure, const char *pin) {
+    static ws_t w;
+    static tls_conn_t tls;
+    static char msg[HNG_LINE_MAX], line[HNG_TX_MAX];
+    size_t n = 0;
+    s_ws_out = fd;
+    if (ws_connect(&w, host, port, path, secure ? &tls : NULL, secure ? pin : NULL, HNG_WS_OPEN_MS) != 0 || plg_send_all(fd, "+", 1) != 0) return;
+    uint64_t told = w.last_rx_ms;
+    while (w.fd >= 0) {
+        struct pollfd p[2] = {{.fd = fd, .events = POLLIN}, {.fd = w.fd, .events = POLLIN}};
+        if (poll(p, 2, ws_pending(&w) ? 0 : 1000) < 0 && errno != EINTR) break;
+        if (p[0].revents) {
+            char in[512];
+            ssize_t r = read(fd, in, sizeof(in));
+            if (r <= 0) break;
+            for (ssize_t i = 0; i < r; i++) {
+                if (in[i] != '\n') {
+                    if (n + 1 < sizeof(line)) line[n++] = in[i];
+                    continue;
+                }
+                line[n] = '\0';
+                n = 0;
+                ws_send_text(&w, line);
+            }
+        }
+        if (w.fd >= 0 && (ws_pending(&w) || p[1].revents)) {
+            int got = ws_recv(&w, msg, sizeof(msg));
+            if (got > 0 && got < (int)sizeof(msg) - 1) hng_ws_line(msg, (size_t)got); /* ws_recv cuts a longer one: dropped */
+        }
+        if (!ws_alive(&w, HNG_WS_PING_MS, 3000, hng_ws_meanwhile)) break;
+        if (w.last_rx_ms != told) {
+            told = w.last_rx_ms;
+            if (plg_send_all(fd, "\n", 1) != 0) break;
+        }
+    }
+}
+
+PLG_FN int hng_ws_start(const char *host, int port, const char *path, int secure, const char *pin, int *pid) {
+    int fd = hng_fork(pid);
+    if (fd >= 0 && *pid == 0) {
+        hng_ws_worker(fd, host, port, path, secure, pin);
+        fflush(stdout);
+        _exit(0);
+    }
+    return fd;
+}
+
+/* The worker's first byte: 1 the upgrade is done, -1 it failed (closed) */
+PLG_FN int hng_ws_finish(hng_conn_t *c, uint64_t now) {
+    char first = 0;
+    ssize_t n = recv(c->fd, &first, 1, MSG_DONTWAIT);
+    if (n == 1 && first == '+') {
+        c->up = 1;
+        c->last_rx = now;
+        return 1;
+    }
+    hng_conn_close(c);
+    c->fails++;
+    return -1;
+}
+#endif
 
 PLG_FN int hng_input_cmd(const char *cmd);
 #define HUB_INPUTS hng_input_cmd
@@ -694,14 +1072,18 @@ struct hng_dev {
     char tv[HNG_MAX_FIELDS][HNG_VALUE_LEN];
     long nv[HNG_MAX_FIELDS];
     uint64_t inflight_until, next_poll;
-    char inflight_id[32];
+    char inflight_id[32], asked[HNG_WIRE_LEN];
     hng_out_t out[HNG_OUT];
     int n_out, more;
+    int parked;                      /* let go on purpose (.linger_ms): still available */
     int lost, bad_rounds;            /* HTTP: no answer; rounds in a row that asked to be left alone */
     uint64_t refused;                /* HTTP: bit i, poll i of this round was refused */
     int answered, failed, slow_down; /* HTTP: of this round */
     const char *path;             /* HTTP: what the url puts before every wire */
     unsigned char miss[HNG_MAX_POLL];
+    uint64_t again[HNG_MAX_POLL];   /* when a query given up on is asked once more */
+    uint32_t fed[HNG_MAX_POLL];     /* the fields its answers have set */
+    int matched;                    /* the last line set or confirmed a field */
 };
 
 static const hng_plugin_t *P;
@@ -737,10 +1119,23 @@ long hng_num(const hng_dev_t *d, const char *field) {
     return f < 0 ? -1 : d->nv[f];
 }
 
+PLG_FN void hng_mac_name(const hng_dev_t *d, char *out, size_t sz) {
+    snprintf(out, sz, "mac-%s", d->k.host);
+}
+
+PLG_FN void hng_learn(const hng_dev_t *d, int f) {
+    unsigned char m[6];
+    char name[80];
+    if (!P->learn_mac || f != hng_field(P->learn_mac) || wol_parse_mac(d->tv[f], m) != 0) return;
+    hng_mac_name(d, name, sizeof(name));
+    hng_token_save(plg_data_dir(P->id), name, d->tv[f]);
+}
+
 void hng_set_text(hng_dev_t *d, const char *field, const char *v) {
     int f = hng_field(field);
     if (f < 0 || strlen(v) >= HNG_VALUE_LEN || strcmp(d->tv[f], v) == 0) return;
     snprintf(d->tv[f], HNG_VALUE_LEN, "%s", v);
+    hng_learn(d, f);
     if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
 }
 
@@ -760,6 +1155,10 @@ void hng_reply(int fd, const char *id, int ok, const char *why) {
 
 int hng_wake(const char *mac, const char *bcast, int port) {
     unsigned char m[6];
+#ifdef HNG_TEST_WAKE_PORT /* host tests: the packet goes to the fake device */
+    bcast = "127.0.0.1";
+    port = HNG_TEST_WAKE_PORT;
+#endif
     return wol_parse_mac(mac, m) == 0 ? wol_send(m, bcast, port) : -1;
 }
 
@@ -860,14 +1259,29 @@ PLG_FN int hng_cfg_index(const char *key) {
     return -1;
 }
 
+const char *hng_cfg(const hng_dev_t *d, const char *key) {
+    int c = hng_cfg_index(key);
+    return c < 0 ? "" : d->k.cfg[c];
+}
+
 /* The value a placeholder stands for; NULL, or why it has none. apply: the state takes the value that is about to be sent. */
 PLG_FN const char *hng_value_of(hng_dev_t *d, const char *name, char op, long step, long value, int apply, int mask, char *out, size_t sz) {
     int c = hng_cfg_index(name), f = hng_field(name);
+#ifdef HNG_BINARY
+    #define HNG_NUMBER "%02lX" /* a number in a hex wire is one byte */
+#else
+    #define HNG_NUMBER "%ld"
+#endif
     if (c >= 0) {
         snprintf(out, sz, "%s", mask && (P->cfg_secret >> c & 1) ? "***" : d->k.cfg[c]);
         if (!out[0]) return "a setting of the device is empty";
+        if (P->percent && !(mask && (P->cfg_secret >> c & 1))) {
+            const char *v = d->k.cfg[c];
+            for (size_t at = 0; *v && at + 4 < sz; v++)
+                at += (size_t)snprintf(out + at, sz - at, strchr(P->percent, *v) ? "%%%02X" : "%c", (unsigned char)*v);
+        }
     } else if (!op && strcmp(name, "value") == 0) {
-        snprintf(out, sz, "%ld", value < 0 ? 0 : value > 100 ? 100 : value);
+        snprintf(out, sz, HNG_NUMBER, value < 0 ? 0 : value > 100 ? 100 : value);
     } else if (op == '!' && f >= 0) {
         const char *other = strcmp(d->tv[f], "on") == 0 ? "off" : strcmp(d->tv[f], "off") == 0 ? "on" : NULL;
         out[0] = '\0';
@@ -881,7 +1295,7 @@ PLG_FN const char *hng_value_of(hng_dev_t *d, const char *name, char op, long st
         long v = d->nv[f] + (op == '-' ? -step : step);
         v = v < 0 ? 0 : v > 100 && op ? 100 : v;
         if (d->tv[f][0] && !op) snprintf(out, sz, "%s", d->tv[f]);
-        else snprintf(out, sz, "%ld", v);
+        else snprintf(out, sz, HNG_NUMBER, v);
         if (apply && op) hng_set_num(d, name, v);
     } else {
         return "unknown placeholder";
@@ -989,6 +1403,32 @@ PLG_FN void hng_out_remove(hng_dev_t *d, int i) {
     d->n_out--;
 }
 
+#ifdef HNG_BINARY
+/* "AA 01 0F" or "AA010F" as bytes: how many, -1 when it is not that */
+PLG_FN int hng_hex(const char *s, unsigned char *out, size_t sz) {
+    size_t n = 0;
+    for (; *s; s += 2, n++) {
+        while (*s == ' ') s++;
+        if (!*s) break;
+        int hi = plg_hex_nibble(s[0]), lo = s[1] ? plg_hex_nibble(s[1]) : -1;
+        if (hi < 0 || lo < 0 || n >= sz) return -1;
+        out[n] = (unsigned char)(hi << 4 | lo);
+    }
+    return n ? (int)n : -1;
+}
+
+/* The bytes of a hex wire into the send buffer: NULL, or why not */
+PLG_FN const char *hng_put_frame(hng_dev_t *d, const char *wire) {
+    unsigned char frame[HNG_WIRE_LEN];
+    int n = hng_hex(wire, frame, sizeof(frame));
+    if (n < 0) return "the wire is not hex bytes";
+    if (P->ops.before_frame && ((n = P->ops.before_frame(d, frame, n, sizeof(frame))) <= 0 || n > (int)sizeof(frame))) return "command refused";
+    return hng_conn_add(&d->c, frame, (size_t)n, "", 0) ? "connection lost" : NULL;
+}
+#endif
+
+const char *hng_asked(const hng_dev_t *d) { return d->inflight ? d->asked : ""; }
+
 int hng_send(hng_dev_t *d, const char *wire) {
     return d->c.up && d->n_out < HNG_OUT - 1 && hng_out_add(d, HNG_W_HOOK, wire) ? 0 : -1;
 }
@@ -1024,7 +1464,13 @@ PLG_FN void hng_pump(hng_dev_t *d, uint64_t now) {
     wire[lead++] = o.kind == HNG_W_POLL ? HNG_READ : HNG_COMMAND; /* only a read may be asked twice */
 #endif
     const char *why = hng_expand(d, tpl, o.value, 1, 0, wire + lead, sizeof(wire) - lead);
+#ifdef HNG_BINARY
+    if (!why) why = hng_put_frame(d, wire);
+#elif defined(HNG_WS)
+    if (!why && hng_conn_put(&d->c, wire, "\n") != 0) why = "connection lost"; /* the worker sends the line as one message */
+#else
     if (!why && hng_conn_put(&d->c, wire, P->url ? "\n" : P->term ? P->term : "\r") != 0) why = "connection lost";
+#endif
     if (why) {
         if (o.kind == HNG_W_CMD) hng_fail_command(d, o.id, why);
         return;
@@ -1033,6 +1479,7 @@ PLG_FN void hng_pump(hng_dev_t *d, uint64_t now) {
     hng_conn_flush(&d->c);
     if (P->request || o.kind == HNG_W_POLL) { /* a poll is answered in either mode */
         d->inflight = o.kind;
+        snprintf(d->asked, sizeof(d->asked), "%s", o.wire);
         d->cur_poll = o.poll;
         d->more = o.more;
         d->inflight_until = now + hng_reply_ms();
@@ -1107,13 +1554,32 @@ PLG_FN int hng_apply(hng_dev_t *d, const char *line) {
         } else if (strcmp(d->tv[r->field], v) != 0) {
             snprintf(d->tv[r->field], HNG_VALUE_LEN, "%s", v);
             changed = 1;
+            hng_learn(d, r->field);
         }
-        d->avail = 1;
+        d->avail = d->matched = 1;
+        if (P->request && d->inflight == HNG_W_POLL && d->cur_poll >= 0 && d->cur_poll < HNG_MAX_POLL) d->fed[d->cur_poll] |= (uint32_t)1 << r->field;
         break;
     }
     if (!was && d->avail) changed = 1;
     if (changed && d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
     return changed;
+}
+
+/* One more time query i was not answered. After HNG_MISS_MAX of them it is left out for a while and what it told no longer holds. */
+PLG_FN void hng_missed(hng_dev_t *d, int i) {
+    if (i < 0 || i >= HNG_MAX_POLL) return;
+    if (d->miss[i] < HNG_MISS_MAX) d->miss[i]++;
+    if (d->miss[i] < HNG_MISS_MAX) return;
+    d->again[i] = plg_mono_ms() + HNG_MISS_RETRY_MS;
+    uint32_t gone = d->fed[i];
+    for (int k = 0; P->url && k < P->n_rules; k++)
+        if (P->rules[k].from == i) gone |= (uint32_t)1 << P->rules[k].field;
+    for (int f = 0; f < HNG_MAX_FIELDS; f++) {
+        if (!(gone >> f & 1) || (!d->tv[f][0] && d->nv[f] < 0)) continue;
+        d->tv[f][0] = '\0';
+        d->nv[f] = -1;
+        if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+    }
 }
 
 PLG_FN int hng_is_error(const char *line) {
@@ -1190,7 +1656,7 @@ PLG_FN void hng_poll_status(hng_dev_t *d, int status, int good) {
  * down or a wrong key drops nothing; the device is left alone longer only when it asks for it or nothing answered. */
 PLG_FN void hng_round_done(hng_dev_t *d) {
     for (int i = 0; d->answered && i < HNG_MAX_POLL; i++)
-        if (d->refused >> i & 1 && d->miss[i] < HNG_MISS_MAX) d->miss[i]++;
+        if (d->refused >> i & 1) hng_missed(d, i);
     d->bad_rounds = d->slow_down || (d->failed && !d->answered) ? d->bad_rounds + 1 : 0;
     d->answered = d->failed = d->slow_down = 0;
     d->refused = 0;
@@ -1225,6 +1691,50 @@ PLG_FN void hng_on_answer(hng_dev_t *d, const char *raw) {
 }
 #endif
 
+/* The device said something: when it came, and whether it healed a connection */
+PLG_FN uint64_t hng_heard(hng_dev_t *d) {
+    uint64_t sent_at = d->last_io;
+    d->last_io = plg_mono_ms();
+    d->timeouts = 0;
+    if (d->last_io - d->up_since >= HEALTHY_MS) d->c.fails = 0;
+    return sent_at;
+}
+
+PLG_FN void hng_available(hng_dev_t *d) {
+    if (d->avail) return;
+    d->avail = 1;
+    if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+}
+
+/* It answers the request on the wire: good, or the device said no */
+PLG_FN void hng_replied(hng_dev_t *d, int good, uint64_t sent_at) {
+    if (!d->inflight) return;
+    if (d->inflight == HNG_W_POLL && hng_check_waits(d)) hng_log("Check: reply after %llu ms (slot %s)", (unsigned long long)(plg_mono_ms() - sent_at), d->k.id);
+    if (d->inflight == HNG_W_CMD) {
+        hng_answered(d, good);
+    } else if (d->inflight == HNG_W_POLL && d->cur_poll >= 0) {
+        if (good) d->miss[d->cur_poll] = 0;
+        else hng_missed(d, d->cur_poll);
+    }
+    d->inflight = 0;
+}
+
+#ifdef HNG_BINARY
+PLG_FN void hng_on_frame(void *ctx, const unsigned char *frame, size_t n) {
+    hng_dev_t *d = ctx;
+    if (d->trace) {
+        char shown[HNG_TRACE_LEN * 2];
+        for (size_t i = 0; i < n && 3 * i + 4 < sizeof(shown); i++) snprintf(shown + 3 * i, 4, "%02X ", frame[i]);
+        hng_trace_add(&s_trace, plg_mono_ms(), '<', shown);
+    }
+    uint64_t sent_at = hng_heard(d);
+    int v = P->ops.on_frame ? P->ops.on_frame(d, frame, n) : 1;
+    hng_available(d);
+    if (v == 1 || v == HNG_ERROR) hng_replied(d, v == 1, sent_at);
+    else d->last_io = sent_at; /* news: the request still waits, and the quiet gap does not start over */
+}
+#endif
+
 PLG_FN void hng_on_line(void *ctx, const char *raw) {
     hng_dev_t *d = ctx;
 #ifdef HNG_HTTP
@@ -1232,10 +1742,9 @@ PLG_FN void hng_on_line(void *ctx, const char *raw) {
     return;
 #endif
     if (d->trace) hng_trace_add(&s_trace, plg_mono_ms(), '<', raw);
-    uint64_t sent_at = d->last_io;
-    d->last_io = plg_mono_ms();
-    d->timeouts = 0;
-    if (d->last_io - d->up_since >= HEALTHY_MS) d->c.fails = 0;
+    uint64_t sent_at = hng_heard(d);
+    int handled = 0;
+    d->matched = 0;
     char line[HNG_LINE_MAX + 4];
     size_t n = 0;
     for (const char *p = raw; *p && n < sizeof(line) - 1; p++)
@@ -1243,10 +1752,11 @@ PLG_FN void hng_on_line(void *ctx, const char *raw) {
     line[n] = '\0';
     char *s = hng_trim(line);
     if (*s) {
-        int handled = P->ops.on_line ? P->ops.on_line(d, s) : 0;
-        if (handled && !d->avail) {
-            d->avail = 1;
-            if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+        handled = P->ops.on_line ? P->ops.on_line(d, s) : 0;
+        if (handled) hng_available(d);
+        if (handled == HNG_NEWS) {
+            d->last_io = sent_at;
+            return;
         }
         if (!handled && hng_apply(d, s) && P->ops.on_state) P->ops.on_state(d);
     } else {
@@ -1257,13 +1767,9 @@ PLG_FN void hng_on_line(void *ctx, const char *raw) {
         }
     }
     if (!d->inflight) return;
-    if (d->inflight == HNG_W_POLL && hng_check_waits(d)) hng_log("Check: reply after %llu ms (slot %s)", (unsigned long long)(plg_mono_ms() - sent_at), d->k.id);
-    if (d->inflight == HNG_W_CMD) {
-        hng_answered(d, !hng_is_error(s));
-    } else if (d->inflight == HNG_W_POLL && d->cur_poll >= 0) {
-        d->miss[d->cur_poll] = hng_is_error(s) ? (unsigned char)(d->miss[d->cur_poll] + 1) : 0;
-    }
-    d->inflight = 0;
+    /* an answer to a query that a rule reads is a value, whatever words are in it */
+    int refused = hng_is_error(s) && !(d->inflight == HNG_W_POLL && d->matched);
+    hng_replied(d, handled != HNG_ERROR && !refused, sent_at);
     if (*s && P->strip && P->strip[0]) d->prompt_owed = 1;
 }
 
@@ -1272,10 +1778,25 @@ PLG_FN int hng_busy(void *s) {
     return d->q.n > 0 || d->n_out > 0 || d->c.fd >= 0;
 }
 
+/* 1: the command was PowerOn or PowerToggle and the magic packet is out */
+PLG_FN int hng_woke(hng_dev_t *d, const char *cmd) {
+    if (strcmp(cmd, "PowerOn") != 0 && strcmp(cmd, "PowerToggle") != 0) return 0;
+    const char *mac = P->wake_mac ? hng_cfg(d, P->wake_mac) : "";
+    char name[80], kept[32] = "";
+    if (!mac[0] && P->learn_mac) {
+        hng_mac_name(d, name, sizeof(name));
+        if (hng_token_load(plg_data_dir(P->id), name, kept, sizeof(kept)) > 0) mac = kept;
+    }
+    if (!mac[0] || hng_wake(mac, NULL, 0) != 0) return 0;
+    d->c.fails = 0; /* look for it again soon */
+    return 1;
+}
+
 PLG_FN void hng_fail_jobs(hng_dev_t *d, const char *why) {
     if (P->ops.on_failure) P->ops.on_failure(d, why);
     for (int i = 0; i < d->q.n; i++) {
         if (d->q.j[i].cmd[0] == '@') hng_pair_status(P->id, 0, why);
+        else if (hng_woke(d, d->q.j[i].cmd)) hng_reply(-1, d->q.j[i].id, 1, NULL);
         else hng_reply(-1, d->q.j[i].id, 0, why);
     }
     d->q.n = 0;
@@ -1286,6 +1807,11 @@ PLG_FN void hng_fail_jobs(hng_dev_t *d, const char *why) {
  * next try, because a unit with a single session may be busy with another and answers a moment later */
 PLG_FN void hng_unreachable(hng_dev_t *d) {
     hng_log("could not connect, %llu ms after the attempt (slot %s, %d failed in a row)", (unsigned long long)(plg_mono_ms() - d->c.last_try), d->k.id, d->c.fails + 1);
+    if (d->parked) {
+        d->parked = d->avail = 0;
+        if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+    }
+    if (P->away_is_off && d->k.listed && !d->c.fails) hng_report_mark(&s_rep, plg_mono_ms());
     int only_check = d->q.n > 0;
     for (int i = 0; i < d->q.n; i++) only_check &= d->q.j[i].cmd[0] == '@';
     if (!only_check) {
@@ -1300,7 +1826,7 @@ PLG_FN void hng_close(hng_dev_t *d) {
     int was = d->avail;
     hng_conn_close(&d->c);
     hng_drop_wires(d, "connection lost");
-    d->avail = 0;
+    d->avail = d->parked = 0;
     d->poll_idx = -1;
     if (was && d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
 }
@@ -1315,18 +1841,25 @@ PLG_FN void hng_free(void *s) {
 
 /* A pairing Check is in the queue, at its front or behind commands */
 PLG_FN void hng_connected(hng_dev_t *d, uint64_t now) {
-    hng_log("connected in %llu ms (slot %s)", (unsigned long long)(now - d->c.last_try), d->k.id);
+    if (!d->parked) hng_log("connected in %llu ms (slot %s)", (unsigned long long)(now - d->c.last_try), d->k.id);
     memset(d->miss, 0, sizeof(d->miss));
     d->prompt_owed = d->timeouts = d->lost = d->answered = d->failed = d->slow_down = 0;
     d->refused = 0;
     d->up_since = d->last_io = now;
+    d->parked = 0;
     d->first_round = 1;
     d->poll_idx = d->k.listed || hng_check_waits(d) ? 0 : -1;
     d->next_poll = now;
-    if (P->url && !P->n_poll) { /* nothing to read: available until a request goes unanswered */
+#ifdef HNG_WS
+    int proven = 1; /* the upgrade was the unit's answer */
+#else
+    int proven = P->url != NULL;
+#endif
+    if (proven && !P->n_poll) { /* nothing to read: available until a request goes unanswered */
         d->avail = 1;
         if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
     }
+    d->c.ln.eol = P->eol;
     if (P->ops.on_connect) P->ops.on_connect(d);
 }
 
@@ -1348,9 +1881,25 @@ PLG_FN void hng_connect(hng_dev_t *d, uint64_t now) {
     d->c.last_rx = now;
     d->path = u.path;
     hng_connected(d, now);
+#elif defined(HNG_WS)
+    char unit[48], path[HNG_WIRE_LEN], pin[256];
+    hng_log("connect %s (slot %s, %s), attempt %d", hng_addr(d->k.host, d->k.port, unit, sizeof(unit)), d->k.id, d->k.listed ? "listed" : "not listed", d->c.fails + 1);
+    d->c.last_try = now;
+    const char *why = !plg_host_name_ok(d->k.host) ? "the address of the device is not valid" : hng_expand(d, P->ws ? P->ws : "/", -1, 0, 0, path, sizeof(path));
+    hng_pin_path(P->id, d->k.host, pin, sizeof(pin));
+    if (!why) hng_ws_origin(path, sizeof(path), P->ws_origin, d->k.host);
+    int pid = 0, fd = why ? -1 : hng_ws_start(d->k.host, d->k.port, path, P->wss, pin, &pid);
+    if (fd < 0) {
+        d->c.fails++;
+        hng_fail_jobs(d, why ? why : "the connection process could not be started");
+        return;
+    }
+    d->c.fd = fd;
+    d->c.pid = pid;
+    d->c.deadline = now + HNG_WS_OPEN_MS + 500;
 #else
     char unit[48];
-    hng_log("connect %s (slot %s, %s), attempt %d", hng_addr(d->k.host, d->k.port, unit, sizeof(unit)), d->k.id, d->k.listed ? "listed" : "not listed", d->c.fails + 1);
+    if (!d->parked) hng_log("connect %s (slot %s, %s), attempt %d", hng_addr(d->k.host, d->k.port, unit, sizeof(unit)), d->k.id, d->k.listed ? "listed" : "not listed", d->c.fails + 1);
     int r = hng_conn_start(&d->c, d->k.host, d->k.port, now, CONNECT_MS);
     if (r == 1) hng_connected(d, now);
     else if (r < 0) hng_unreachable(d);
@@ -1451,7 +2000,7 @@ PLG_FN void hng_poll_round(hng_dev_t *d, uint64_t now) {
         } else if (idx >= P->n_poll) {
             r = 0;
         } else {
-            r = idx < HNG_MAX_POLL && d->miss[idx] >= HNG_MISS_MAX ? -1 : 1;
+            r = idx < HNG_MAX_POLL && d->miss[idx] >= HNG_MISS_MAX && now < d->again[idx] ? -1 : 1;
             snprintf(wire, sizeof(wire), "%s", P->poll[idx]);
         }
         if (r == 0) {
@@ -1521,6 +2070,8 @@ PLG_FN void hng_release(hng_dev_t *d) {
     to->up_since = d->up_since;
     to->last_io = d->last_io;
     memcpy(to->miss, d->miss, sizeof(to->miss));
+    memcpy(to->again, d->again, sizeof(to->again));
+    memcpy(to->fed, d->fed, sizeof(to->fed));
     memcpy(to->tv, d->tv, sizeof(to->tv));
     memcpy(to->nv, d->nv, sizeof(to->nv));
     hng_conn_init(&d->c);
@@ -1542,7 +2093,8 @@ PLG_FN void hng_tick_dev(hng_dev_t *d, uint64_t now) {
         c->fails++;
         hng_unreachable(d);
     }
-    if (c->fd < 0 && now - c->last_try >= CONNECT_GAP_MS && (d->q.n || (d->k.listed && now - c->last_try >= hng_backoff_ms(c->fails, CONNECT_RETRY_MS, CONNECT_BACKOFF_MAX_MS)))) {
+    if (c->fd < 0 && (d->parked || now - c->last_try >= CONNECT_GAP_MS) &&
+        (d->q.n || (d->k.listed && (d->parked ? now >= d->next_poll : now - c->last_try >= hng_backoff_ms(c->fails, CONNECT_RETRY_MS, CONNECT_BACKOFF_MAX_MS))))) {
         hng_dev_t *holder = P->url ? NULL : hng_keeper(d);
         if (holder && d->q.n) hng_hand_over(d, holder, now);
         else if (!holder) hng_connect(d, now);
@@ -1565,7 +2117,7 @@ PLG_FN void hng_tick_dev(hng_dev_t *d, uint64_t now) {
                 if (d->k.listed) d->poll_idx = 0;
             } else if (d->inflight == HNG_W_POLL && d->cur_poll >= 0) {
                 if (hng_check_waits(d)) hng_log("Check: no reply after %llu ms (slot %s, query %d, %d unanswered)", (unsigned long long)(now - d->last_io), d->k.id, d->cur_poll, d->timeouts + 1);
-                d->miss[d->cur_poll] = (unsigned char)(d->miss[d->cur_poll] + 1);
+                hng_missed(d, d->cur_poll);
                 d->timeouts++;
             }
             d->last_io = now;
@@ -1596,6 +2148,10 @@ PLG_FN void hng_tick_dev(hng_dev_t *d, uint64_t now) {
         hng_q_run(&d->q, hng_decide, hng_done, &run);
         if (d->k.listed && d->poll_idx < 0 && !d->inflight && !d->q.n && now >= d->next_poll) d->poll_idx = 0;
         if (!d->q.n || d->q.j[0].cmd[0] == '@' || d->q.j[0].asked) hng_poll_round(d, now);
+        if (P->linger_ms && d->avail && !d->q.n && !d->n_out && !d->inflight && d->poll_idx < 0 && now - d->last_io >= (uint64_t)P->linger_ms) {
+            hng_conn_close(c);
+            d->parked = 1;
+        }
     }
     hng_q_expire(&d->q, now, hng_expired, d);
 }
@@ -1607,10 +2163,11 @@ PLG_FN uint64_t hng_due_dev(hng_dev_t *d) {
     hng_next(&w, hng_q_due(&d->q));
     if (c->fd >= 0 && !c->up) hng_next(&w, c->deadline);
     if (c->fd < 0 && (d->k.listed || d->q.n)) {
-        uint64_t t = c->last_try + (d->q.n ? CONNECT_GAP_MS : hng_backoff_ms(c->fails, CONNECT_RETRY_MS, CONNECT_BACKOFF_MAX_MS));
+        uint64_t t = d->parked ? (d->q.n ? now : d->next_poll) : c->last_try + (d->q.n ? CONNECT_GAP_MS : hng_backoff_ms(c->fails, CONNECT_RETRY_MS, CONNECT_BACKOFF_MAX_MS));
         hng_next(&w, t > now ? t : now + 50);
     }
     if (c->up) {
+        if (P->linger_ms) hng_next(&w, d->last_io + (uint64_t)P->linger_ms > now ? d->last_io + (uint64_t)P->linger_ms : now + 50);
         if (d->inflight) hng_next(&w, d->inflight_until);
         if (!d->inflight && (d->n_out || d->q.n || d->poll_idx >= 0 || d->k.listed)) {
             uint64_t t = d->last_io ? d->last_io + hng_gap(d, hng_next_is_poll(d)) : 0;
@@ -1724,7 +2281,8 @@ PLG_FN void hng_inv_done(void) {
             hng_release(d);
         }
     }
-    hng_log("the Hub's list has %d device(s) of this plugin", s_nnew);
+    static int logged = -1;
+    if (s_nnew != logged) hng_log("the Hub's list has %d device(s) of this plugin", logged = s_nnew);
     if (s_inv_again) {
         s_inv_again = 0;
         s_inv.next = 0;
@@ -1815,12 +2373,14 @@ PLG_FN void hng_report(uint64_t now) {
         int vol = s_f_volume >= 0 && d->nv[s_f_volume] >= 0 ? (int)(d->nv[s_f_volume] > 100 ? 100 : d->nv[s_f_volume]) : -1;
         const char *power = s_f_power >= 0 && d->tv[s_f_power][0] ? d->tv[s_f_power] : NULL;
         if (P->power && P->power[0] == '=') power = P->power + 1;
+        int away = P->away_is_off && !d->avail && o->c.fails > 0;
+        if (away) power = "off";
         char app[33], title[128], artist[128], album[128];
         hub_media_text(hng_text(d, P->app ? P->app : ""), app, sizeof(app));
         hub_media_text(hng_text(d, P->title ? P->title : ""), title, sizeof(title));
         hub_media_text(hng_text(d, P->artist ? P->artist : ""), artist, sizeof(artist));
         hub_media_text(hng_text(d, P->album ? P->album : ""), album, sizeof(album));
-        hub_state_t st = {.id = d->k.id, .available = d->avail, .power = power, .volume = vol,
+        hub_state_t st = {.id = d->k.id, .available = d->avail || away, .power = power, .volume = vol,
                           .muted = s_f_muted >= 0 ? (strcmp(d->tv[s_f_muted], "on") == 0 ? 1 : d->tv[s_f_muted][0] ? 0 : -1) : -1,
                           .input = in, .app = app, .playing = P->playing ? hng_text(d, P->playing) : NULL};
         size_t at = s_states_len;
@@ -1887,7 +2447,7 @@ PLG_FN void hng_handle(const char *buf) {
     }
     d->trace = plg_json_int(buf, "trace", 0) != 0 || (d->k.listed && d->trace);
     if (pair) {
-#ifdef HNG_TLS_ANY
+#if defined(HNG_TLS_ANY) || defined(HNG_WS)
         char pin[256]; /* Check trusts the key the device shows now; the host is a file name here, so only a well formed one */
         hng_pin_path(P->id, m.host, pin, sizeof(pin));
         if (plg_host_name_ok(m.host)) unlink(pin);
@@ -1920,12 +2480,25 @@ PLG_FN void hng_handle(const char *buf) {
         plg_reply(s_hub_fd, &m, 0, "unknown option");
         return;
     }
+    const hng_cmd_t *valued = hng_find_cmd(m.command);
+    if (valued && strstr(valued->wire, "{value}") && plg_json_int(buf, "value", LONG_MIN) == LONG_MIN) {
+        plg_reply(s_hub_fd, &m, 0, "the command needs a value: send it from a slider"); /* a default would set the device */
+        return;
+    }
     d->k.last_cmd = now;
     if (!d->k.listed) d->trace = plg_json_int(buf, "trace", 0) != 0;
     int pushed = hng_q_push(&d->q, m.id, m.command, m.value, now + CMD_WAIT_MS);
     if (pushed != 0) plg_reply(s_hub_fd, &m, 0, pushed == -2 ? "the command is too long" : "too many commands waiting");
     else d->q.j[d->q.n - 1].held = m.is_repeat;
 }
+
+#ifdef HNG_WS /* a websocket is open when its worker says so, a TCP socket when it can be written */
+#define HNG_OPENING POLLIN
+#define hng_finish hng_ws_finish
+#else
+#define HNG_OPENING POLLOUT
+#define hng_finish hng_conn_finish
+#endif
 
 int hng_main(int argc, char **argv, const hng_plugin_t *plugin) {
     P = plugin;
@@ -1938,7 +2511,9 @@ int hng_main(int argc, char **argv, const hng_plugin_t *plugin) {
     char path[128];
     int fd = plg_open(argc, argv, P->id, path, sizeof(path));
     if (fd < 0) return 1;
-    if (P->url) signal(SIGCHLD, SIG_IGN); /* workers that end are reaped at once */
+#if defined(HNG_HTTP) || defined(HNG_WS)
+    signal(SIGCHLD, SIG_IGN); /* workers that end are reaped at once */
+#endif
     s_hub_fd = fd;
     for (int i = 0; i < HNG_MAX_DEVS; i++) hng_conn_init(&s_dev[i].c);
     inv_start(&s_inv);
@@ -1955,7 +2530,7 @@ int hng_main(int argc, char **argv, const hng_plugin_t *plugin) {
         for (int i = 0; i < HNG_MAX_DEVS; i++) {
             hng_dev_t *d = &s_dev[i];
             if (!d->k.used || d->c.fd < 0) continue;
-            p[np] = (struct pollfd){.fd = d->c.fd, .events = d->c.up ? POLLIN | (d->c.tx_len ? POLLOUT : 0) : POLLOUT};
+            p[np] = (struct pollfd){.fd = d->c.fd, .events = d->c.up ? POLLIN | (d->c.tx_len ? POLLOUT : 0) : HNG_OPENING};
             pi[np++] = i;
         }
         uint64_t w = UINT64_MAX, now = plg_mono_ms();
@@ -1979,12 +2554,19 @@ int hng_main(int argc, char **argv, const hng_plugin_t *plugin) {
                 hng_dev_t *d = &s_dev[pi[k]];
                 if (!d->k.used || d->c.fd != p[k].fd) continue;
                 if (!d->c.up) {
-                    if (hng_conn_finish(&d->c, now) > 0) hng_connected(d, now);
+                    if (hng_finish(&d->c, now) > 0) hng_connected(d, now);
                     else hng_unreachable(d);
                     continue;
                 }
                 if (p[k].revents & POLLIN) {
+#ifdef HNG_BINARY
+                    unsigned char rx[512];
+                    ssize_t got = hng_conn_recv(&d->c, now, rx, sizeof(rx));
+                    if (got > 0) hng_frame_feed(&d->c.ln, P->frame, rx, (size_t)got, hng_on_frame, d);
+                    if (got < 0) {
+#else
                     if (hng_conn_read(&d->c, now, 0, hng_on_line, d) < 0) {
+#endif
                         d->c.fails++;
                         hng_close(d);
                         hng_fail_jobs(d, "connection lost");

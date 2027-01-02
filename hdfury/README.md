@@ -8,7 +8,7 @@ The same VRRooM control as the [Unfolded Circle integration](https://github.com/
 
 The **HDFury VRRooM**, reachable from the Hub over the network on TCP port 2222.
 
-On a real VRRooM only the read-only queries, the front display (OLED) on and off, and one input switch to HDMI 1 and back to HDMI 0 were sent, each restored. Every other command was tested against a fake unit that answers as the protocol document says.
+On a real VRRooM only the read-only queries, the front display (OLED) on and off, and one input switch to HDMI 1 and back to HDMI 0 were sent, each restored. Every other command was tested only against a fake unit; their texts were compared with the command list of firmware 0.63.
 
 Other HDFury models (VERTEX2, VERTEX, DIVA, Maestro, ARCANA2, Dr.HDMI 8K) are not supported by this plugin and have not been tested with it.
 
@@ -83,16 +83,16 @@ To see the unit's state in the Hub, open the device's settings and set **State s
 |---------|-------|
 | `InputHdmi0`, `InputHdmi1`, `InputHdmi2`, `InputHdmi3` | Select HDMI input 0 to 3 (`set inseltx0 0` to `set inseltx0 3`). |
 | `EDIDModeAutomix`, `EDIDModeCustom`, `EDIDModeFixed`, `EDIDModeCopytx0`, `EDIDModeCopytx1` | EDID mode (`set edidmode automix`, `custom`, `fixed`, `copytx0`, `copytx1`). |
-| `EDIDAudioStereo`, `EDIDAudio51`, `EDIDAudioFull`, `EDIDAudioAudioout`, `EDIDAudioEarcout` | EDID audio (`set edidaudio stereo`, `51`, `full`, `audioout`, `earcout`). |
-| `HDCPAuto`, `HDCP14` | HDCP mode (`set hdcp auto`, `1.4`). |
-| `EARCForceAutoearc`, `EARCForceManualearc`, `EARCForceHdmi`, `EARCForceAutoarc`, `EARCForceManualarc` | eARC mode (`set earcforce autoearc`, `manualearc`, `hdmi`, `autoarc`, `manualarc`). |
+| `EDIDAudioStereo`, `EDIDAudio51`, `EDIDAudioFull`, `EDIDAudioAudioout`, `EDIDAudioEarcout` | EDID audio (`set edid audio stereo`, `51`, `full`, `audioout`, `earcout`). |
+| `HDCPAuto`, `HDCP14` | HDCP mode (`set hdcp auto`, `14`). |
+| `EARCForceAuto`, `EARCForceEarc`, `EARCForceHdmi` | eARC mode (`set earcforce auto`, `earc`, `hdmi`). |
 | `HdrcustomOn`, `HdrcustomOff` | HDR custom (`set hdrcustom on`, `off`). |
 | `HdrdisableOn`, `HdrdisableOff` | HDR disable (`set hdrdisable on`, `off`). |
 | `CecOn`, `CecOff` | CEC (`set cec on`, `off`). |
 | `AutoswOn`, `AutoswOff` | Auto switching (`set autosw on`, `off`). |
 | `OledOn`, `OledOff` | Front display (`set oled on`, `off`). |
-| `Hotplug` | Trigger a hotplug (`hotplug`). |
-| `RebootDevice` | Restart the unit (`reboot`). |
+| `Hotplug` | Trigger a hotplug (`set hotplug`). |
+| `RebootDevice` | Restart the unit (`set reboot`). |
 | `TraceDump` | Write the wire trace to the plugin log (needs **Wire trace** = `1`). |
 
 ## Troubleshooting
@@ -107,7 +107,7 @@ To see the unit's state in the Hub, open the device's settings and set **State s
 
 ## Sources
 
-- The commands come from HDFury's [VRRooM command reference](https://www.hdfury.com/docs/HDfuryVRRoom.pdf).
+- The command texts are from HDFury's command list `vrroom-rs232-ip-251021.txt`, in the [firmware 0.63 package](https://hdfury.com/tools/VRRoom_FW_63.zip).
 - The command names follow my [Unfolded Circle integration](https://github.com/mase1981/uc-intg-hdfury).
 
 ## Disclaimer

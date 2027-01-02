@@ -1,12 +1,12 @@
 {
   "id": "hdfury",
   "name": "HDFury",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "platform": "v4-time64",
   "min_harmony_version": "4.1.0",
   "author": "Meir Miyara",
   "description": "Control the HDFury VRRooM over the local network.",
-  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/hdfury",
+  "homepage": "https://github.com/mase1981/hng-intg-hdfury",
   "entrypoint": "bin/hdfury",
   "files": [
     "manifest.json",
@@ -94,24 +94,16 @@
         "keyCode": "PLUGIN:hdfury:HDCP14"
       },
       {
-        "name": "EARCForceAutoearc",
-        "keyCode": "PLUGIN:hdfury:EARCForceAutoearc"
+        "name": "EARCForceAuto",
+        "keyCode": "PLUGIN:hdfury:EARCForceAuto"
       },
       {
-        "name": "EARCForceManualearc",
-        "keyCode": "PLUGIN:hdfury:EARCForceManualearc"
+        "name": "EARCForceEarc",
+        "keyCode": "PLUGIN:hdfury:EARCForceEarc"
       },
       {
         "name": "EARCForceHdmi",
         "keyCode": "PLUGIN:hdfury:EARCForceHdmi"
-      },
-      {
-        "name": "EARCForceAutoarc",
-        "keyCode": "PLUGIN:hdfury:EARCForceAutoarc"
-      },
-      {
-        "name": "EARCForceManualarc",
-        "keyCode": "PLUGIN:hdfury:EARCForceManualarc"
       },
       {
         "name": "EDIDAudioStereo",
