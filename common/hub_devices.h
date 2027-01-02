@@ -433,10 +433,16 @@ PLG_FN void hub_audio_text(const char *s, size_t max_bytes, char *out, size_t ou
     out[o] = '\0';
 }
 
+static size_t s_states_audio_done __attribute__((unused));
+
 /* Appends volumeText/soundMode/signal to the entry just added by hub_state_add() or
- * hub_state_add_media(). Leaves them out if they would leave less than keep_free bytes. */
-PLG_FN void hub_state_append_audio(int available, const hub_audio_t *a, size_t keep_free) {
-    if (!a || !s_states_len || s_states[s_states_len - 1] != '}') return;
+ * hub_state_add_media() (when s_states_len grew past prev_len, preventing corruption of the
+ * preceding entry if the add silently overflowed s_states). Guards against double-append.
+ * Leaves the fields out if they would leave less than keep_free bytes. */
+PLG_FN void hub_state_append_audio_after(size_t prev_len, int available, const hub_audio_t *a, size_t keep_free) {
+    if (s_states_len < s_states_audio_done) s_states_audio_done = 0; /* reset after hub_state_send() */
+    if (!a || !s_states_len || s_states_len <= prev_len || s_states_len == s_states_audio_done ||
+        s_states[s_states_len - 1] != '}') return;
     char vt_clean[HUB_AUDIO_VOL_MAX + 1], sm_clean[HUB_AUDIO_TEXT_MAX + 1], sg_clean[HUB_AUDIO_TEXT_MAX + 1];
     hub_audio_text(available ? a->volume_text : NULL, HUB_AUDIO_VOL_MAX, vt_clean, sizeof(vt_clean));
     hub_audio_text(available ? a->sound_mode : NULL, HUB_AUDIO_TEXT_MAX, sm_clean, sizeof(sm_clean));
@@ -449,9 +455,18 @@ PLG_FN void hub_state_append_audio(int available, const hub_audio_t *a, size_t k
                      vt[0] ? "\"" : "null", vt[0] ? vt : "", vt[0] ? "\"" : "",
                      sm[0] ? "\"" : "null", sm[0] ? sm : "", sm[0] ? "\"" : "",
                      sg[0] ? "\"" : "null", sg[0] ? sg : "", sg[0] ? "\"" : "");
-    if (n < 0 || (size_t)n >= sizeof(extra) || s_states_len - 1 + (size_t)n + 1 + keep_free > sizeof(s_states)) return;
+    if (n < 0 || (size_t)n >= sizeof(extra) ||
+        (size_t)n > sizeof(s_states) - s_states_len ||
+        keep_free > sizeof(s_states) - s_states_len - (size_t)n) return;
     memcpy(s_states + s_states_len - 1, extra, (size_t)n + 1);
     s_states_len += (size_t)n - 1;
+    s_states_audio_done = s_states_len;
+}
+
+/* Prefer hub_state_append_audio_after(at, ...) with `size_t at = s_states_len;` taken before
+ * hub_state_add()/hub_state_add_media() so a failed add cannot attach audio to the prior entry. */
+PLG_FN void hub_state_append_audio(int available, const hub_audio_t *a, size_t keep_free) {
+    hub_state_append_audio_after(0, available, a, keep_free);
 }
 
 /* Sends what was added, and starts the next report empty */
