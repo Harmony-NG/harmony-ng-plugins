@@ -327,6 +327,53 @@ PLG_FN int plg_reply(int fd, const plg_msg_t *m, int ok, const char *reason) {
     return plg_hub_sendto(fd, buf);
 }
 
+/* Return pointer to the JSON object value of top-level "params": in a setup RPC datagram, or NULL. */
+PLG_FN const char *plg_setup_params(const char *buf) {
+    int depth = 0;
+    for (const char *p = buf; *p; p++) {
+        if (*p == '{' || *p == '[') depth++;
+        else if (*p == '}' || *p == ']') depth--;
+        else if (*p == '"') {
+            const char *key = p++;
+            while (*p && *p != '"') p += *p == '\\' && p[1] ? 2 : 1;
+            if (!*p) return NULL;
+            const char *v = p + 1;
+            while (*v == ' ' || *v == '\t' || *v == '\r' || *v == '\n') v++;
+            if (depth == 1 && *v == ':' && p - key == 7 && strncmp(key, "\"params\"", 8) == 0) {
+                for (v++; *v == ' ' || *v == '\t' || *v == '\r' || *v == '\n'; v++) {}
+                return *v == '{' ? v : NULL;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Setup RPC reply datagram (POST /api/plugins/:id/setup, up to 8192 B).
+ * Matches {"id":"<req_id>","ok":true|false,"reason?":"...","data?":{...}}.
+ * No-op when req_id is empty. */
+PLG_FN int plg_setup_reply(int fd, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (!req_id || !req_id[0]) return 0;
+    char id_esc[96], rsn_esc[256], buf[8192];
+    plg_json_escape(req_id, id_esc, sizeof(id_esc));
+    plg_json_escape(reason ? reason : "", rsn_esc, sizeof(rsn_esc));
+    int n;
+    if (rsn_esc[0] && data_json && data_json[0]) {
+        n = snprintf(buf, sizeof(buf), "{\"id\":\"%s\",\"ok\":%s,\"reason\":\"%s\",\"data\":%s}",
+                     id_esc, ok ? "true" : "false", rsn_esc, data_json);
+    } else if (rsn_esc[0]) {
+        n = snprintf(buf, sizeof(buf), "{\"id\":\"%s\",\"ok\":%s,\"reason\":\"%s\"}",
+                     id_esc, ok ? "true" : "false", rsn_esc);
+    } else if (data_json && data_json[0]) {
+        n = snprintf(buf, sizeof(buf), "{\"id\":\"%s\",\"ok\":%s,\"data\":%s}",
+                     id_esc, ok ? "true" : "false", data_json);
+    } else {
+        n = snprintf(buf, sizeof(buf), "{\"id\":\"%s\",\"ok\":%s}",
+                     id_esc, ok ? "true" : "false");
+    }
+    if (n < 0 || (size_t)n >= sizeof(buf)) return -1;
+    return plg_hub_sendto(fd, buf);
+}
+
 /* Optional device state datagram (roadmap 1.5, docs/API.md 13.4). */
 PLG_FN int plg_state_send(int fd, const char *plugin_id, uint64_t session, uint64_t seq, const char *states_json) {
     if (!plugin_id || !plugin_id[0] || !states_json || !states_json[0]) return -1;
@@ -492,6 +539,88 @@ PLG_FN int plg_http(const char *host, int port, const char *method, const char *
     const char *b = strstr(buf, "\r\n\r\n");
     if (resp && resp_sz && b) snprintf(resp, resp_sz, "%s", b + 4);
     return code;
+}
+
+/* Like plg_http(), but reads body directly into caller's buffer (up to resp_sz - 1 bytes)
+ * and decodes Transfer-Encoding: chunked in place. headers: "" or lines ending in "\r\n". */
+PLG_FN int plg_http_buf(const char *host, int port, const char *method, const char *path, const char *headers,
+                        const char *body, char *resp, size_t resp_sz, int timeout_ms) {
+    if (resp && resp_sz) resp[0] = '\0';
+    int fd = plg_tcp_connect(host, port, timeout_ms);
+    if (fd < 0) return -1;
+    size_t blen = body ? strlen(body) : 0;
+    char req[1024];
+    int n = snprintf(req, sizeof(req),
+                     "%s %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: Harmony-NG\r\n%sContent-Length: %u\r\nConnection: close\r\n\r\n",
+                     method, path, host, port, headers ? headers : "", (unsigned)blen);
+    if (n <= 0 || (size_t)n >= sizeof(req) || plg_send_all(fd, req, (size_t)n) != 0 ||
+        (blen && plg_send_all(fd, body, blen) != 0)) {
+        close(fd);
+        return -1;
+    }
+    char hdr[1536];
+    size_t hlen = 0, body_got = 0;
+    int hdr_done = 0, code = -1, chunked = 0;
+    char *sep = NULL;
+    uint64_t deadline = plg_mono_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 1000) * 2ULL;
+    while (!hdr_done && hlen + 1 < sizeof(hdr) && plg_mono_ms() < deadline) {
+        ssize_t r = recv(fd, hdr + hlen, sizeof(hdr) - 1 - hlen, 0);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        hlen += (size_t)r;
+        hdr[hlen] = '\0';
+        sep = strstr(hdr, "\r\n\r\n");
+        if (sep) {
+            hdr_done = 1;
+            if (strncmp(hdr, "HTTP/", 5) == 0) {
+                const char *sp = strchr(hdr, ' ');
+                code = sp ? atoi(sp + 1) : -1;
+            }
+            for (const char *p = hdr; p < sep; p++) {
+                if ((p == hdr || p[-1] == '\n') && strncasecmp(p, "Transfer-Encoding:", 18) == 0) {
+                    const char *v = p + 18;
+                    while (*v == ' ' || *v == '\t') v++;
+                    if (strncasecmp(v, "chunked", 7) == 0) chunked = 1;
+                }
+            }
+            if (resp && resp_sz > 1) {
+                size_t extra = hlen - (size_t)((sep + 4) - hdr);
+                if (extra >= resp_sz) extra = resp_sz - 1;
+                memcpy(resp, sep + 4, extra);
+                body_got = extra;
+                resp[body_got] = '\0';
+            }
+        }
+    }
+    if (hdr_done && resp && resp_sz > 1) {
+        while (body_got + 1 < resp_sz && plg_mono_ms() < deadline) {
+            ssize_t r = recv(fd, resp + body_got, resp_sz - 1 - body_got, 0);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            body_got += (size_t)r;
+        }
+        resp[body_got] = '\0';
+        if (chunked) {
+            size_t src = 0, dst = 0;
+            while (src < body_got) {
+                char *end = NULL;
+                unsigned long sz = strtoul(resp + src, &end, 16);
+                if (!end || end == resp + src) break;
+                while (src < body_got && resp[src] != '\n') src++;
+                if (src < body_got) src++;
+                if (sz == 0) break;
+                if (src + sz > body_got) sz = body_got - src;
+                memmove(resp + dst, resp + src, sz);
+                dst += sz;
+                src += sz;
+                if (src < body_got && resp[src] == '\r') src++;
+                if (src < body_got && resp[src] == '\n') src++;
+            }
+            resp[dst] = '\0';
+        }
+    }
+    close(fd);
+    return hdr_done ? code : -1;
 }
 
 PLG_FN size_t plg_base64(const unsigned char *in, size_t len, char *out, size_t out_sz) {

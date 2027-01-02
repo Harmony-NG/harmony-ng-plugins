@@ -401,6 +401,59 @@ PLG_FN void hub_state_add_media(const hub_state_t *d, const hub_media_t *m, size
     s_states_len += (size_t)n - 1;
 }
 
+/* ---- Audio fields (capability device_state_audio, docs/API.md 13.4) ---- */
+
+#define HUB_AUDIO_VOL_MAX  11
+#define HUB_AUDIO_TEXT_MAX 23
+
+typedef struct {
+    const char *volume_text; /* e.g. "45.5", "-34 dB" (<=11 bytes) */
+    const char *sound_mode;  /* e.g. "Movie", "Stereo" (<=23 bytes) */
+    const char *signal;      /* e.g. "Dolby D+ 5.1" (<=23 bytes) */
+} hub_audio_t;
+
+PLG_FN void hub_audio_text(const char *s, size_t max_bytes, char *out, size_t out_sz) {
+    if (!out_sz) return;
+    size_t o = 0, max = out_sz - 1 < max_bytes ? out_sz - 1 : max_bytes;
+    const unsigned char *p = (const unsigned char *)(s ? s : "");
+    while (*p) {
+        int len = hub_utf8_len(p);
+        int ctl = len == 0 || p[0] < 0x20 || p[0] == 0x7F || (p[0] == 0xC2 && p[1] < 0xA0);
+        if (ctl || p[0] == ' ') {
+            if (o && out[o - 1] != ' ' && o < max) out[o++] = ' ';
+            p += len ? len : 1;
+            continue;
+        }
+        if (o + (size_t)len > max) break;
+        memcpy(out + o, p, (size_t)len);
+        o += (size_t)len;
+        p += len;
+    }
+    while (o && out[o - 1] == ' ') o--;
+    out[o] = '\0';
+}
+
+/* Appends volumeText/soundMode/signal to the entry just added by hub_state_add() or
+ * hub_state_add_media(). Leaves them out if they would leave less than keep_free bytes. */
+PLG_FN void hub_state_append_audio(int available, const hub_audio_t *a, size_t keep_free) {
+    if (!a || !s_states_len || s_states[s_states_len - 1] != '}') return;
+    char vt_clean[HUB_AUDIO_VOL_MAX + 1], sm_clean[HUB_AUDIO_TEXT_MAX + 1], sg_clean[HUB_AUDIO_TEXT_MAX + 1];
+    hub_audio_text(available ? a->volume_text : NULL, HUB_AUDIO_VOL_MAX, vt_clean, sizeof(vt_clean));
+    hub_audio_text(available ? a->sound_mode : NULL, HUB_AUDIO_TEXT_MAX, sm_clean, sizeof(sm_clean));
+    hub_audio_text(available ? a->signal : NULL, HUB_AUDIO_TEXT_MAX, sg_clean, sizeof(sg_clean));
+    char vt[64], sm[96], sg[96], extra[320];
+    plg_json_escape(vt_clean, vt, sizeof(vt));
+    plg_json_escape(sm_clean, sm, sizeof(sm));
+    plg_json_escape(sg_clean, sg, sizeof(sg));
+    int n = snprintf(extra, sizeof(extra), ",\"volumeText\":%s%s%s,\"soundMode\":%s%s%s,\"signal\":%s%s%s}",
+                     vt[0] ? "\"" : "null", vt[0] ? vt : "", vt[0] ? "\"" : "",
+                     sm[0] ? "\"" : "null", sm[0] ? sm : "", sm[0] ? "\"" : "",
+                     sg[0] ? "\"" : "null", sg[0] ? sg : "", sg[0] ? "\"" : "");
+    if (n < 0 || (size_t)n >= sizeof(extra) || s_states_len - 1 + (size_t)n + 1 + keep_free > sizeof(s_states)) return;
+    memcpy(s_states + s_states_len - 1, extra, (size_t)n + 1);
+    s_states_len += (size_t)n - 1;
+}
+
 /* Sends what was added, and starts the next report empty */
 PLG_FN void hub_state_send(int fd, const char *plugin_id) {
     static uint64_t session, seq;
