@@ -82,7 +82,8 @@ static fire_dev_t s_devs[FIRE_MAX_DEVS], s_listed[FIRE_MAX_DEVS];
 static int s_ndevs, s_nlisted;
 static int s_misses[FIRE_MAX_DEVS];
 static uint64_t s_skip_until[FIRE_MAX_DEVS];
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static uint64_t s_last_state_ms;
 /* The pairing whose PIN is on the screen: its host, the key the TV showed, when it ends */
 static struct { char host[64], key[65]; uint64_t until_ms; } s_pair;
@@ -503,7 +504,7 @@ static void handle(int sock, const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) {
         if (strcmp(event, "config_changed") == 0 && plg_json_has(buf, "files", "devices"))
-            s_inv.next = plg_mono_ms();
+            s_inv_next = plg_mono_ms();
         return;
     }
     plg_msg_t m;
@@ -575,14 +576,20 @@ int main(int argc, char **argv) {
     int has_cfg_ev = plg_event_on("config_changed");
     while (plg_running) {
         uint64_t now = plg_mono_ms();
-        if (s_inv.fd < 0 && now >= s_inv.next) {
+        if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
             s_nlisted = 0;
             memset(s_listed, 0, sizeof(s_listed));
-            inv_start(&s_inv);
-            if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (s_inv) {
+                inv_start(s_inv);
+                s_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : s_inv->next;
+                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; }
+            } else {
+                s_inv_next = now + 5000;
+            }
         }
         struct pollfd p[2] = {{.fd = sock, .events = POLLIN},
-                              {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+                              {.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT}};
         int pr = poll(p, 2, 500);
         if (pr < 0 && errno != EINTR) break;
         if (pr > 0 && p[0].revents) {
@@ -590,14 +597,19 @@ int main(int argc, char **argv) {
             if (r < 0) break;
             if (r > 0) handle(sock, buf);
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pr > 0 ? p[1].revents : 0, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pr > 0 ? p[1].revents : 0, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
         wake_step();
         if (s_ndevs > 0 && !s_pair.host[0] &&
             (!s_last_state_ms || plg_mono_ms() - s_last_state_ms >= FIRE_STATE_INTERVAL_MS)) {
             report_states(sock);
         }
     }
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
     close(sock);
     unlink(path);
     return 0;
