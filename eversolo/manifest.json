@@ -1,11 +1,11 @@
 {
   "id": "eversolo",
   "name": "Eversolo",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
-  "author": "guyp2k",
-  "description": "Eversolo streamers (tested on DMP-A6, DMP-A8 Gen 2 and DMP-A10) over their local HTTP API: Wake-on-LAN and power off, play, pause, skip, volume keys that go on while held, mute, inputs, screen on and off, navigation keys, and the device's state (playing, volume, mute, input, and the song of its own player).",
+  "author": "Meir Miyara",
+  "description": "Eversolo streamers (written for DMP-A6, DMP-A8 Gen 2 and DMP-A10) over their local HTTP API: Wake-on-LAN and power off, play, pause, skip, volume keys that go on while held, mute, inputs, screen on and off, navigation keys, and the device's state (playing, volume, mute, input, and the song of its own player).",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/eversolo",
   "entrypoint": "bin/eversolo",
   "files": [
