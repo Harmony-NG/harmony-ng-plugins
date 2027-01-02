@@ -204,6 +204,11 @@ static int resting(void) {
     return plg_mono_ms() < s_rest_until;
 }
 
+static void rest_end(void) {
+    s_rest_until = 0;
+    s_rest_quota = s_rest_n = 0;
+}
+
 /* Questions that no key asked for */
 static int day_over(void) {
     uint64_t now = plg_mono_ms();
@@ -582,8 +587,9 @@ static void use_client(const char *client, const char *typed) {
         for (int i = 0; i < FETCHES; i++) fetch_close(i);
         s_qlen = 0;
         s_seek = 0;
-        s_rest_until = s_keep_at = 0;
-        s_rest_n = s_refused = 0;
+        rest_end();
+        s_keep_at = 0;
+        s_refused = 0;
         s_code[0] = s_trouble[0] = '\0';
         asks_drop("The settings changed");
         forget_now();
@@ -1044,7 +1050,7 @@ static void handle(const char *buf) {
         return;
     }
     if (plg_streq(m.action, "start_pair")) { /* the Connect button */
-        if (s_rest_quota) s_rest_until = 0, s_rest_quota = 0, s_rest_n = 0; /* the only way out of a quota stop */
+        if (s_rest_quota) rest_end(); /* the only way out of a quota stop */
         s_pair_at = plg_mono_ms();
         s_pair_until = s_pair_at + PAIR_MS;
         s_pair_check = 1; /* once the device list was read: the settings may be a moment old */

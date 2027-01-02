@@ -78,11 +78,6 @@ def track(n, title, artists=('Talking Heads',), album='Fear Of Music', ms=221500
 FEAR = [track(1, 'I Zimbra'), track(2, 'Mind'), track(3, 'Früh "am" Morgen', ('Talking Heads', 'Brian Eno')), track(4, 'Cities')]
 EPISODE = {'id': sid(50), 'type': 'episode', 'name': 'Episode One', 'duration_ms': 3600000, 'images': [{'width': 300, 'url': 'https://i.scdn.co/image/show'}],
            'show': {'name': 'The Show', 'publisher': 'Some Radio'}}
-PL = [{'id': sid(100 + i), 'name': 'List %03d %s' % (i, '\u0416' * 40 if i % 7 == 3 else 'x'), 'collaborative': i == 5, 'description': 'decoy', 'owner': {'id': 'sam' if i % 2 == 0 else 'spotify',
-       'display_name': 'Sam' if i % 2 == 0 else 'Spotify'}, ('items' if i % 4 else 'tracks'): {'href': 'x', 'total': 1 if i == 2 else 212}} for i in range(120)]
-ALBUMS = [{'added_at': 'x', 'album': {'id': sid(300 + i), 'name': 'Album %d' % i, 'artists': [{'name': 'Artist "%d"' % i}], 'total_tracks': 11, 'release_date': '1979-08-03'}} for i in range(3)]
-ARTISTS = [{'id': sid(5000 + i), 'name': 'Artist %03d' % i, 'followers': {'total': 9}} for i in range(130)]
-
 
 class Cut(bytes):
     """The connection breaks after these"""
@@ -95,7 +90,7 @@ class Spotify:
         self.devices, self.on, self.item, self.playing = [A10, A6, PHONE], None, None, False
         self.at, self.t, self.shuffle, self.repeat = 0, time.time(), False, 'off'
         self.code_ok, self.challenge, self.refresh, self.access, self.rotate, self.serial = None, None, None, set(), False, 0
-        self.recent = [FEAR[i] for i in (0, 1, 0, 3)]
+        self.images = {}                             # path -> what is there instead of the usual picture
         self.scope = 'user-read-playback-state'
         self.others = []                             # questions to anybody but Spotify
         self.fail, self.lag, self.slow = {}, {}, 0   # fail: path -> (code, body, how often)
@@ -179,12 +174,15 @@ class Spotify:
             f = self.fail.get(u.path)
             if f and f[2]:
                 self.fail[u.path] = (f[0], f[1], f[2] - 1)
-        time.sleep(self.lag.get(u.path, self.slow))
+        lag = self.lag.get(u.path, self.slow)
+        time.sleep((lag.pop(0) if lag else 0) if isinstance(lag, list) else lag) # a list: one for each question
         if f and f[2]:
             return f[0], f[1]
         if u.netloc == 'accounts.spotify.com':
             return self.token(dict(urllib.parse.parse_qsl(body.decode()))) if heads.get('Content-Type') == 'application/x-www-form-urlencoded' else (415, None)
         if u.netloc == 'i.scdn.co':
+            if u.path in self.images:
+                return 200, self.images[u.path]
             return (200, JPG * 8 if 'b16' in u.path else JPG) if 'Authorization' not in heads and 'none' not in u.path else (404, None)
         if u.netloc != 'api.spotify.com':
             self.others.append(url)
@@ -245,32 +243,6 @@ class Spotify:
             return 200, {'devices': [self.device(i) for i in self.devices] + [{'id': None, 'name': 'Restricted', 'is_restricted': True}]}
         if path == '/me/player/queue':
             return 200, {'currently_playing': self.item, 'queue': FEAR[1:]}
-        if path == '/me/player/recently-played':
-            return 200, {'items': [{'track': t, 'played_at': 'x'} for t in self.recent], 'cursors': {'after': '1'}}
-        if path == '/me':
-            return 200, {'display_name': 'Sam', 'id': 'sam', 'type': 'user'}
-        if path == '/me/playlists':
-            return self.page(PL, q)
-        if path == '/me/tracks':
-            return self.page([{'added_at': 'x', 'track': track(200 + i, 'Liked %d' % i)} for i in range(70)], q)
-        if path == '/me/top/tracks':
-            return self.page(FEAR, q)
-        if path == '/me/albums':
-            return self.page(ALBUMS, q)
-        if path == '/me/following':
-            at = next(i + 1 for i, a in enumerate(ARTISTS) if a['id'] == q['after']) if 'after' in q else 0
-            r = ARTISTS[at:at + int(q['limit'])]
-            return 200, {'artists': {'items': r, 'total': len(ARTISTS), 'cursors': {'after': r[-1]['id'] if at + len(r) < len(ARTISTS) else None}}}
-        m = re.fullmatch(r'/(playlists|albums|artists)/(\w+)/(items|tracks|albums)', path)
-        if m and m[1] == 'playlists' and m[3] == 'items':
-            if next((p for p in PL if p['id'] == m[2]), PL[1])['owner']['id'] != 'sam':
-                return 403, {'error': {'status': 403, 'message': 'Forbidden'}}
-            rows = [{'added_at': 'x', 'item': t} for t in FEAR] + [{'item': None}, {'item': track(0, 'My File', id=None)}, {'track': {**EPISODE}}]
-            return self.page(rows, q)
-        if m and m[1] == 'albums' and m[3] == 'tracks':
-            return self.page([{k: v for k, v in t.items() if k != 'album'} for t in FEAR], q)
-        if m and m[1] == 'artists' and m[3] == 'albums':
-            return self.page([{'id': sid(600 + i), 'name': 'Of Artist %d' % i, 'release_date': '19%02d' % (60 + i), 'total_tracks': 9} for i in range(23)], q, 10)
         return 404, None
 
     def got(self):
@@ -794,6 +766,25 @@ if PART in ('', 'app'):
     check('a picture too big for the remote is not made smaller: there is none', r == 'Spotify has no such picture')
     sp.set(item=was)
     wait_for(lambda: app('now', seq=-1)['img'] == key, 4)
+    sof = next(i for i in range(2, len(JPG) - 9) if JPG[i] == 255 and JPG[i + 1] in (0xC0, 0xC1, 0xC2))
+    def cover(name, data):
+        sp.images['/image/' + name] = data
+        sp.set(item={**was, 'album': {**was['album'], 'name': name, 'images': [{'width': 300, 'url': 'https://i.scdn.co/image/' + name}]}})
+        k = wait_for(lambda: (x := app('now', seq=-1))['album'] == name and x, 4)['img']
+        got, whole = b'', {}
+        while not whole or len(got) < whole['size']:
+            c = app('cover', key=k, size=92, at=len(got))
+            if not isinstance(c, dict):
+                return c
+            whole, got = whole or c, got + base64.b64decode(c['d'])
+        return got == data and (whole['w'], whole['h'])
+    for name, extra in (('fill', b'\xff\xff'), ('tem', b'\xff\x01'), ('restart', b'\xff\xd0\xff\xd7'), ('stuffed', b'\xff\x00')):
+        check('a size behind a marker without a length is read: ' + name, cover(name, JPG[:2] + extra + JPG[2:]) == (92, 92))
+    check('no size is looked for in the picture data', cover('scan', JPG[:2] + b'\xff\xda\x00\x02' + JPG[2:]) == 'Spotify has no such picture')
+    for name, at in (('height', sof + 5), ('width', sof + 7)):
+        check('a picture with no %s is none' % name, cover('no' + name, JPG[:at] + b'\0\0' + JPG[at + 2:]) == 'Spotify has no such picture')
+    sp.set(item=was)
+    wait_for(lambda: app('now', seq=-1)['img'] == key, 4)
     check('a picture that nothing has', app('cover', key='1234', at=0) == 'no such picture now')
 
     print('Speakers')
@@ -838,7 +829,7 @@ if PART in ('', 'app'):
     activity('1')
     time.sleep(.3)
 
-if PART in ('', 'lists'):
+if PART in ('', 'queue'):
     if p:
         p.stop()
     signed_in()
@@ -850,128 +841,29 @@ if PART in ('', 'lists'):
     time.sleep(.3)
     ten = app('now', seq=-1)['pid']
     six = app('players', seq=-1)['players'][1]['i']
-    print('Lists')
-
-    def step(h, *names, player=ten, slot=1, n=6):
-        d = app('open', slot, h=h, player=player, at=0, n=n)
-        for t in names:
-            if not isinstance(d, dict):
-                return d
-            i, r = next(((i, x) for i, x in enumerate(rows(h, d, slot, 12, player)) if x['t'] == t), (0, None))
-            if not r:
-                return 'no row ' + t
-            d = app('open', slot, h=h, player=player, key=r['k'], t=r['t'], row=i, at=0, n=n)
-        return d
-
-    def rows(h, d, slot=1, most=999, player=ten):
-        """All rows of the open list, as an app pages through them"""
-        r = list(d['items'])
-        while len(r) < min(d['count'], most):
-            e = app('page', slot, h=h, player=player, at=len(r), n=6)
-            if not isinstance(e, dict) or not e['items']:
-                return r + [e]
-            r += e['items']
-        return r
-
+    print('The queue')
     t0, was = time.time(), len(sp.got())
-    d = step('playlists')
-    check('playlists, own ones with their songs', d['title'] == 'Playlists' and d['count'] == 120 and d['level'] == 0 and d['act'] == 0 and d['items'][0]['t'] == 'List 000 x' and d['items'][0]['s'] == '212 songs' and d['items'][0]['h'] == 'm')
-    r = rows('playlists', d)
-    check('all of them, page by page', len(r) == 120 and r[119]['t'] == 'List 119 x' and r[1]['s'] == 'By Spotify' and r[2]['s'] == '1 song' and r[5]['s'] == '212 songs')
-    check('with three questions, and one for the account', len(sp.asked('/v1/me/playlists', t0)) == 3 and len(sp.asked('/v1/me')) == 1)
-    step('playlists')
-    check('again: from what is kept', len(sp.asked('/v1/me/playlists', t0)) == 3)
-    d = step('playlists', 'List 000 x')
-    check('a playlist: what can be done', d['act'] == 1 and d['title'] == 'List 000 x' and d['level'] == 1 and [(x['t'], x['s'], x['h']) for x in d['items']] == [('Play Now', 'From the first song', 'a'), ('Shuffle', 'Plays in random order', 'a'), ('Songs', '212 songs', 'l')])
-    d = step('playlists', 'List 001 x')
-    check('one of others: Spotify does not show its songs', [x['t'] for x in d['items']] == ['Play Now', 'Shuffle'] and d['count'] == 2)
-    d = step('playlists', 'List 000 x', 'Songs')
-    r = rows('playlists', d)
-    check('songs; what is gone and a local file cannot be picked', [(x['t'], x['h']) for x in r] == [(t['name'], 'm') for t in FEAR] + [('Not Available', 'x'), ('My File', 'x'), ('Episode One', 'm')] and r[6]['s'] == 'The Show')
-    d = step('playlists', 'List 000 x', 'Songs', 'Mind')
-    check('a song', [(x['t'], x['s']) for x in d['items']] == [('Play Now', 'Then the rest of the playlist'), ('Add to Queue', '')] and d['level'] == 3)
-    d = app('open', h='playlists', player=ten, back=1, at=0, n=6)
-    check('back', d['title'] == 'List 000 x' and d['level'] == 2 and d['act'] == 0)
-    check('looking around has started nothing', not [g for g in sp.got()[was:] if g[0] in ('', 'play', 'queue')])
-
-    def do(key, h, player=ten):
-        return after(lambda: res.append(app('open', h=h, player=player, key=key, t='x', at=0, n=6)), 1.6)
-    res = []
-    step('playlists', 'List 000 x')
-    check('Play Now: from the first song, in order', do('x:play', 'playlists') == [('play', {}, {'context_uri': 'spotify:playlist:' + sid(100), 'offset': {'position': 0}}), ('shuffle', {'state': 'false'}, None)] and res[-1] == {'done': 1})
-    check('and it plays there', hub.shows('7', playing='playing', title='Picked'))
-    pos = set()
-    for _ in range(4):
-        got = do('x:shuffle', 'playlists')
-        pos.add(got[0][2]['offset']['position'])
-    check('Shuffle: begins anywhere, then in any order', got[1] == ('shuffle', {'state': 'true'}, None) and len(pos) > 1 and all(0 <= x < 212 for x in pos))
-    step('playlists', 'List 000 x', 'Songs', 'Mind')
-    check('a song of a playlist: with the rest of it', do('x:play', 'playlists') == [('play', {}, {'context_uri': 'spotify:playlist:' + sid(100), 'offset': {'uri': 'spotify:track:' + sid(2)}})])
-    check('Add to Queue', do('x:add', 'playlists') == [('queue', {'uri': 'spotify:track:' + sid(2)}, None)])
-    check('an action that is not there', do('x:shuffle', 'playlists') == [] and res[-1] == 'no such action')
-    step('albums', 'Album 1', 'Songs', 'Cities')
-    check('a song of an album', do('x:play', 'albums') == [('play', {}, {'context_uri': 'spotify:album:' + sid(301), 'offset': {'uri': 'spotify:track:' + sid(4)}})])
-    d = step('albums')
-    check('albums with their artists', [(x['t'], x['s']) for x in d['items']][1] == ('Album 1', 'Artist "1"') and d['count'] == 3)
-    d = step('liked')
-    check('liked songs', d['count'] == 70 and d['title'] == 'Liked Songs' and d['items'][0]['t'] == 'Liked 0')
-    app('page', h='liked', player=ten, at=66, n=6)
-    d = app('open', h='liked', player=ten, key='t:' + sid(267), t='Liked 67', row=67, at=0, n=6)
-    check('its text says what follows', d['items'][0]['s'] == 'Then the songs below it')
-    check('a liked song: with the ones below it', do('x:play', 'liked') == [('play', {}, {'uris': ['spotify:track:' + sid(267 + i) for i in range(3)]})])
-    step('liked')
-    app('page', h='liked', player=ten, at=50, n=6)
-    app('open', h='liked', player=ten, key='t:' + sid(248), t='Liked 48', row=48, at=0, n=6)
-    check('the last ones of one answer go on with the next one', do('x:play', 'liked') == [('play', {}, {'uris': ['spotify:track:' + sid(248 + i) for i in range(22)]})])
-    app('open', h='liked', player=ten, back=1, at=0, n=6)
-    app('open', h='liked', player=ten, key='t:' + sid(205), t='Liked 5', row=5, at=0, n=6)
-    check('but no more than 50 songs go', do('x:play', 'liked') == [('play', {}, {'uris': ['spotify:track:' + sid(205 + i) for i in range(50)]})])
-    d = step('top')
-    check('top songs', d['count'] == 4 and rows('top', d)[3]['t'] == 'Cities')
-    d = step('recent')
-    check('played last: each song once', [x['t'] for x in d['items']] == ['I Zimbra', 'Mind', 'Cities'] and d['count'] == 3)
-    app('open', h='recent', player=ten, key='t:' + sid(2), t='Mind', row=1, at=0, n=6)
-    check('a song played last: each one below it once', do('x:play', 'recent') == [('play', {}, {'uris': ['spotify:track:' + sid(2), 'spotify:track:' + sid(4)]})])
-    sp.recent, heard = [track(500 + i, 'Heard %d' % i) for i in range(50)], time.time()
-    t0 = time.time()
-    d = step('artists')
-    check('artists', d['count'] == 130 and d['items'][0]['h'] == 'l' and len(sp.asked('/v1/me/following', t0)) == 1)
-    e = app('page', h='artists', player=ten, at=120, n=6)
-    check('the last ones, although Spotify gives them one after the other', e['items'][0]['t'] == 'Artist 120' and len(sp.asked('/v1/me/following', t0)) == 3)
-    e = app('page', h='artists', player=ten, at=500, n=6)
-    check('and none after them', e['items'] == [] and e['count'] == 130)
-    d = step('artists', 'Artist 001')
-    r = rows('artists', d)
-    check('an artist\'s albums, ten at a time', len(r) == 23 and r[22]['t'] == 'Of Artist 22' and r[22]['s'] == '1982' and d['title'] == 'Artist 001')
-    d = step('queue')
-    check('the queue is only to look at', d['title'] == 'Queue' and [x['t'] for x in d['items']] == [t['name'] for t in FEAR[1:]] and all(x['h'] == 'x' and x['k'] == '' for x in d['items']))
+    gone = [app('open', h=h, player=ten, at=0, n=6) for h in ('playlists', 'liked', 'albums', 'artists', 'recent', 'top', 'x')]
+    check('no list that needs a right the plugin does not ask for', gone == ['no such list'] * 7)
+    check('so Spotify is not asked for one', not [c for c in sp.asked(since=t0) if c[2].startswith('/v1/') and not c[2].startswith('/v1/me/player')])
+    check('a page without an open list', app('page', h='queue', player=ten, at=0, n=6) == 'Open the list again')
+    d = app('open', h='queue', player=ten, at=0, n=6)
+    check('the queue is only to look at', d['title'] == 'Queue' and d['count'] == 3 and d['level'] == 0 and d['act'] == 0 and [x['t'] for x in d['items']] == [t['name'] for t in FEAR[1:]]
+          and d['items'][1]['s'] == 'Talking Heads, Brian Eno' and all(x['h'] == 'x' and x['k'] == '' for x in d['items']))
+    e = app('page', h='queue', player=ten, at=2, n=6)
+    check('a page of it', [x['t'] for x in e['items']] == ['Cities'] and e['at'] == 2 and 'title' not in e)
+    check('and none after the end', app('page', h='queue', player=ten, at=60, n=6)['items'] == [])
+    check('back stays in it', app('open', h='queue', player=ten, back=1, at=0, n=6)['title'] == 'Queue')
     check('also with a key from elsewhere', app('open', h='queue', player=ten, key='t:' + sid(2), t='x', at=0, n=6) == 'no such row')
-    check('a list for a speaker that is no longer on the screen', app('open', h='albums', player=six, at=0, n=6) == 'The speaker has changed')
-    step('albums')
-    check('another remote has its own place', app('page', 2, h='albums', player=ten, at=0, n=6) == 'Open the list again')
-    check('a key with an address in it', all(app('open', h='albums', player=ten, key=k, t='x', at=0, n=6) == 'no such row' for k in ('a:x/../me', 'a:x?y=1', 'a:', 'a', 'z:' + sid(1))))
-    check('no such list', app('open', h='x', player=ten, at=0, n=6) == 'no such list')
-    time.sleep(max(0, heard + 10.3 - time.time()))
-    d = step('recent')
-    app('open', h='recent', player=ten, key='t:' + sid(548), t='Heard 48', row=48, at=0, n=6)
-    check('fifty played last: the end is the end', d['count'] == 50 and do('x:play', 'recent') == [('play', {}, {'uris': ['spotify:track:' + sid(548), 'spotify:track:' + sid(549)]})])
-    sp.lag['/v1/me/albums'] = 9
-    time.sleep(6)
-    sp.lag['/v1/me/top/tracks'] = 1.2
-    check('a slow answer is waited for', step('top')['count'] == 4)
-    sp.lag.clear()
-    app('pick', id=six)
-    step('albums', 'Album 1', 'Songs', 'Mind', player=six)
-    sp.set(on=A10, playing=True, at=0)
-    wait_for(lambda: app('now', seq=-1).get('on') == 'DMP-A10', 3)
-    check('Add to Queue needs music on that speaker', do('x:add', 'albums', six) == [] and res[-1] == 'Nothing plays on this speaker yet')
-    step('albums', 'Album 1', player=six)
-    check('Play Now goes to the chosen speaker', [g[0] for g in do('x:play', 'albums', six)] == ['play', 'shuffle'] and sp.on == A6)
-    sp.fail['/v1/me/player/play'] = (403, {'error': {'status': 403, 'message': 'Player command failed: Premium required', 'reason': 'PREMIUM_REQUIRED'}}, 1)
-    step('albums', 'Album 1', player=six)
-    check('Spotify refuses: the app says why', do('x:play', 'albums', six)[1:] == [] and 'Premium required' in res[-1])
-    sp.fail['/v1/me/player/play'] = (404, {'error': {'status': 404, 'message': 'Device not found'}}, 1)
-    check('the speaker has gone', do('x:play', 'albums', six)[1:] == [] and res[-1] == 'Speaker not found: pick it once in the Spotify app')
+    check('another remote has its own place', app('page', 2, h='queue', player=ten, at=0, n=6) == 'Open the list again')
+    check('a list for a speaker that is no longer on the screen', app('open', h='queue', player=six, at=0, n=6) == 'The speaker has changed')
+    check('looking around has started nothing', len(sp.got()) == was)
+    time.sleep(.3)
+    sp.lag['/v1/me/player/queue'] = 1.2
+    check('a slow answer is waited for', app('open', h='queue', player=ten, at=0, n=6)['count'] == 3)
+    time.sleep(.3)
+    sp.fail['/v1/me/player/queue'] = (403, {'error': {'status': 403, 'message': 'Forbidden'}}, 1)
+    check('Spotify does not show it', app('open', h='queue', player=ten, at=0, n=6) == 'Spotify does not show this list')
     check('no answer was too long for the radio', max(size) <= 440)
 
 if PART in ('', 'budget'):
@@ -1065,16 +957,17 @@ if PART in ('', 'trouble'):
     hub.shows('7', playing='playing')
     ten = app('now', seq=-1)['pid']
     busy = 429, {'error': {'status': 429, 'message': 'API rate limit exceeded'}}, 1
-    sp.fail.update({'/v1/me/albums': busy, '/v1/me/top/tracks': busy})
-    sp.lag.update({'/v1/me/albums': .6, '/v1/me/player/pause': 1.3, '/v1/me/top/tracks': 2})
+    q = '/v1/me/player/queue'
+    sp.fail[q] = (busy[0], busy[1], 2)
+    sp.lag.update({q: [.6, 2], '/v1/me/player/pause': 1.3})
     t = time.time()
-    for i, h in enumerate(('albums', 'top')):
-        p.send('app', 'ask', ask='open', id='b%d' % i, slot=i + 1, params={'h': h, 'player': ten, 'at': 0, 'n': 6})
+    for i in range(2):
+        p.send('app', 'ask', ask='open', id='b%d' % i, slot=i + 1, params={'h': 'queue', 'player': ten, 'at': 0, 'n': 6})
     send('Pause')
     wait_for(lambda: [c for c in sp.calls if c[0] > t + 2.2], 9)
     sp.lag.clear()
     asked = [(c[2], round(c[0] - t, 1)) for c in sp.calls if c[0] > t]
-    check('a break, an answer from before it, a break: it counts from the last', {a for a, x in asked if x < .5} >= {'/v1/me/albums', '/v1/me/top/tracks', '/v1/me/player/pause'} and 4.8 < asked[-1][1] < 6 and p.proc.poll() is None)
+    check('a break, an answer from before it, a break: it counts from the last', [a for a, x in asked if x < .5].count(q) == 2 and '/v1/me/player/pause' in [a for a, x in asked if x < .5] and 4.8 < asked[-1][1] < 6 and p.proc.poll() is None)
     if not 4.8 < asked[-1][1] < 6:
         print('      asked:', asked)
 
@@ -1126,7 +1019,7 @@ if PART in ('', 'trouble'):
     check('and it comes back', wait_for(lambda: isinstance(app('now', seq=-1), dict), 9))
     check('a Pause from before is not sent then', sp.playing)
     for _ in range(3):
-        for b in (b'', b'{', b'{"command":"app","ask":"open","params":{"h":"playlists","key":"\\u00', b'[' * 4000, b'{"command":"app","ask":"now","id":"' + b'9' * 300 + b'"}', b'\xff' * 500):
+        for b in (b'', b'{', b'{"command":"app","ask":"open","params":{"h":"queue","key":"\\u00', b'[' * 4000, b'{"command":"app","ask":"now","id":"' + b'9' * 300 + b'"}', b'\xff' * 500):
             s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
             s.sendto(b, p.sock)
     time.sleep(.5)

@@ -27,7 +27,7 @@ The plugin ships no credentials: no Client ID, no Client Secret, no shared redir
 ### Not supported
 
 - **Volume, mute and power.** A speaker's level can be that of an amplifier with nothing behind it to turn it down. Put those keys on the device that sets the level in your room.
-- Browsing your playlists, liked songs, albums and artists: the plugin does not ask for the rights that needs.
+- Browsing your playlists, liked songs, albums, artists, recently played and top songs: the plugin does not ask for the rights that needs.
 - Signing a speaker in to Spotify from the Hub. A speaker that Spotify forgets while it is off has to be picked once in the Spotify app again.
 - A cover in the Hub's state: the Hub has no field for it. The interface for a remote app passes on Spotify's own picture unchanged, and only when it is not longer than 32 KB.
 - A remote app: the plugin can answer an app for screen remotes through the Hub's `plugin.call`, but no such app is published at the moment.
@@ -138,7 +138,7 @@ An account has one player, on one speaker at a time. All commands but `Play` do 
 
 The plugin talks to Spotify from your Hub, with the app and the account that are yours. Nothing goes to the maintainer: there is no server of mine, no statistics, no advertising and no cookies.
 
-- **What it reads from Spotify:** what plays and the speakers. It asks for no right to your playlists, library or followed artists.
+- **What it reads from Spotify:** what plays, the speakers, and the queue when an app on a remote asks for it. It asks for no right to your playlists, library or followed artists.
 - **What it keeps:** the sign-in, in its data folder on the Hub, until you uninstall it or Spotify refuses it. The Client ID and the speaker are in the device's settings. Songs are only in memory. A copy of the Hub's whole `/data/harmony` has the sign-in in it.
 - **Who else gets something:** the Hub shows what plays, and passes it to the remotes, apps and home automation that you connected to it.
 
@@ -146,7 +146,7 @@ What Spotify itself does with your data is in [its privacy policy](https://www.s
 
 ## Tested and not tested
 
-The host tests run the plugin against a fake Spotify and a fake Hub in nine parts: signing in and renewing it, the keys, several speakers, the app interface, its lists, how much is asked, trouble (breaks, the stop after a used-up quota, and Connect taking it up again), the limit of a day, and a Hub that is still starting. They also check the names in the manifest, the two rights that Connect asks for, and that a cover is passed on unchanged. The fake is not Spotify: it answers what the tests make it answer.
+The host tests run the plugin against a fake Spotify and a fake Hub in nine parts: signing in and renewing it, the keys, several speakers, the app interface, its queue, how much is asked, trouble (breaks, the stop after a used-up quota, and Connect taking it up again), the limit of a day, and a Hub that is still starting. They also check the names in the manifest, the two rights that Connect asks for, and that a cover is passed on unchanged. The fake is not Spotify: it answers what the tests make it answer.
 
 Not tested: this build with a real Spotify account, a real 429 from Spotify, and podcasts on a Hub. Spotify has not confirmed that this use of its Web API is accepted.
 

@@ -37,7 +37,6 @@ lyrion/test_fake_lyrion.py:app 40
 lyrion/test_fake_lyrion.py:keys 40
 lyrion/test_fake_lyrion.py:outages 40
 sonos-upnp/test_household.py 38
-spotify/test_fake_spotify.py:lists 39
 spotify/test_fake_spotify.py:budget 38
 lg-webos/test_fake_lg.py 34
 wled/test_fake_wled.py:waiting 34
@@ -57,7 +56,7 @@ android-adb/test_fake_adb.py 20
 template/test_my_plugin.py 30
 template:fake-hub 35
 spotify/test_fake_spotify.py:late 20
-spotify/test_fake_spotify.py:app 18
+spotify/test_fake_spotify.py:app 28
 spotify/test_fake_spotify.py:sign 13
 samsung-tv/test_apps.py 16
 apple-tv/test_fake_apple_tv.py 45
