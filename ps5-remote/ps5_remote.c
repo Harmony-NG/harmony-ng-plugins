@@ -12,6 +12,13 @@
 #include "hub_devices.h"
 #include "events.h"
 #include <signal.h>
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #ifndef PS5_MAX_DEVS
 #define PS5_MAX_DEVS        8
@@ -1187,12 +1194,12 @@ int main(int argc, char **argv) {
         if ((!g_inv || g_inv->fd < 0) && now >= g_inv_next) {
             g_nlisted = 0;
             memset(g_listed, 0, sizeof(g_listed));
-            if (!g_inv) g_inv = calloc(1, sizeof(*g_inv));
+            if (!g_inv) g_inv = tmp_alloc(sizeof(*g_inv));
             if (g_inv) {
                 inv_start(g_inv);
                 if (has_cfg_ev) g_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
                 g_inv_next = g_inv->next;
-                if (g_inv->fd < 0) { free(g_inv); g_inv = NULL; }
+                if (g_inv->fd < 0) { tmp_free(g_inv, sizeof(*g_inv)); g_inv = NULL; }
             } else {
                 g_inv_next = now + 5000;
             }
@@ -1231,7 +1238,7 @@ int main(int argc, char **argv) {
             if (inv_step(g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) inv_done();
             if (g_inv->fd < 0) {
                 g_inv_next = g_inv->next;
-                free(g_inv); g_inv = NULL;
+                tmp_free(g_inv, sizeof(*g_inv)); g_inv = NULL;
             }
         }
         (void)ctrl_i;
@@ -1301,7 +1308,7 @@ int main(int argc, char **argv) {
     }
 
     if (g_inv && g_inv->fd >= 0) close(g_inv->fd);
-    free(g_inv);
+    tmp_free(g_inv, sizeof(*g_inv));
     release_active_keys();
     ps5_session_close(&g_sess);
     unlink(sock_path);
