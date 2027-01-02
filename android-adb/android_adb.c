@@ -551,7 +551,8 @@ static uint64_t s_skip_until[ADB_MAX_DEVS];
 static uint64_t s_burst_end[ADB_MAX_DEVS];
 static uint64_t s_burst_still[ADB_MAX_DEVS];
 static char s_last_sig[ADB_MAX_DEVS][512];
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static uint64_t s_last_state_ms;
 static int s_media = -1;
 
@@ -569,7 +570,7 @@ static void inv_device(const char *dev, const char *cfg) {
     d->n_in = 0;
     for (int i = 0; i < 16; i++) {
         const char *cmd = NULL;
-        const char *name = inv_input(&s_inv, i, &cmd);
+        const char *name = inv_input(s_inv, i, &cmd);
         if (!name) break;
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in].cmd, sizeof(d->in[0].cmd), "%s", cmd ? cmd : "");
@@ -1041,7 +1042,7 @@ static void handle(int sock, const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) {
         if (strcmp(event, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
-            s_inv.next = plg_mono_ms();
+            s_inv_next = plg_mono_ms();
         } else if (strcmp(event, "command_sent") == 0) {
             char dev[64], pwr[16], inp[64];
             plg_json_str(buf, "device", dev, sizeof(dev));
@@ -1103,22 +1104,25 @@ int main(int argc, char **argv) {
     int has_cfg_ev = plg_event_on("config_changed");
     while (plg_running) {
         uint64_t now = plg_mono_ms();
-        if (s_inv.fd < 0 && now >= s_inv.next) {
+        if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
             s_nlisted = 0;
             if (!s_listed) s_listed = calloc(ADB_MAX_DEVS, sizeof(*s_listed));
             else memset(s_listed, 0, ADB_MAX_DEVS * sizeof(*s_listed));
-            if (s_listed) {
-                inv_start(&s_inv);
-                if (s_inv.fd < 0) { free(s_listed); s_listed = NULL; }
-                else if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (s_listed && s_inv) {
+                inv_start(s_inv);
+                s_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : s_inv->next;
+                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_listed); s_listed = NULL; }
             } else {
-                s_inv.next = now + 5000;
+                free(s_inv); s_inv = NULL;
+                free(s_listed); s_listed = NULL;
+                s_inv_next = now + 5000;
             }
         }
         struct pollfd pfd[3] = {
             { .fd = sock, .events = POLLIN },
             { .fd = g_fd, .events = POLLIN },
-            { .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT },
+            { .fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT },
         };
         int wait = g_hid.down ? 100 : 500;
         int pr = poll(pfd, 3, wait);
@@ -1129,7 +1133,11 @@ int main(int argc, char **argv) {
             if (r < 0) break;
             if (r > 0) handle(sock, buf);
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pr > 0 ? pfd[2].revents : 0, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pr > 0 ? pfd[2].revents : 0, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
         hid_hold_check();
         now = plg_mono_ms();
         int burst_due = 0;
@@ -1143,7 +1151,8 @@ int main(int argc, char **argv) {
             report_states(sock);
         }
     }
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
     free(s_listed);
     free(s_devs);
     adb_close_conn();
