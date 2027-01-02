@@ -112,7 +112,8 @@ static char s_head[2048];     /* the headers of an answer on the stream, or the 
 static size_t s_head_n;
 static int s_in_chunks;
 static long s_left;           /* bytes that still come of a chunk, 0: its line comes */
-static char s_in[131072];     /* what has come of a message */
+#define IN_CAP 131072
+static char *s_in;            /* what has come of a message */
 static size_t s_in_n;
 
 static int s_sock = -1;       /* the plugin's datagram socket, for the answers to commands */
@@ -304,6 +305,8 @@ static void disconnect(const char *why) {
     if (s_st != ST_OFF) printf("[-] " ID ": %s\n", why);
     if (s_fd >= 0) close(s_fd);
     s_fd = -1;
+    free(s_in);
+    s_in = NULL;
     for (int i = 0; i < CALLS; i++) call_close(i);
     uint64_t now = plg_mono_ms();
     if (s_st == ST_READY) s_away_at = now + AWAY_MS;
@@ -336,7 +339,8 @@ static void do_connect(void) {
     s_head_n = s_in_n = 0;
     s_in_chunks = 0;
     s_left = 0;
-    int found = plg_lookup(s_srv.host, s_ip, LOOKUP_MS) == 0;
+    if (!s_in) s_in = malloc(IN_CAP);
+    int found = s_in && plg_lookup(s_srv.host, s_ip, LOOKUP_MS) == 0;
     s_fd = found ? plg_tcp_connect(s_ip, s_srv.port, NET_TIMEOUT_MS) : -1;
     if (s_fd < 0 || post("[{\"channel\":\"/meta/handshake\",\"version\":\"1.0\",\"supportedConnectionTypes\":[\"streaming\"]}]") != 0) {
         char m[200];
@@ -689,7 +693,7 @@ static void stream_byte(char c) {
     }
     if (s_left) s_left--;
     if (!s_in_n && (c == '\r' || c == '\n')) return;
-    if (s_in_n == sizeof(s_in) - 1) {
+    if (s_in_n == IN_CAP - 1) {
         lost("A message from Lyrion is too long");
         return;
     }
@@ -803,12 +807,12 @@ static int cfg_server(const char *buf, server_t *srv) {
 /* ---- The Hub's device list: the server to keep a connection to, the devices to report ---- */
 
 static inv_t s_inv = {.fd = -1};
-static dev_t_ s_found[MAX_DEVS]; /* the devices of the list being read */
+static dev_t_ *s_found; /* the devices of the list being read */
 static int s_nfound;
 
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
-    if (s_nfound == MAX_DEVS) return;
+    if (!s_found || s_nfound == MAX_DEVS) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
     dev_t_ *d = &s_found[s_nfound];
@@ -822,8 +826,11 @@ static void inv_device(const char *dev, const char *cfg) {
 }
 
 static void inv_done(void) {
+    if (!s_found) return;
     if (s_nfound != s_ndev || memcmp(s_dev, s_found, sizeof(dev_t_) * (size_t)s_ndev) != 0) s_dirty = 1;
     memcpy(s_dev, s_found, sizeof(s_dev));
+    free(s_found);
+    s_found = NULL;
     s_act_stale = 1;
     s_ndev = s_nfound;
     /* the server in use stays while a device has it */
@@ -991,7 +998,13 @@ static int work(int fd) {
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
     if (s_inv.fd < 0 && now >= s_inv.next) {
         s_nfound = 0;
-        inv_start(&s_inv);
+        if (!s_found) s_found = calloc(MAX_DEVS, sizeof(*s_found));
+        if (s_found) {
+            inv_start(&s_inv);
+            if (s_inv.fd < 0) { free(s_found); s_found = NULL; }
+        } else {
+            s_inv.next = now + 5000;
+        }
     }
     if (s_pair_until && now >= s_pair_until) pair_end(0, "No answer from Lyrion");
     if ((s_st == ST_HELLO || s_st == ST_OPEN) && now - s_st_at > ANSWER_MS) lost("Lyrion does not answer");
@@ -1054,7 +1067,8 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     s_sock = fd;
     for (int i = 0; i < CALLS; i++) s_call[i].fd = -1;
-    static char buf[8192];
+    char *buf = malloc(8192);
+    if (!buf) return 1;
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
@@ -1072,7 +1086,7 @@ int main(int argc, char **argv) {
         if (p[1].fd >= 0 && s_fd == p[1].fd && p[1].revents) stream_read();
         if (p[0].revents & POLLIN) {
             ssize_t n;
-            while ((n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
+            while ((n = recv(fd, buf, 8192 - 1, MSG_DONTWAIT)) >= 0) {
                 buf[n] = '\0';
                 handle(buf);
             }
