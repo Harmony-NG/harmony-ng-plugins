@@ -6,17 +6,17 @@ Controls Google Cast / Chromecast Audio devices on your local network using the 
 
 1. Install the plugin on Harmony-NG (`4.2.0` or later).
 2. Add a **Chromecast Audio** device and enter its IP address or hostname.
-3. Optionally press **Check** to verify CASTV2 connectivity on port `8009`.
+3. Optionally press **Check** to verify CASTV2 connectivity (timeout `1–30` s, default `8` s).
 
 ## Configuration Fields
 
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `host` | string | — | IP address or hostname of the Cast device |
-| `port` | number | `8009` | CASTV2 TLS port |
-| `volume_step` | number | `5` | Volume step (%) per press and per repeat while held |
-| `seek_step` | number | `10` | Seek step (seconds) per press and per repeat while held |
-| `max_volume` | number | `100` | Maximum allowed volume (0–100) |
+| Field | Type | Default | Valid Range | Description |
+|---|---|---|---|---|
+| `host` | string | — | 1–63 chars | IPv4 address or hostname of the Cast device (IPv4 resolution only) |
+| `port` | number | `8009` | `1–65535` | CASTV2 TLS port |
+| `volume_step` | number | `5` | `1–50` | Volume step (%) per press and per repeat while held |
+| `seek_step` | number | `10` | `1–300` | Seek step (seconds) per press and per repeat while held |
+| `max_volume` | number | `100` | `0–100` | Maximum allowed volume |
 
 ## Commands
 

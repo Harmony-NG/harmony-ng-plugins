@@ -350,7 +350,8 @@ build_tv oppo-bluray oppo_bluray.c test_fake_oppo.py -DHUB_API_PORT=18089 -DINVE
 build_tv wiim wiim.c test_fake_wiim.py -DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700 \
     -DHEARTBEAT_MS=4000 -DOFFLINE_POLL_MS=5000 -DOFFLINE_FAST_MS=1000 -DRETRY_MS=300 -DWIIM_TIMEOUT_MS=800 \
     -DSOURCE_GAP_MS=1000 -DFAIL_FAST_MS=1500 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
-build_tv chromecast-audio chromecast_audio.c test_fake_chromecast.py -DHUB_API_PORT=18182 -DINVENTORY_MS=400 \
+build_tv chromecast-audio chromecast_audio.c test_fake_chromecast.py -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wextra \
+    -DHUB_API_PORT=18182 -DINVENTORY_MS=400 \
     -DPING_INTERVAL_MS=600 -DPONG_TIMEOUT_MS=2200 -DBACKOFF_MIN_MS=300 -DBACKOFF_MAX_MS=1200 \
     -DREPORT_GAP_MS=200 -DHEARTBEAT_MS=3000 -DCMD_TIMEOUT_MS=1500 -DPAIR_TIMEOUT_MS=2500
 EVERSOLO=(-DHUB_API_PORT=18089 -DINVENTORY_MS=1500 -DSTATE_POLL_MS=700
