@@ -25,6 +25,7 @@ JBL MA510, MA710, MA7100HP and MA9100HP (JBL IP control protocol 1.7). HDMI 5 an
 - **Setting the volume to a chosen number** - Harmony-NG buttons cannot send a number, so there is no SetVolume command. Use volume up and down.
 - Treble and bass levels and the model are not shown on the Hub: its state report has no place for them.
 - A treble or bass level is stepped; it cannot be set to a number directly.
+- A treble or bass level is read as 0 to 12 (6 is 0 dB), as in the Unfolded Circle integration. A unit that reports any other value, such as a negative number, is treated as not known: the tone keys answer with an error until it reports a level again.
 - `FactoryReset` erases the receiver's settings. It is an optional command: do not put it on a remote button unless you mean it.
 
 ---

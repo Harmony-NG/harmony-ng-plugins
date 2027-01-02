@@ -1,5 +1,5 @@
-/* hng.h 1.13.1 sha256:f966139cc5090cab8b87b811935ece1b94591d0975fae0b5f886eee0070028fb (copy of the header of https://github.com/mase1981/hng-framework, change it there; hng-gen --check verifies this copy) */
-/* hng.h: the Harmony-NG plugin framework in one header. Version 1.13.1 (semver, HNG_FRAMEWORK_VERSION).
+/* hng.h 1.14.0 sha256:153f9c78d88718d19de1b5b15aecd15e8ec415f96073b3eb037b4420f8e7e86c (copy of the header of https://github.com/mase1981/hng-framework, change it there; hng-gen --check verifies this copy) */
+/* hng.h: the Harmony-NG plugin framework in one header. Version 1.14.0 (semver, HNG_FRAMEWORK_VERSION).
  *
  * A plugin is one C file: a declaration of the device (the tables) plus the callbacks it needs.
  *
@@ -31,7 +31,7 @@
  */
 #ifndef HNG_H
 #define HNG_H
-#define HNG_FRAMEWORK_VERSION "1.13.1"
+#define HNG_FRAMEWORK_VERSION "1.14.0"
 #include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -115,6 +115,12 @@ typedef struct {
     int n;
 } hng_select_t;
 
+/* The range of a number field: whatever the unit, a callback or a stepped command puts there is kept inside it (-1 stays "unknown") */
+typedef struct {
+    const char *field;
+    long min, max;
+} hng_limit_t;
+
 typedef struct hng_dev hng_dev_t;
 typedef struct hng_job hng_job_t;
 
@@ -188,6 +194,9 @@ typedef struct {
     const char *wake_mac;               /* the cfg field with the MAC: PowerOn or PowerToggle to a device that cannot be reached sends Wake-on-LAN and is answered ok */
     const char *learn_mac;              /* the state field with the MAC the device reports: kept in the data folder and used for wake-up when wake_mac is unset or empty */
     const char *percent;                /* characters that a setting placed in a wire has percent-encoded, e.g. "&=%" for a query string */
+    const hng_limit_t *limits;          /* the ranges of number fields: never clamp only the wire */
+    int n_limits;
+    const char *once_poll, *once_field; /* a query for a value that does not change (a MAC, a model): left out once the unit has told once_field on this connection */
     int away_is_off;                    /* a unit that cannot be reached is reported as there and powered off (a device that closes its port in standby) */
     const hng_select_t *selects;
     int n_selects;
@@ -1084,6 +1093,7 @@ struct hng_dev {
     uint64_t again[HNG_MAX_POLL];   /* when a query given up on is asked once more */
     uint32_t fed[HNG_MAX_POLL];     /* the fields its answers have set */
     int matched;                    /* the last line set or confirmed a field */
+    int told;                       /* the unit has told .once_field on this connection */
 };
 
 static const hng_plugin_t *P;
@@ -1119,6 +1129,26 @@ long hng_num(const hng_dev_t *d, const char *field) {
     return f < 0 ? -1 : d->nv[f];
 }
 
+/* Only what the Hub is shown dirties its report: a field a plugin keeps for itself never does */
+PLG_FN void hng_mark(const hng_dev_t *d, int f) {
+    const char *const shown[] = {P->power, P->input, P->muted, P->volume, P->signal, P->sound_mode, P->playing, P->app,
+                                 P->title, P->artist, P->album, P->elapsed, P->duration};
+    int hit = 0;
+    for (size_t i = 0; i < sizeof(shown) / sizeof(shown[0]); i++) hit |= shown[i] && strcmp(shown[i], P->fields[f]) == 0;
+    for (int i = 0; i < P->n_selects; i++) hit |= P->selects[i].state && strcmp(P->selects[i].field, P->fields[f]) == 0;
+    if (hit && d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+}
+
+PLG_FN long hng_bounded(int f, long v) {
+    for (int i = 0; v >= 0 && i < P->n_limits; i++)
+        if (strcmp(P->limits[i].field, P->fields[f]) == 0) return v < P->limits[i].min ? P->limits[i].min : v > P->limits[i].max ? P->limits[i].max : v;
+    return v;
+}
+
+PLG_FN void hng_told(hng_dev_t *d, int f) {
+    if (P->once_field && strcmp(P->once_field, P->fields[f]) == 0) d->told = 1;
+}
+
 PLG_FN void hng_mac_name(const hng_dev_t *d, char *out, size_t sz) {
     snprintf(out, sz, "mac-%s", d->k.host);
 }
@@ -1133,17 +1163,22 @@ PLG_FN void hng_learn(const hng_dev_t *d, int f) {
 
 void hng_set_text(hng_dev_t *d, const char *field, const char *v) {
     int f = hng_field(field);
-    if (f < 0 || strlen(v) >= HNG_VALUE_LEN || strcmp(d->tv[f], v) == 0) return;
+    if (f < 0 || strlen(v) >= HNG_VALUE_LEN) return;
+    if (v[0]) hng_told(d, f);
+    if (strcmp(d->tv[f], v) == 0) return;
     snprintf(d->tv[f], HNG_VALUE_LEN, "%s", v);
     hng_learn(d, f);
-    if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+    hng_mark(d, f);
 }
 
 void hng_set_num(hng_dev_t *d, const char *field, long v) {
     int f = hng_field(field);
-    if (f < 0 || d->nv[f] == v) return;
+    if (f < 0) return;
+    v = hng_bounded(f, v);
+    if (v >= 0) hng_told(d, f);
+    if (d->nv[f] == v) return;
     d->nv[f] = v;
-    if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+    hng_mark(d, f);
 }
 
 void hng_reply(int fd, const char *id, int ok, const char *why) {
@@ -1294,6 +1329,7 @@ PLG_FN const char *hng_value_of(hng_dev_t *d, const char *name, char op, long st
         if (op ? d->nv[f] < 0 : !d->tv[f][0] && d->nv[f] < 0) return "the device state is not known";
         long v = d->nv[f] + (op == '-' ? -step : step);
         v = v < 0 ? 0 : v > 100 && op ? 100 : v;
+        v = hng_bounded(f, v);
         if (d->tv[f][0] && !op) snprintf(out, sz, "%s", d->tv[f]);
         else snprintf(out, sz, HNG_NUMBER, v);
         if (apply && op) hng_set_num(d, name, v);
@@ -1538,7 +1574,9 @@ PLG_FN int hng_apply(hng_dev_t *d, const char *line) {
             if (strcmp(d->tv[r->field], v) != 0) {
                 snprintf(d->tv[r->field], HNG_VALUE_LEN, "%s", v);
                 changed = 1;
+                hng_mark(d, r->field);
             }
+            hng_told(d, r->field);
         } else if (r->type == HNG_NUM) {
             long n = 0;
             int ok = 1;
@@ -1547,21 +1585,28 @@ PLG_FN int hng_apply(hng_dev_t *d, const char *line) {
                 else n = n * 10 + (*c - '0');
             }
             if (!ok) continue;
+            n = hng_bounded(r->field, n);
+            hng_told(d, r->field);
             if (d->nv[r->field] != n) {
                 d->nv[r->field] = n;
                 changed = 1;
+                hng_mark(d, r->field);
             }
         } else if (strcmp(d->tv[r->field], v) != 0) {
             snprintf(d->tv[r->field], HNG_VALUE_LEN, "%s", v);
             changed = 1;
             hng_learn(d, r->field);
+            hng_mark(d, r->field);
         }
+        if (r->type != HNG_ENUM && r->type != HNG_NUM) hng_told(d, r->field);
         d->avail = d->matched = 1;
         if (P->request && d->inflight == HNG_W_POLL && d->cur_poll >= 0 && d->cur_poll < HNG_MAX_POLL) d->fed[d->cur_poll] |= (uint32_t)1 << r->field;
         break;
     }
-    if (!was && d->avail) changed = 1;
-    if (changed && d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+    if (!was && d->avail) {
+        changed = 1;
+        if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+    }
     return changed;
 }
 
@@ -1578,7 +1623,7 @@ PLG_FN void hng_missed(hng_dev_t *d, int i) {
         if (!(gone >> f & 1) || (!d->tv[f][0] && d->nv[f] < 0)) continue;
         d->tv[f][0] = '\0';
         d->nv[f] = -1;
-        if (d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
+        hng_mark(d, f);
     }
 }
 
@@ -1592,6 +1637,7 @@ PLG_FN int hng_is_error(const char *line) {
 /* The state from a JSON answer: every rule of this poll, a field without a value is cleared */
 PLG_FN int hng_apply_json(hng_dev_t *d, const char *body, int poll) {
     int changed = !d->avail;
+    if (changed && d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
     d->avail = 1;
     for (int i = 0; i < P->n_rules; i++) {
         const hng_rule_t *r = &P->rules[i];
@@ -1608,7 +1654,7 @@ PLG_FN int hng_apply_json(hng_dev_t *d, const char *body, int poll) {
         } else if (r->type == HNG_NUM) {
             char *end;
             long x = got ? strtol(v, &end, 10) : -1;
-            if (got && end != v && x >= 0) n = x / (r->div > 0 ? r->div : 1);
+            if (got && end != v && x >= 0) n = hng_bounded(r->field, x / (r->div > 0 ? r->div : 1));
         } else {
             for (int k = 0; got && k < r->nvals; k++)
                 if (strcasecmp(v, r->wire[k]) == 0) got = 0;
@@ -1618,9 +1664,10 @@ PLG_FN int hng_apply_json(hng_dev_t *d, const char *body, int poll) {
             d->nv[r->field] = n;
             snprintf(d->tv[r->field], HNG_VALUE_LEN, "%s", text);
             changed = 1;
+            hng_mark(d, r->field);
         }
+        if (n >= 0 || text[0]) hng_told(d, r->field);
     }
-    if (changed && d->k.listed) hng_report_mark(&s_rep, plg_mono_ms());
     return changed;
 }
 
@@ -1845,7 +1892,14 @@ PLG_FN void hng_connected(hng_dev_t *d, uint64_t now) {
     memset(d->miss, 0, sizeof(d->miss));
     d->prompt_owed = d->timeouts = d->lost = d->answered = d->failed = d->slow_down = 0;
     d->refused = 0;
+    d->told = 0;
     d->up_since = d->last_io = now;
+    int mac = P->learn_mac ? hng_field(P->learn_mac) : -1;
+    if (mac >= 0 && !d->tv[mac][0]) { /* what an earlier run learned: the unit may not be asked before it is needed */
+        char name[80], kept[32] = "";
+        hng_mac_name(d, name, sizeof(name));
+        if (hng_token_load(plg_data_dir(P->id), name, kept, sizeof(kept)) > 0) snprintf(d->tv[mac], HNG_VALUE_LEN, "%s", kept);
+    }
     d->parked = 0;
     d->first_round = 1;
     d->poll_idx = d->k.listed || hng_check_waits(d) ? 0 : -1;
@@ -2001,6 +2055,7 @@ PLG_FN void hng_poll_round(hng_dev_t *d, uint64_t now) {
             r = 0;
         } else {
             r = idx < HNG_MAX_POLL && d->miss[idx] >= HNG_MISS_MAX && now < d->again[idx] ? -1 : 1;
+            if (d->told && P->once_poll && strcmp(P->poll[idx], P->once_poll) == 0) r = -1;
             snprintf(wire, sizeof(wire), "%s", P->poll[idx]);
         }
         if (r == 0) {

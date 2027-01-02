@@ -411,7 +411,7 @@ if mine jblav; then
     mkdir -p /tmp/plugins
     gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/jblav/src" -DHUB_API_PORT=26120 -DCONNECT_RETRY_MS=300 -DIDLE_CLOSE_MS=1500 -DCMD_WAIT_MS=2500 -DPAIR_WAIT_MS=1500 -DREPORT_GAP_MS=120 -DREPORT_SETTLE_MS=40 -DPOLL_MS=400 -DSEND_GAP_MS=100 -DCONNECT_GAP_MS=300 -DHEALTHY_MS=3000 -DHNG_TEST_WAKE_PORT=26122 "$ROOT/jblav/src/jblav.c" -o "$WORK/jblav"
     gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/jblav/src" -DHUB_API_PORT=26121 -DHNG_TEST_WAKE_PORT=26122 "$ROOT/jblav/src/jblav.c" -o "$WORK/jblav_real"
-    for t in test_jblav.py; do
+    for t in test_jblav.py test_limits.py; do
         for m in "whole 0" "bytes 50"; do
             rm -rf "$WORK/jblav_e2e" "$WORK/jblav_e2e"_*
             FAKE_CHUNK="${m% *}" FAKE_TERMINATOR_DELAY_MS="${m#* }" PLUGINS_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 HNG_REAL_BIN="$WORK/jblav_real" \

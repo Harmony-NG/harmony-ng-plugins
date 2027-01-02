@@ -8,7 +8,7 @@
 #include "plugin.h"
 #include "hng.h"
 
-static const char *const fields[] = {"power", "input", "muted", "volume", "sound_mode", "treble", "bass", "dolby", "sent"};
+static const char *const fields[] = {"power", "input", "muted", "volume", "sound_mode", "treble", "bass", "dolby"};
 
 
 static const hng_cmd_t cmds[] = {
@@ -73,11 +73,15 @@ static const char *const inputs[] = {"Tv", "Hdmi1", "Hdmi2", "Hdmi3", "Hdmi4", "
 static const char *const surrounds[] = {"Dolby Surround", "DTS Neural:X", "Stereo 2.0", "Stereo 2.1", "All Stereo", "Native",
                                         "Dolby Pro Logic II"};
 
+/* The limits of the unit */
+static const hng_limit_t limits[] = {{"volume", 0, 99}, {"treble", 0, 12}, {"bass", 0, 12}};
+
 static const hng_frame_t frame = {.start = "\x02\x23", .len_at = 4, .len_bytes = 1, .tail = 1};
 
 /* f[2] command, f[3] status, f[4] length, f[5] first data byte */
 static int on_frame(hng_dev_t *d, const unsigned char *f, size_t n) {
-    int answers = f[2] == hng_num(d, "sent"); /* the unit also tells changes by itself */
+    const char *asked = hng_asked(d); /* "23 <command> ..."; the unit also tells changes by itself */
+    int answers = asked[0] && f[2] == strtol(asked + 3, NULL, 16);
     if (f[3] != 0x00) return answers ? HNG_ERROR : HNG_NEWS;
     if (n >= 7) {
         int v = f[5];
@@ -87,22 +91,13 @@ static int on_frame(hng_dev_t *d, const unsigned char *f, size_t n) {
         case 0x06: hng_set_num(d, "volume", v); break;
         case 0x07: hng_set_text(d, "muted", v ? "on" : "off"); break;
         case 0x08: hng_set_text(d, "sound_mode", v >= 1 && v <= 7 ? surrounds[v - 1] : ""); break;
-        case 0x0B: if (v <= 12) hng_set_num(d, "treble", v); break;
-        case 0x0C: if (v <= 12) hng_set_num(d, "bass", v); break;
+        case 0x0B: hng_set_num(d, "treble", v <= 12 ? v : -1); break;
+        case 0x0C: hng_set_num(d, "bass", v <= 12 ? v : -1); break;
         case 0x0F: hng_set_text(d, "dolby", v ? "on" : "off"); break;
         default: break;
         }
     }
     return answers ? 1 : HNG_NEWS;
-}
-
-/* The limits of the unit (volume 0..99, treble and bass 0..12), and the command on the wire is remembered */
-static int before_frame(hng_dev_t *d, unsigned char *f, int n, size_t size) {
-    (void)size;
-    if (n == 5 && f[1] == 0x06 && f[3] != 0xF0 && f[3] > 99) f[3] = 99;
-    if (n == 5 && (f[1] == 0x0B || f[1] == 0x0C) && f[3] != 0xF0 && f[3] > 12) f[3] = 12;
-    hng_set_num(d, "sent", f[1]);
-    return n;
 }
 
 /* The model (which the unit wants first) and the power; the rest only while it is on, as a unit in standby refuses it */
@@ -135,6 +130,7 @@ static const hng_plugin_t plugin = {
     .frame = &frame,
     HNG_TABLE(fields),
     HNG_TABLE(cmds),
+    HNG_TABLE(limits),
     .power = "power",
     .input = "input",
     .muted = "muted",
@@ -142,7 +138,7 @@ static const hng_plugin_t plugin = {
     .sound_mode = "sound_mode",
     .poll_ms = 10000,
     .gap_ms = 100,
-    .ops = {.on_frame = on_frame, .before_frame = before_frame, .build_poll = build_poll, .decide = decide},
+    .ops = {.on_frame = on_frame, .build_poll = build_poll, .decide = decide},
 };
 
 HNG_MAIN(plugin)
