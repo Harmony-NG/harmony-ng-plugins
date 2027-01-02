@@ -777,7 +777,8 @@ int main(int argc, char **argv) {
             if (!g_inv) g_inv = calloc(1, sizeof(*g_inv));
             if (g_inv) {
                 inv_start(g_inv);
-                g_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : g_inv->next;
+                if (has_cfg_ev) g_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                g_inv_next = g_inv->next;
                 if (g_inv->fd < 0) { free(g_inv); g_inv = NULL; }
             } else {
                 g_inv_next = now + 5000;
@@ -827,10 +828,12 @@ int main(int argc, char **argv) {
                 handle_command(sfd, buf);
             }
         }
-        if (inv_i >= 0 && inv_step(g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) {
-            inv_done();
-            free(g_inv);
-            g_inv = NULL;
+        if (inv_i >= 0) {
+            if (inv_step(g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) inv_done();
+            if (g_inv->fd < 0) {
+                g_inv_next = g_inv->next;
+                free(g_inv); g_inv = NULL;
+            }
         }
         if (g_ndevs > 0 && !g_pair.active &&
             (!g_last_state_ms || plg_mono_ms() - g_last_state_ms >= PS5_AVA_STATE_INTERVAL_MS)) {
