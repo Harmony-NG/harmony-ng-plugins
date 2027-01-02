@@ -17,6 +17,7 @@ KNOWN = {'Home': 'AAAAAQAAAAEAAABgAw==', 'Back': 'AAAAAgAAAJcAAAAjAw==', 'Up': '
 class TV:
     power = 'active'
     offline = False  # answers nothing but 503
+    sys_403 = False
     volume = 22
     mute = False
     uri = 'extInput:hdmi?port=2'
@@ -38,9 +39,10 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0))).decode()
         if self.headers.get('X-Auth-PSK') != PSK:
-            self.send_response(403)
-            self.end_headers()
-            return
+            if not (TV.sys_403 and 'getPowerStatus' in body):
+                self.send_response(403)
+                self.end_headers()
+                return
         if TV.offline:
             if 'getPowerStatus' in body:
                 TV.polls += 1
@@ -70,7 +72,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif m['method'] == 'getCurrentExternalInputsStatus':
                 out = json.dumps({'result': [[{'uri': 'extInput:hdmi?port=1', 'title': 'HDMI 1', 'label': 'PS5', 'connection': True}]]}).encode()
             elif m['method'] == 'getApplicationList':
-                out = json.dumps({'result': [[{'title': 'YouTube', 'uri': 'com.sony.dtv.com.google.android.youtube.tv'}]]}).encode()
+                out = json.dumps({'result': [[{'title': 'YouTube {HD}', 'uri': 'com.sony.dtv.com.google.android.youtube.tv'}]]}).encode()
             else:
                 TV.rpc.put((self.path, m['method'], m['params'][0] if m['params'] else None))
                 if m['method'] == 'setPowerStatus':
@@ -130,7 +132,7 @@ def reports(seconds):
     return got
 
 
-p = Plugin(BIN, WORK, 'sony-bravia', {'HARMONY_HUB_SOCKET': hub_path})
+p = Plugin(BIN, WORK, 'sony-bravia', {'HARMONY_HUB_SOCKET': hub_path, 'HARMONY_EVENTS': 'config_changed,command_sent'})
 
 try:
     for name, code in KNOWN.items():
@@ -178,6 +180,10 @@ try:
     hub_devices[0]['inputs'] = [{'name': 'Apple TV', 'command': 'HDMI 2'}, {'name': 'Antenna', 'command': 'TV'}]
     hub_devices[0]['commands'] = [{'name': 'HDMI 2', 'keyCode': 'PLUGIN:sony-bravia:HDMI 2'},
                                   {'name': 'TV', 'keyCode': 'PLUGIN:sony-bravia:TV'}]
+    esock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    esock.sendto(json.dumps({'event': 'config_changed', 'data': {'files': ['devices']}}).encode(),
+                 os.path.join(WORK, 'sony-bravia.sock'))
+    esock.close()
     off_entry = {'device': '1', 'available': True, 'power': 'off', 'input': None,
                  'volume': None, 'muted': None, 'playing': None, 'app': None}
     got = reports(4)
@@ -202,10 +208,10 @@ try:
           and got[-1][0]['duration'] == 1800)
 
     # Setup RPC
-    def setup(action):
+    def setup(action, params=None):
         rid = 's-' + action
         msg = {'plugin_id': 'sony-bravia', 'command': 'setup', 'action': action, 'request_id': rid,
-               'params': {'host': '127.0.0.1', 'psk': PSK}}
+               'params': {'host': '127.0.0.1', 'psk': PSK} if params is None else params}
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         sock.sendto(json.dumps(msg).encode(), os.path.join(WORK, 'sony-bravia.sock'))
         sock.close()
@@ -217,13 +223,23 @@ try:
                 return d
         return None
 
+    sr = setup('get_config', {})
+    check('setup get_config returns prompt', sr and sr['ok'] and 'Test & Apply' in sr['data']['message'])
+    sr = setup('test_connection', {})
+    check('setup test_connection rejects empty host', sr and not sr['ok'])
+    sr = setup('unknown_action')
+    check('setup unknown action rejected', sr and not sr['ok'])
     sr = setup('test_connection')
-    check('setup test_connection returns model and MAC',
-          sr and sr['ok'] and sr['data']['values']['mac'] == 'AA:BB:CC:DD:EE:01')
+    check('setup test_connection returns model and MAC and omits psk from values',
+          sr and sr['ok'] and sr['data']['values']['mac'] == 'AA:BB:CC:DD:EE:01' and 'psk' not in sr['data']['values'])
+    TV.sys_403 = True
+    sr = setup('test_connection', {'host': '127.0.0.1', 'psk': 'wrong'})
+    TV.sys_403 = False
+    check('setup test_connection rejects wrong PSK even if getPowerStatus returns 200', sr and not sr['ok'])
     sr = setup('list_inputs')
     check('setup list_inputs returns HDMI 1', sr and sr['ok'] and 'PS5' in sr['data']['message'])
     sr = setup('list_apps')
-    check('setup list_apps returns YouTube', sr and sr['ok'] and 'YouTube' in sr['data']['message'])
+    check('setup list_apps handles braces in title', sr and sr['ok'] and 'YouTube {HD}' in sr['data']['message'])
 
     TV.power = 'standby'
     TV.uri = 'extInput:hdmi?port=2'
@@ -249,6 +265,10 @@ try:
     check('a key it takes: polled again at once',
           TV.polls >= 1 and got and got[-1] == [off_entry])
     del hub_devices[0]['stateSource']
+    esock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    esock.sendto(json.dumps({'event': 'config_changed', 'data': {'files': ['devices']}}).encode(),
+                 os.path.join(WORK, 'sony-bravia.sock'))
+    esock.close()
     reports(2)
     check('back to assumed: no more reports', reports(3) == [])
 

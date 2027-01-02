@@ -53,7 +53,9 @@ static uint64_t s_burst_end[BRAVIA_MAX_DEVS];
 static uint64_t s_burst_still[BRAVIA_MAX_DEVS];
 static inv_t *s_inv;
 static uint64_t s_inv_next;
+static int s_inv_dirty;
 static int s_quiet;
+static int s_last_http;
 static uint64_t s_last_state_ms;
 
 static int is_input_cmd(const char *cmd) {
@@ -68,6 +70,7 @@ static void inv_device(const char *dev, const char *cfg) {
     if (strcmp(plugin, ID) != 0 || strcmp(source, "plugin") != 0 || s_nlisted >= BRAVIA_MAX_DEVS) return;
     const char *from = cfg[0] ? cfg : dev;
     bravia_dev_t *d = &s_listed[s_nlisted];
+    memset(d, 0, sizeof(*d));
     plg_json_str(dev, "id", d->device_id, sizeof(d->device_id));
     plg_json_str(from, "host", d->host, sizeof(d->host));
     plg_json_str(from, "psk", d->psk, sizeof(d->psk));
@@ -141,6 +144,7 @@ static int post(const char *host, const char *psk, const char *path, const char 
     int code = resp && resp_sz > 4096
         ? plg_http_buf(host, BRAVIA_PORT, "POST", path, hdr, body, resp, resp_sz, 2500)
         : plg_http(host, BRAVIA_PORT, "POST", path, hdr, body, resp, resp_sz, HTTP_MS);
+    s_last_http = code;
     if (code == 403) printf("[-] " ID ": %s refused the pre-shared key (set the same key on the TV)\n", host);
     else if (code < 0 && s_quiet) return -1;
     else if (code < 0) printf("[-] " ID ": %s does not answer\n", host);
@@ -247,11 +251,27 @@ static const char *match_bravia_input(const bravia_dev_t *d, const char *uri, co
         strcpy(dflt, "Component");
     }
     if (d->n_in == 0) return dflt[0] ? dflt : (title[0] ? title : NULL);
-    for (int i = 0; i < d->n_in; i++) {
-        if (cmd_guess[0] && (plg_streq(d->in[i].cmd, cmd_guess) || plg_streq(d->in[i].name, cmd_guess)))
-            return d->in[i].name;
-        if (dflt[0] && plg_streq(d->in[i].name, dflt)) return d->in[i].name;
-        if (title[0] && plg_streq(d->in[i].name, title)) return d->in[i].name;
+    if (cmd_guess[0]) {
+        for (int i = 0; i < d->n_in; i++) {
+            const char *c = d->in[i].cmd;
+            int hit = plg_streq(c, cmd_guess) || plg_streq(d->in[i].name, cmd_guess);
+            if (!hit && strncmp(cmd_guess, "HDMI ", 5) == 0 && plg_prefix(c, "HDMI")) {
+                const char *n = c + 4;
+                while (*n == ' ' || *n == '_') n++;
+                hit = (n[0] == cmd_guess[5] && n[1] == '\0');
+            }
+            if (hit) return d->in[i].name;
+        }
+    }
+    if (dflt[0]) {
+        for (int i = 0; i < d->n_in; i++) {
+            if (plg_streq(d->in[i].name, dflt)) return d->in[i].name;
+        }
+    }
+    if (title[0] && !plg_prefix(uri, "tv:")) {
+        for (int i = 0; i < d->n_in; i++) {
+            if (plg_streq(d->in[i].name, title)) return d->in[i].name;
+        }
     }
     return NULL;
 }
@@ -264,14 +284,11 @@ static void poll_volume(const char *host, const char *psk, int *vol_out, int *mu
     /* Prefer target "speaker" object; fallback to first object in result array */
     const char *obj = strstr(resp, "\"target\":\"speaker\"");
     if (!obj) obj = strstr(resp, "\"target\": \"speaker\"");
-    if (obj) {
-        const char *open = obj;
-        while (open > resp && *open != '{') open--;
-        obj = open;
-    } else {
-        obj = strstr(resp, "\"volume\":");
-    }
+    if (!obj) obj = strstr(resp, "\"volume\":");
     if (!obj) return;
+    const char *open = obj;
+    while (open > resp && *open != '{') open--;
+    obj = open;
     char vbuf[16] = "", mbuf[16] = "";
     plg_json_str(obj, "volume", vbuf, sizeof(vbuf));
     if (vbuf[0] && (vbuf[0] >= '0' && vbuf[0] <= '9')) {
@@ -324,9 +341,14 @@ static void report_states(int fd) {
                 s_misses[i] = 0;
                 s_skip_until[i] = 0;
             } else {
-                uint64_t gap = (uint64_t)BRAVIA_STATE_INTERVAL_MS << (s_misses[i] < 6 ? s_misses[i] + 1 : 7);
-                if (s_misses[i] < 100) s_misses[i]++;
-                s_skip_until[i] = plg_mono_ms() + (gap < BRAVIA_OFFLINE_MAX_MS ? gap : BRAVIA_OFFLINE_MAX_MS);
+                uint64_t tnow = plg_mono_ms();
+                if (s_burst_end[i] && tnow < s_burst_end[i]) {
+                    s_skip_until[i] = tnow + 2000;
+                } else {
+                    uint64_t gap = (uint64_t)BRAVIA_STATE_INTERVAL_MS << (s_misses[i] < 6 ? s_misses[i] + 1 : 7);
+                    if (s_misses[i] < 100) s_misses[i]++;
+                    s_skip_until[i] = tnow + (gap < BRAVIA_OFFLINE_MAX_MS ? gap : BRAVIA_OFFLINE_MAX_MS);
+                }
             }
         }
         const char *pwr = strcmp(st, "active") == 0 ? "on" : strcmp(st, "standby") == 0 ? "off" : "unknown";
@@ -349,7 +371,7 @@ static void report_states(int fd) {
         if (s_burst_still[i] && now >= s_burst_still[i]) s_burst_still[i] = 0;
     }
     hub_state_send(fd, ID);
-    s_last_state_ms = now;
+    s_last_state_ms = plg_mono_ms();
 }
 
 static int repeats(const ircc_t *k) {
@@ -360,34 +382,70 @@ static int repeats(const ircc_t *k) {
     return 0;
 }
 
+static void setup_reply_checked(int fd, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(fd, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(fd, req_id, 0, "Setup reply too large", NULL);
+}
+
+/* Advance to the next balanced JSON object starting at/after *pp, respecting strings/escapes. */
+static const char *next_json_obj(const char *p, const char **end_out) {
+    while (*p && *p != '{') p++;
+    if (!*p) return NULL;
+    const char *start = p;
+    int depth = 0;
+    for (; *p; p++) {
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') p += *p == '\\' && p[1] ? 2 : 1;
+            if (!*p) return NULL;
+        } else if (*p == '{') {
+            depth++;
+        } else if (*p == '}') {
+            if (--depth == 0) {
+                *end_out = p + 1;
+                return start;
+            }
+        }
+    }
+    return NULL;
+}
+
 static void handle_setup(int fd, const char *buf) {
-    char req_id[64], action[64];
+    char req_id[64], action[64], pobj[1024];
     plg_json_str(buf, "request_id", req_id, sizeof(req_id));
     plg_json_str(buf, "action", action, sizeof(action));
-    const char *params = plg_setup_params(buf);
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
     if (plg_streq(action, "get_config")) {
-        plg_setup_reply(fd, req_id, 1, NULL,
-                        "{\"message\":\"Enter TV address and Pre-Shared Key, then click Test & Apply.\"}");
+        setup_reply_checked(fd, req_id, 1, NULL,
+                            "{\"message\":\"Enter TV address and Pre-Shared Key, then click Test & Apply.\"}");
         return;
     }
     char host[64] = "", psk[96] = "", mac_cfg[32] = "";
-    if (params) {
-        plg_json_str(params, "host", host, sizeof(host));
-        plg_json_str(params, "psk", psk, sizeof(psk));
-        plg_json_str(params, "mac", mac_cfg, sizeof(mac_cfg));
+    if (has_params) {
+        plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "psk", psk, sizeof(psk));
+        plg_json_str(pobj, "mac", mac_cfg, sizeof(mac_cfg));
     }
     if (!host[0]) {
-        plg_setup_reply(fd, req_id, 0, "Enter a hostname or IP address first", NULL);
+        setup_reply_checked(fd, req_id, 0, "Enter a hostname or IP address first", NULL);
         return;
     }
     if (plg_streq(action, "test_connection")) {
         char resp[2048], pwr[16] = "", model[64] = "", name[64] = "", mac[32] = "";
         s_quiet = 1;
+        s_last_http = 0;
         power_status(host, psk, pwr, sizeof(pwr));
+        int pwr_http = s_last_http;
+        s_last_http = 0;
         int sys_ok = rpc(host, psk, "system", "getSystemInformation", "1.0", "", resp, sizeof(resp)) == 0;
+        int sys_http = s_last_http;
         s_quiet = 0;
+        if (pwr_http == 403 || sys_http == 403) {
+            setup_reply_checked(fd, req_id, 0, "Pre-Shared Key was refused (HTTP 403)", NULL);
+            return;
+        }
         if (!pwr[0] && !sys_ok) {
-            plg_setup_reply(fd, req_id, 0, "Could not reach TV or Pre-Shared Key was refused", NULL);
+            setup_reply_checked(fd, req_id, 0, "Could not reach TV or Pre-Shared Key was refused", NULL);
             return;
         }
         if (sys_ok) {
@@ -395,33 +453,43 @@ static void handle_setup(int fd, const char *buf) {
             plg_json_str(resp, "name", name, sizeof(name));
             plg_json_str(resp, "macAddr", mac, sizeof(mac));
         }
-        if (!mac[0]) snprintf(mac, sizeof(mac), "%s", mac_cfg);
-        char msg[448], msg_esc[900], h_esc[128], p_esc[192], m_esc[64], data[2048];
-        snprintf(msg, sizeof(msg), "Connected: %s%s%s, power: %s%s%s",
+        if (!mac[0] && mac_cfg[0]) {
+            unsigned char mraw[6];
+            char mfmt[18];
+            if (wol_parse_mac(mac_cfg, mraw) != 0) {
+                setup_reply_checked(fd, req_id, 0, "Invalid MAC address", NULL);
+                return;
+            }
+            wol_format_mac(mraw, mfmt);
+            snprintf(mac, sizeof(mac), "%s", mfmt);
+        }
+        char msg[448], msg_esc[900], h_esc[384], p_esc[576], m_esc[192], data[2800];
+        snprintf(msg, sizeof(msg), "Connected: %s%s%s%s, power: %s%s%s",
                  name[0] ? name : (model[0] ? model : "Sony Bravia"),
                  model[0] && name[0] ? " (" : "", model[0] && name[0] ? model : "",
+                 model[0] && name[0] ? ")" : "",
                  pwr[0] ? pwr : "unknown",
                  mac[0] ? ", MAC " : "", mac[0] ? mac : "");
-        if (model[0] && name[0]) {
-            snprintf(msg, sizeof(msg), "Connected: %s (%s), power: %s%s%s",
-                     name, model, pwr[0] ? pwr : "unknown", mac[0] ? ", MAC " : "", mac[0] ? mac : "");
-        }
         plg_json_escape(msg, msg_esc, sizeof(msg_esc));
         plg_json_escape(host, h_esc, sizeof(h_esc));
         plg_json_escape(psk, p_esc, sizeof(p_esc));
         plg_json_escape(mac, m_esc, sizeof(m_esc));
-        snprintf(data, sizeof(data),
-                 "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"psk\":\"%s\",\"mac\":\"%s\"},"
-                 "\"device_config\":{\"host\":\"%s\",\"psk\":\"%s\"%s%s%s}}",
-                 msg_esc, h_esc, p_esc, m_esc, h_esc, p_esc,
-                 m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
-        plg_setup_reply(fd, req_id, 1, NULL, data);
+        int dn = snprintf(data, sizeof(data),
+                          "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"mac\":\"%s\"},"
+                          "\"device_config\":{\"host\":\"%s\",\"psk\":\"%s\"%s%s%s}}",
+                          msg_esc, h_esc, m_esc, h_esc, p_esc,
+                          m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
+        if (dn < 0 || (size_t)dn >= sizeof(data)) {
+            setup_reply_checked(fd, req_id, 0, "Setup reply too large", NULL);
+            return;
+        }
+        setup_reply_checked(fd, req_id, 1, NULL, data);
         return;
     }
     if (plg_streq(action, "list_inputs") || plg_streq(action, "list_apps")) {
         char *resp = tmp_alloc(16384);
         if (!resp) {
-            plg_setup_reply(fd, req_id, 0, "Out of memory", NULL);
+            setup_reply_checked(fd, req_id, 0, "Out of memory", NULL);
             return;
         }
         int is_apps = plg_streq(action, "list_apps");
@@ -432,19 +500,19 @@ static void handle_setup(int fd, const char *buf) {
         s_quiet = 0;
         if (!ok) {
             tmp_free(resp, 16384);
-            plg_setup_reply(fd, req_id, 0, is_apps ? "Failed to read installed apps (TV must be on)" : "Failed to read external inputs", NULL);
+            setup_reply_checked(fd, req_id, 0, is_apps ? "Failed to read installed apps (TV must be on)" : "Failed to read external inputs", NULL);
             return;
         }
         char list[4096];
+        list[0] = '\0';
         size_t pos = 0;
-        int count = 0;
+        int count = 0, truncated = 0;
         const char *p = strstr(resp, "\"result\"");
         if (p) {
-            while ((p = strchr(p, '{')) != NULL && pos + 120 < sizeof(list)) {
-                const char *end = strchr(p, '}');
-                if (!end) break;
+            const char *end = NULL;
+            while ((p = next_json_obj(p, &end)) != NULL) {
                 char obj[512], title[96] = "", label[96] = "", uri[160] = "", conn[16] = "";
-                size_t n = (size_t)(end - p + 1);
+                size_t n = (size_t)(end - p);
                 if (n >= sizeof(obj)) n = sizeof(obj) - 1;
                 memcpy(obj, p, n);
                 obj[n] = '\0';
@@ -453,35 +521,45 @@ static void handle_setup(int fd, const char *buf) {
                 plg_json_str(obj, "uri", uri, sizeof(uri));
                 plg_json_str(obj, "connection", conn, sizeof(conn));
                 if (uri[0]) {
+                    int w;
                     if (is_apps) {
-                        pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s: app:%s",
-                                                count ? "; " : "", title[0] ? title : uri, uri);
+                        w = snprintf(list + pos, sizeof(list) - pos, "%s%s: app:%s",
+                                     count ? "; " : "", title[0] ? title : uri, uri);
                     } else {
-                        pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s%s%s%s (%s%s)",
-                                                count ? "; " : "", title[0] ? title : uri,
-                                                label[0] ? " [" : "", label[0] ? label : "", label[0] ? "]" : "",
-                                                uri, plg_streq(conn, "true") ? ", connected" : "");
+                        w = snprintf(list + pos, sizeof(list) - pos, "%s%s%s%s%s (%s%s)",
+                                     count ? "; " : "", title[0] ? title : uri,
+                                     label[0] ? " [" : "", label[0] ? label : "", label[0] ? "]" : "",
+                                     uri, plg_streq(conn, "true") ? ", connected" : "");
                     }
+                    if (w < 0 || (size_t)w >= sizeof(list) - pos) {
+                        list[pos] = '\0';
+                        truncated = 1;
+                        break;
+                    }
+                    pos += (size_t)w;
                     count++;
                 }
-                p = end + 1;
+                p = end;
             }
         }
         tmp_free(resp, 16384);
         char summary[4400], esc[7600], data[7900];
-        snprintf(summary, sizeof(summary), count ? "%s (%d): %s" : "%s: none returned.",
-                 is_apps ? "Apps" : "Inputs", count, list);
+        snprintf(summary, sizeof(summary), count ? "%s (%d%s): %s" : "%s: none returned.",
+                 is_apps ? "Apps" : "Inputs", count, truncated ? ", truncated" : "", list);
         plg_json_escape(summary, esc, sizeof(esc));
         snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
-        plg_setup_reply(fd, req_id, 1, NULL, data);
+        setup_reply_checked(fd, req_id, 1, NULL, data);
         return;
     }
-    plg_setup_reply(fd, req_id, 0, "unknown setup action", NULL);
+    setup_reply_checked(fd, req_id, 0, "unknown setup action", NULL);
 }
 
 static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0) {
-        if (plg_json_has(buf, "files", "devices")) s_inv_next = plg_mono_ms();
+        if (plg_json_has(buf, "files", "devices")) {
+            if (s_inv && s_inv->fd >= 0) s_inv_dirty = 1;
+            s_inv_next = plg_mono_ms();
+        }
         return;
     }
     if (strcmp(name, "command_sent") == 0) {
@@ -545,7 +623,6 @@ static void handle(int fd, const char *buf) {
         if (rc == 0) {
             answered(m.host);
             kick_burst(m.device_id, m.host, 0);
-            report_states(fd);
         }
     } else if (plg_prefix(cmd, "ircc:")) {
         plg_json_escape(cmd + 5, esc, sizeof(esc));
@@ -599,7 +676,7 @@ int main(int argc, char **argv) {
             if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
             if (s_listed && s_inv) {
                 inv_start(s_inv);
-                if (has_cfg_ev) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                if (has_cfg_ev && s_inv->fd >= 0) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
                 s_inv_next = s_inv->next;
                 if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_listed, BRAVIA_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL; }
             } else {
@@ -629,7 +706,8 @@ int main(int argc, char **argv) {
         if (s_inv && s_inv->fd >= 0) {
             if (inv_step(s_inv, r > 0 ? p[1].revents : 0, inv_device)) inv_done();
             if (s_inv->fd < 0) {
-                s_inv_next = s_inv->next;
+                s_inv_next = s_inv_dirty ? plg_mono_ms() : s_inv->next;
+                s_inv_dirty = 0;
                 tmp_free(s_listed, BRAVIA_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
                 tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
