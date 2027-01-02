@@ -20,6 +20,9 @@ state = {
     'app_xml': '<active-app><app id="tvinput.hdmi2" type="tvin" version="1.0.0">HDMI 2</app></active-app>',
     'player_xml': '<player state="play"><format audio="ddplus" video="hevc"/><position>42000</position><duration>180000</duration></player>',
     'tuner_xml': '<tv-channel><channel><name>CBS</name><program-title>Evening News</program-title></channel></tv-channel>',
+    'eth_mac': 'aabbccddeeff',
+    'wifi_mac': '112233445566',
+    'apps_xml': b'<apps><app id="empty" type="appl"/><app id="12" type="appl">Netflix</app><app id="tvinput.hdmi1" type="tvin">HDMI 1</app></apps>',
     'offline': False,
 }
 srv = socket.socket()
@@ -71,7 +74,8 @@ def serve():
                 body = (f'<device-info><user-device-name>Living Roku</user-device-name>'
                         f'<model-name>Roku Ultra</model-name><is-tv>true</is-tv>'
                         f'<software-version>13.0</software-version>'
-                        f'<ethernet-mac>aabbccddeeff</ethernet-mac>'
+                        f'<ethernet-mac>{state["eth_mac"]}</ethernet-mac>'
+                        f'<wifi-mac>{state["wifi_mac"]}</wifi-mac>'
                         f'<power-mode>{state["power"]}</power-mode></device-info>').encode()
                 c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
             elif path == '/query/active-app':
@@ -84,7 +88,7 @@ def serve():
                 body = state['tuner_xml'].encode()
                 c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
             elif path == '/query/apps':
-                body = b'<apps><app id="12" type="appl">Netflix</app><app id="tvinput.hdmi1" type="tvin">HDMI 1</app></apps>'
+                body = state['apps_xml']
                 c.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
             else:
                 c.sendall(b'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')
@@ -201,10 +205,20 @@ try:
                 return d
         raise AssertionError(f'setup timeout for {action}')
 
+    r = setup('get_config')
+    assert r['ok'] and 'Test & Apply' in r['data']['message'] and 'Discover Apps & Inputs' in r['data']['message'], r
+    r = setup('test_connection', {})
+    assert not r['ok'], r
+    r = setup('unknown_action', {'ip_address': '127.0.0.1', 'port': PORT})
+    assert not r['ok'], r
     r = setup('test_connection', {'ip_address': '127.0.0.1', 'port': PORT})
     assert r['ok'] and r['data']['values']['mac'] == 'AA:BB:CC:DD:EE:FF', r
+    state['eth_mac'] = ''
+    r = setup('test_connection', {'ip_address': '127.0.0.1', 'port': PORT})
+    assert r['ok'] and r['data']['values']['mac'] == '11:22:33:44:55:66', r
+    state['eth_mac'] = 'aabbccddeeff'
     r = setup('discover_apps', {'ip_address': '127.0.0.1', 'port': PORT})
-    assert r['ok'] and 'Netflix: Launch:12' in r['data']['message'] and 'HDMI 1: Launch:tvinput.hdmi1 [input]' in r['data']['message'], r
+    assert r['ok'] and 'Netflix: Launch:12' in r['data']['message'] and 'HDMI 1: Launch:tvinput.hdmi1 [input]' in r['data']['message'] and 'empty' not in r['data']['message'], r
 
     # Device state reporting: input mapping, media, audio signal
     hub_devices[0]['stateSource'] = 'plugin'
@@ -234,9 +248,20 @@ try:
     st = got[-1][0]
     assert st['input'] == 'Antenna' and st['title'] == 'Evening News', st
 
+    state['app_xml'] = '<active-app><app id="12" type="appl">Netflix</app></active-app>'
+    state['player_xml'] = '<player state="pause"><format audio="none"/><position></position><duration>abc</duration></player>'
+    got = read_states(2.5)
+    st = got[-1][0]
+    assert st['app'] == 'Netflix' and st['playing'] == 'paused' and st['elapsed'] is None and st['duration'] is None and st['signal'] is None, st
+
     state['power'] = 'DisplayOff'
     got = read_states(2.5)
     assert got[-1][0]['power'] == 'off', got[-1]
+
+    state['offline'] = True
+    got = read_states(2.5)
+    assert got[-1][0]['available'] is False and got[-1][0]['power'] == 'unknown', got[-1]
+    state['offline'] = False
 
     log.flush()
     text = open(os.path.join(WORK, 'plugin.log')).read()

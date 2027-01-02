@@ -17,7 +17,7 @@ static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "roku-ecp"
 #define HTTP_MS 800
-#define QUERY_MS 1200
+#define QUERY_MS 800
 #ifndef ROKU_MAX_DEVS
 #define ROKU_MAX_DEVS 8
 #endif
@@ -56,8 +56,8 @@ static uint64_t s_burst_still[ROKU_MAX_DEVS];
 static char s_last_sig[ROKU_MAX_DEVS][512];
 static inv_t *s_inv;
 static uint64_t s_inv_next;
+static int s_inv_dirty;
 static uint64_t s_last_state_ms;
-static int s_quiet;
 
 static int is_input_cmd(const char *cmd) {
     return plg_prefix(cmd, "InputHDMI") || plg_streq(cmd, "InputAV1") ||
@@ -141,24 +141,27 @@ static int xml_tag(const char *xml, const char *tag, char *out, size_t out_sz) {
     size_t tlen = strlen(tag);
     while ((p = strstr(p, open)) != NULL) {
         char after = p[1 + tlen];
-        if (after == '>' || after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == '/') break;
+        if (after == '>' || after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == '/') {
+            const char *gt = strchr(p, '>');
+            if (!gt) return 0;
+            if (gt[-1] == '/') { p = gt + 1; continue; }
+            const char *end = strstr(gt + 1, close);
+            if (!end) return 0;
+            size_t n = (size_t)(end - (gt + 1));
+            if (n >= out_sz) n = out_sz - 1;
+            memcpy(out, gt + 1, n);
+            out[n] = '\0';
+            xml_unescape(out);
+            n = strlen(out);
+            while (n && (out[n - 1] == ' ' || out[n - 1] == '\t' || out[n - 1] == '\r' || out[n - 1] == '\n')) out[--n] = '\0';
+            char *s = out;
+            while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+            if (s != out) memmove(out, s, strlen(s) + 1);
+            return 1;
+        }
         p += 1 + tlen;
     }
-    if (!p) return 0;
-    const char *gt = strchr(p, '>');
-    if (!gt || gt[-1] == '/') return 0;
-    const char *end = strstr(gt + 1, close);
-    if (!end) return 0;
-    size_t n = (size_t)(end - (gt + 1));
-    if (n >= out_sz) n = out_sz - 1;
-    memcpy(out, gt + 1, n);
-    out[n] = '\0';
-    xml_unescape(out);
-    while (n && (out[n - 1] == ' ' || out[n - 1] == '\t' || out[n - 1] == '\r' || out[n - 1] == '\n')) out[--n] = '\0';
-    char *s = out;
-    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
-    if (s != out) memmove(out, s, strlen(s) + 1);
-    return 1;
+    return 0;
 }
 
 /* Extract attribute value attr="val" from a single opening tag span [tag_start, tag_end). */
@@ -248,19 +251,22 @@ static int send_roku_text(const char *ip, int port, const char *text) {
     return 0;
 }
 
-/* Format 12-hex Roku MAC (aabbccddeeff) into AA:BB:CC:DD:EE:FF if valid */
+/* Format a Roku MAC strictly via wol_parse_mac() (rejects empty, all-zero, broadcast, trailing junk). */
 static void fmt_mac(const char *in, char *out, size_t out_sz) {
     out[0] = '\0';
-    char hex[13];
-    size_t j = 0;
-    for (const char *p = in; *p && j < 12; p++) {
-        if (*p == ':' || *p == '-') continue;
-        if (plg_hex_nibble(*p) < 0) return;
-        hex[j++] = (char)(*p >= 'a' && *p <= 'f' ? *p - 32 : *p);
-    }
-    if (j != 12) return;
-    snprintf(out, out_sz, "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s",
-             hex, hex + 2, hex + 4, hex + 6, hex + 8, hex + 10);
+    unsigned char raw[6];
+    char norm[18];
+    if (wol_parse_mac(in, raw) != 0) return;
+    wol_format_mac(raw, norm);
+    snprintf(out, out_sz, "%s", norm);
+}
+
+/* Try <ethernet-mac> then <wifi-mac>, returning the first valid non-zero/non-broadcast MAC. */
+static void xml_roku_mac(const char *xml, char *out, size_t out_sz) {
+    char raw[32];
+    out[0] = '\0';
+    if (xml_tag(xml, "ethernet-mac", raw, sizeof(raw))) fmt_mac(raw, out, out_sz);
+    if (!out[0] && xml_tag(xml, "wifi-mac", raw, sizeof(raw))) fmt_mac(raw, out, out_sz);
 }
 
 /* Map Roku tvinput.* ID to canonical ECP key name and fallback display name */
@@ -296,6 +302,7 @@ static void inv_device(const char *dev, const char *cfg) {
     if (strcmp(plugin, ID) != 0 || strcmp(source, "plugin") != 0 || s_nlisted >= ROKU_MAX_DEVS) return;
     const char *from = cfg[0] ? cfg : dev;
     roku_dev_t *d = &s_listed[s_nlisted];
+    memset(d, 0, sizeof(*d));
     plg_json_str(dev, "id", d->device_id, sizeof(d->device_id));
     plg_json_str(from, "ip_address", d->host, sizeof(d->host));
     if (!d->host[0]) plg_json_str(from, "host", d->host, sizeof(d->host));
@@ -368,7 +375,7 @@ static int poll_roku(const roku_dev_t *d, const char **power_out, char *input_ou
     if (code != 200) return 0;
     wol_learn(s_data, d->host);
 
-    char pmode[32], raw_mac[32], fmt_m[32];
+    char pmode[32], fmt_m[32];
     if (xml_tag(xml, "power-mode", pmode, sizeof(pmode))) {
         if (plg_streq(pmode, "PowerOn")) *power_out = "on";
         else if (plg_streq(pmode, "DisplayOff") || plg_streq(pmode, "Ready") || plg_streq(pmode, "Headless")) *power_out = "off";
@@ -376,11 +383,13 @@ static int poll_roku(const roku_dev_t *d, const char **power_out, char *input_ou
     } else {
         *power_out = "on"; /* older Roku players respond 200 without power-mode */
     }
-    if (xml_tag(xml, "ethernet-mac", raw_mac, sizeof(raw_mac)) || xml_tag(xml, "wifi-mac", raw_mac, sizeof(raw_mac))) {
-        fmt_mac(raw_mac, fmt_m, sizeof(fmt_m));
-        if (fmt_m[0]) {
-            char mpath[220];
-            snprintf(mpath, sizeof(mpath), "%s/mac-%s", s_data, d->host);
+    xml_roku_mac(xml, fmt_m, sizeof(fmt_m));
+    if (fmt_m[0]) {
+        /* Only fall back to XML MAC when ARP/saved MAC is absent to avoid flash ping-ponging. */
+        char arp_m[18] = "", mpath[220], saved_m[32] = "";
+        snprintf(mpath, sizeof(mpath), "%s/mac-%s", s_data, d->host);
+        if (wol_arp_lookup(d->host, arp_m) != 0 &&
+            (plg_read_file(mpath, saved_m, sizeof(saved_m)) <= 0 || strcmp(saved_m, fmt_m) != 0)) {
             plg_write_file(mpath, fmt_m, 0644);
         }
     }
@@ -429,12 +438,16 @@ static int poll_roku(const roku_dev_t *d, const char **power_out, char *input_ou
         }
         char pos_s[32] = "", dur_s[32] = "";
         if (xml_tag(xml, "position", pos_s, sizeof(pos_s))) {
-            long ms = strtol(pos_s, NULL, 10);
-            if (ms >= 0) *elapsed_out = ms / 1000;
+            char *end = NULL;
+            errno = 0;
+            long ms = strtol(pos_s, &end, 10);
+            if (end && end != pos_s && errno != ERANGE && ms >= 0) *elapsed_out = ms / 1000;
         }
         if (xml_tag(xml, "duration", dur_s, sizeof(dur_s))) {
-            long ms = strtol(dur_s, NULL, 10);
-            if (ms >= 0) *dur_out = ms / 1000;
+            char *end = NULL;
+            errno = 0;
+            long ms = strtol(dur_s, &end, 10);
+            if (end && end != dur_s && errno != ERANGE && ms >= 0) *dur_out = ms / 1000;
         }
         const char *fm = strstr(xml, "<format");
         const char *fgt = fm ? strchr(fm, '>') : NULL;
@@ -461,10 +474,8 @@ static void report_states(int fd, int force) {
         long elapsed = -1, duration = -1;
         int avail = 0;
         if (now >= s_skip_until[i]) {
-            s_quiet = 1;
             avail = poll_roku(&s_devs[i], &power, input, sizeof(input), app, sizeof(app),
                               &playing, title, sizeof(title), &elapsed, &duration, signal, sizeof(signal));
-            s_quiet = 0;
             if (avail) {
                 s_misses[i] = 0;
                 s_skip_until[i] = 0;
@@ -485,7 +496,8 @@ static void report_states(int fd, int force) {
             changed = 1;
             s_burst_still[i] = 0;
         }
-        size_t reserve = (size_t)(s_ndevs - 1 - i) * 560;
+        size_t reserve = (size_t)(s_ndevs - 1 - i) * 320;
+        size_t at = s_states_len;
         hub_state_t st = {
             .id = s_devs[i].device_id,
             .available = avail,
@@ -504,16 +516,15 @@ static void report_states(int fd, int force) {
         }
         if (s_audio == 1) {
             hub_audio_t ad = {.signal = signal[0] ? signal : NULL};
-            hub_state_append_audio(avail, &ad, reserve);
+            hub_state_append_audio_after(at, avail, &ad, reserve);
         }
     }
     if (changed || !s_last_state_ms || now - s_last_state_ms >= ROKU_STATE_INTERVAL_MS) {
         hub_state_send(fd, ID);
-        s_last_state_ms = now;
+        s_last_state_ms = plg_mono_ms();
     } else {
         s_states_len = 0;
     }
-    (void)s_quiet;
 }
 
 static struct { char key[256]; char ip[64]; int port; uint64_t last_ms; } s_held;
@@ -524,44 +535,58 @@ static void release_held(void) {
     s_held.key[0] = '\0';
 }
 
+static void setup_reply_checked(int fd, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(fd, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(fd, req_id, 0, "Setup reply too large", NULL);
+}
+
 static void handle_setup(int fd, const char *buf) {
-    char req_id[64], action[64];
+    char req_id[64], action[64], pobj[1024];
     plg_json_str(buf, "request_id", req_id, sizeof(req_id));
     plg_json_str(buf, "action", action, sizeof(action));
-    const char *params = plg_setup_params(buf);
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
     if (plg_streq(action, "get_config")) {
-        plg_setup_reply(fd, req_id, 1, NULL,
-                        "{\"message\":\"Enter your Roku IP address or hostname and select Test & Discover.\"}");
+        setup_reply_checked(fd, req_id, 1, NULL,
+                            "{\"message\":\"Enter your Roku IP address or hostname and select Test & Apply or Discover Apps & Inputs.\"}");
         return;
     }
     char host[64] = "", mac_cfg[32] = "";
     int port = 8060;
-    if (params) {
-        plg_json_str(params, "ip_address", host, sizeof(host));
-        if (!host[0]) plg_json_str(params, "host", host, sizeof(host));
-        plg_json_str(params, "mac", mac_cfg, sizeof(mac_cfg));
-        port = (int)plg_json_num(params, "port", 8060, 1, 65535);
+    if (has_params) {
+        plg_json_str(pobj, "ip_address", host, sizeof(host));
+        if (!host[0]) plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "mac", mac_cfg, sizeof(mac_cfg));
+        port = (int)plg_json_num(pobj, "port", 8060, 1, 65535);
     }
     if (!host[0]) {
-        plg_setup_reply(fd, req_id, 0, "Enter an IP address or hostname first", NULL);
+        setup_reply_checked(fd, req_id, 0, "Enter an IP address or hostname first", NULL);
         return;
     }
     if (plg_streq(action, "test_connection")) {
         char xml[4096];
         int code = plg_http_buf(host, port, "GET", "/query/device-info", "", NULL, xml, sizeof(xml), 2500);
         if (code != 200) {
-            plg_setup_reply(fd, req_id, 0, code < 0 ? "Could not reach Roku device" : "Roku returned HTTP error", NULL);
+            setup_reply_checked(fd, req_id, 0, code < 0 ? "Could not reach Roku device" : "Roku returned HTTP error", NULL);
             return;
         }
-        char name[96] = "", model[96] = "", pmode[32] = "", is_tv[16] = "", raw_mac[32] = "", mac[32] = "", ver[32] = "";
+        if (!strstr(xml, "<device-info")) {
+            setup_reply_checked(fd, req_id, 0, "Response is not a Roku device-info document", NULL);
+            return;
+        }
+        char name[96] = "", model[96] = "", pmode[32] = "", is_tv[16] = "", mac[32] = "", ver[32] = "";
         xml_tag(xml, "user-device-name", name, sizeof(name));
         xml_tag(xml, "model-name", model, sizeof(model));
         xml_tag(xml, "power-mode", pmode, sizeof(pmode));
         xml_tag(xml, "is-tv", is_tv, sizeof(is_tv));
         xml_tag(xml, "software-version", ver, sizeof(ver));
-        if (xml_tag(xml, "ethernet-mac", raw_mac, sizeof(raw_mac)) || xml_tag(xml, "wifi-mac", raw_mac, sizeof(raw_mac)))
-            fmt_mac(raw_mac, mac, sizeof(mac));
-        if (!mac[0]) snprintf(mac, sizeof(mac), "%s", mac_cfg);
+        xml_roku_mac(xml, mac, sizeof(mac));
+        if (!mac[0] && mac_cfg[0]) {
+            fmt_mac(mac_cfg, mac, sizeof(mac));
+            if (!mac[0]) {
+                setup_reply_checked(fd, req_id, 0, "Invalid MAC address", NULL);
+                return;
+            }
+        }
         char msg[512], msg_esc[1024], h_esc[128], m_esc[64], data[1600];
         snprintf(msg, sizeof(msg), "Connected: %s (%s%s), power: %s%s%s%s%s",
                  name[0] ? name : "Roku",
@@ -578,28 +603,30 @@ static void handle_setup(int fd, const char *buf) {
                  "\"device_config\":{\"ip_address\":\"%s\",\"port\":%d%s%s%s}}",
                  msg_esc, h_esc, port, m_esc, h_esc, port,
                  m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
-        plg_setup_reply(fd, req_id, 1, NULL, data);
+        setup_reply_checked(fd, req_id, 1, NULL, data);
         return;
     }
     if (plg_streq(action, "discover_apps")) {
         char *xml = tmp_alloc(16384);
         if (!xml) {
-            plg_setup_reply(fd, req_id, 0, "Out of memory", NULL);
+            setup_reply_checked(fd, req_id, 0, "Out of memory", NULL);
             return;
         }
         int code = plg_http_buf(host, port, "GET", "/query/apps", "", NULL, xml, 16384, 3000);
         if (code != 200) {
             tmp_free(xml, 16384);
-            plg_setup_reply(fd, req_id, 0, "Could not read /query/apps from Roku", NULL);
+            setup_reply_checked(fd, req_id, 0, "Could not read /query/apps from Roku", NULL);
             return;
         }
         char list[4096];
+        list[0] = '\0';
         size_t pos = 0;
-        int count = 0;
+        int count = 0, truncated = 0;
         const char *p = xml;
-        while ((p = strstr(p, "<app ")) != NULL && pos + 100 < sizeof(list)) {
+        while ((p = strstr(p, "<app ")) != NULL) {
             const char *gt = strchr(p, '>');
             if (!gt) break;
+            if (gt[-1] == '/') { p = gt + 1; continue; }
             const char *end = strstr(gt + 1, "</app>");
             if (!end) break;
             char aid[64] = "", atype[24] = "", aname[96] = "";
@@ -611,28 +638,39 @@ static void handle_setup(int fd, const char *buf) {
             aname[n] = '\0';
             xml_unescape(aname);
             if (aid[0]) {
-                pos += (size_t)snprintf(list + pos, sizeof(list) - pos,
-                                        "%s%s: Launch:%s%s",
-                                        count ? "; " : "", aname[0] ? aname : aid, aid,
-                                        plg_streq(atype, "tvin") ? " [input]" : "");
+                int w = snprintf(list + pos, sizeof(list) - pos,
+                                 "%s%s: Launch:%s%s",
+                                 count ? "; " : "", aname[0] ? aname : aid, aid,
+                                 plg_streq(atype, "tvin") ? " [input]" : "");
+                if (w < 0 || (size_t)w >= sizeof(list) - pos) {
+                    list[pos] = '\0';
+                    truncated = 1;
+                    break;
+                }
+                pos += (size_t)w;
                 count++;
             }
             p = end + 6;
         }
         tmp_free(xml, 16384);
         char summary[4400], esc[7600], data[7900];
-        snprintf(summary, sizeof(summary), count ? "Found %d apps/inputs — %s" : "No apps returned.", count, list);
+        snprintf(summary, sizeof(summary),
+                 count ? "Found %d apps/inputs%s — %s" : "No apps returned.",
+                 count, truncated ? " (truncated)" : "", list);
         plg_json_escape(summary, esc, sizeof(esc));
         snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
-        plg_setup_reply(fd, req_id, 1, NULL, data);
+        setup_reply_checked(fd, req_id, 1, NULL, data);
         return;
     }
-    plg_setup_reply(fd, req_id, 0, "unknown setup action", NULL);
+    setup_reply_checked(fd, req_id, 0, "unknown setup action", NULL);
 }
 
 static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0) {
-        if (plg_json_has(buf, "files", "devices")) s_inv_next = plg_mono_ms();
+        if (plg_json_has(buf, "files", "devices")) {
+            if (s_inv && s_inv->fd >= 0) s_inv_dirty = 1;
+            s_inv_next = plg_mono_ms();
+        }
         return;
     }
     if (strcmp(name, "command_sent") == 0) {
@@ -753,7 +791,7 @@ int main(int argc, char **argv) {
             if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
             if (s_listed && s_inv) {
                 inv_start(s_inv);
-                if (has_cfg_ev) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                if (has_cfg_ev && s_inv->fd >= 0) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
                 s_inv_next = s_inv->next;
                 if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL; }
             } else {
@@ -787,7 +825,8 @@ int main(int argc, char **argv) {
         if (s_inv && s_inv->fd >= 0) {
             if (inv_step(s_inv, r > 0 ? p[1].revents : 0, inv_device)) inv_done();
             if (s_inv->fd < 0) {
-                s_inv_next = s_inv->next;
+                s_inv_next = s_inv_dirty ? plg_mono_ms() : s_inv->next;
+                s_inv_dirty = 0;
                 tmp_free(s_listed, ROKU_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL;
                 tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
