@@ -993,7 +993,12 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     s_sock = fd;
     char *buf = tmp_alloc(8192);
-    if (!buf) return 1;
+    if (!buf) {
+        printf("[-] " ID ": Out of memory\n");
+        close(fd);
+        unlink(path);
+        return 1;
+    }
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
