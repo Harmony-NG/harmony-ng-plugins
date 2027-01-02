@@ -44,6 +44,11 @@ enum {
 enum { IPC_IDLE, IPC_CONNECT, IPC_TALK };
 
 typedef struct {
+    br_ssl_client_context sc;
+    unsigned char iobuf[BR_SSL_BUFSIZE_MONO];
+} ipc_tls_t;
+
+typedef struct {
     int fd;           /* for poll(): -1 when there is no connection */
     short events;
     int stage;
@@ -60,9 +65,8 @@ typedef struct {
     size_t in_len;
     /* devices that did not answer */
     struct { struct in_addr ip; uint64_t until; } rest[8];
-    br_ssl_client_context sc;
+    ipc_tls_t *tls;
     tls_x509_t x;
-    unsigned char iobuf[BR_SSL_BUFSIZE_MONO];
 } ipc_t;
 
 /* No initializer: the buffer would become part of the program's file */
@@ -83,6 +87,8 @@ PLG_FN void ipc_close(ipc_t *c) {
     if (c->fd >= 0) close(c->fd);
     c->fd = -1;
     c->events = 0;
+    free(c->tls);
+    c->tls = NULL;
 }
 
 /* Gives up the request that is running */
@@ -256,17 +262,24 @@ PLG_FN void ipc_hello(ipc_t *c) {
     memset(&c->x, 0, sizeof(c->x));
     c->x.vtable = &tls_x_vtable;
     if (c->pin[0] && !c->trust) plg_read_file(c->pin, c->x.expect, sizeof(c->x.expect));
-    tls_client_init(&c->sc);
-    br_ssl_engine_set_x509(&c->sc.eng, &c->x.vtable);
-    br_ssl_engine_set_buffer(&c->sc.eng, c->iobuf, sizeof(c->iobuf), 0);
-    br_ssl_client_reset(&c->sc, NULL, 0);
+    if (!c->tls) c->tls = calloc(1, sizeof(*c->tls));
+    if (!c->tls) {
+        c->stage = IPC_TALK;
+        c->deadline = 0;
+        return;
+    }
+    tls_client_init(&c->tls->sc);
+    br_ssl_engine_set_x509(&c->tls->sc.eng, &c->x.vtable);
+    br_ssl_engine_set_buffer(&c->tls->sc.eng, c->tls->iobuf, sizeof(c->tls->iobuf), 0);
+    br_ssl_client_reset(&c->tls->sc, NULL, 0);
     c->stage = IPC_TALK;
     c->deadline = plg_mono_ms() + (uint64_t)c->wait_ms;
 }
 
 /* Moves bytes until the socket has to be waited for. 0: go on after poll() */
 PLG_FN int ipc_talk(ipc_t *c) {
-    br_ssl_engine_context *eng = &c->sc.eng;
+    if (!c->tls) return ipc_gone(c);
+    br_ssl_engine_context *eng = &c->tls->sc.eng;
     size_t len;
     for (;;) {
         unsigned st = br_ssl_engine_current_state(eng);
