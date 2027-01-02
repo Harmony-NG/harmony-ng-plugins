@@ -457,6 +457,10 @@ static void report(int fd) {
     for (int i = 0; i < s_ndev; i++) {
         const bar_t *b = bar_of(s_dev[i].host);
         hub_state_t h = {.id = s_dev[i].id, .volume = -1, .muted = -1, .power = "unknown"};
+        if (!b) {
+            hub_state_add(&h);
+            continue;
+        }
         h.available = b->seen && !b->no_net;
         if (b->away || strcmp(b->cur[F_POWER], "0") == 0) {
             h.power = "off";
@@ -509,6 +513,10 @@ static void find_end(int ok, const char *msg) {
 static void find_check(const char *host) {
     snprintf(s_find.host, sizeof(s_find.host), "%s", host);
     bar_t *b = bar_of(host);
+    if (!b) {
+        find_end(0, "Out of memory");
+        return;
+    }
     s_find.stage = FIND_CHECK;
     b->misses = 0;
     b->name.fresh = 1;
@@ -639,6 +647,10 @@ static void find_step(const short *revents, short desc) {
     }
     if (s_find.stage == FIND_CHECK) {
         bar_t *b = bar_of(s_find.host);
+        if (!b) {
+            find_end(0, "Out of memory");
+            return;
+        }
         if (!b->detect) find_result(b);
     }
 }
@@ -675,9 +687,10 @@ static void on_event(const char *name, const char *buf) {
     plg_json_str(buf, "command", cmd, sizeof(cmd));
     plg_json_str(buf, "input", input, sizeof(input));
     for (int i = 0; i < s_ndev; i++) {
-        bar_t *b = bar_of(s_dev[i].host);
         int own = !state && strcmp(id, s_dev[i].id) == 0;
         if (!own && !plg_json_has(buf, "linkedTo", s_dev[i].id)) continue;
+        bar_t *b = bar_of(s_dev[i].host);
+        if (!b) continue;
         if (power[0]) look(b, LOOK_FOR_MS); /* the TV switches its soundbar over HDMI */
         if (!own) continue;
         if (input[0]) look(b, LOOK_INPUT_MS);
@@ -704,6 +717,10 @@ static void handle(const char *buf) {
         return;
     }
     bar_t *b = bar_of(m.host);
+    if (!b) {
+        if (plg_once(&m)) reply(m.id, 0, "Out of memory");
+        return;
+    }
     /* nothing was found there the last time: look again, but not for every press */
     if (!b->wam && !b->ipc && !b->upnp.port && !b->detect && plg_mono_ms() + FIND_AGAIN_MS >= b->detect_at + REST_MS) detect_start(b);
     command(b, &m, buf);
@@ -712,6 +729,10 @@ static void handle(const char *buf) {
 /* For a report about a model we do not have: no address, MAC, token or ID in it */
 static void probe_print(int out, const bar_t *b) {
     static const char *const way[] = {"WAM", "IP Control", "UPnP"};
+    if (!b) {
+        dprintf(out, "Out of memory\n");
+        return;
+    }
     if (b->tv) {
         dprintf(out, "This is a TV\n");
         return;
@@ -757,7 +778,11 @@ int main(int argc, char **argv) {
     int reports = !s_probe && hub && hub[0];
     if (s_probe) find_start(argv[2]);
     char *buf = tmp_alloc(8192); /* a command brings the settings of its device, the infrared code too */
-    if (!buf) return 1;
+    if (!buf) {
+        if (fd >= 0) close(fd);
+        if (path[0]) unlink(path);
+        return 1;
+    }
     static char msg[WAM_MSG];
     enum { P_SOCK, P_INV, P_UPNP, P_DESC, P_IPC, P_KEY, P_SSDP, P_BARS = P_SSDP + 2, N_BARS = sizeof(s_bars) / sizeof(s_bars[0]), P_NAMES = P_BARS + 3 * N_BARS, P_COUNT = P_NAMES + N_BARS };
     while (plg_running) {
@@ -830,9 +855,10 @@ int main(int argc, char **argv) {
             find_step(r, pfd[P_DESC].revents);
         }
         if (s_inv && s_inv->fd >= 0) {
-            if (inv_step(s_inv, pfd[P_INV].revents, inv_device)) inv_done();
+            int ok = inv_step(s_inv, pfd[P_INV].revents, inv_device);
+            if (ok) inv_done();
             if (s_inv->fd < 0) {
-                s_inv_next = s_inv->next;
+                if (!ok) s_inv_next = s_inv->next;
                 tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
                 tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
