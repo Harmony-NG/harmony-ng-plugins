@@ -40,7 +40,7 @@ typedef struct {
     struct { char name[64], cmd[64]; } in[16];
 } roku_dev_t;
 
-static roku_dev_t s_devs[ROKU_MAX_DEVS], s_listed[ROKU_MAX_DEVS];
+static roku_dev_t *s_devs, *s_listed;
 static int s_ndevs, s_nlisted;
 static int s_misses[ROKU_MAX_DEVS];
 static uint64_t s_skip_until[ROKU_MAX_DEVS];
@@ -306,14 +306,21 @@ static void inv_device(const char *dev, const char *cfg) {
 }
 
 static void inv_done(void) {
-    if (s_nlisted != s_ndevs || memcmp(s_listed, s_devs, sizeof(s_devs)) != 0) {
+    if (s_nlisted != s_ndevs || (s_ndevs && memcmp(s_listed, s_devs, (size_t)s_ndevs * sizeof(*s_devs)) != 0)) {
         s_last_state_ms = 0;
         memset(s_misses, 0, sizeof(s_misses));
         memset(s_skip_until, 0, sizeof(s_skip_until));
         memset(s_last_sig, 0, sizeof(s_last_sig));
     }
-    memcpy(s_devs, s_listed, sizeof(s_devs));
-    s_ndevs = s_nlisted;
+    roku_dev_t *next = s_nlisted ? malloc((size_t)s_nlisted * sizeof(*s_devs)) : NULL;
+    if (!s_nlisted || next) {
+        if (next) memcpy(next, s_listed, (size_t)s_nlisted * sizeof(*s_devs));
+        free(s_devs);
+        s_devs = next;
+        s_ndevs = s_nlisted;
+    }
+    free(s_listed);
+    s_listed = NULL;
 }
 
 static void answered(const char *host, int port) {
@@ -567,9 +574,14 @@ static void handle_setup(int fd, const char *buf) {
         return;
     }
     if (plg_streq(action, "discover_apps")) {
-        static char xml[16384];
-        int code = plg_http_buf(host, port, "GET", "/query/apps", "", NULL, xml, sizeof(xml), 3000);
+        char *xml = malloc(16384);
+        if (!xml) {
+            plg_setup_reply(fd, req_id, 0, "Out of memory", NULL);
+            return;
+        }
+        int code = plg_http_buf(host, port, "GET", "/query/apps", "", NULL, xml, 16384, 3000);
         if (code != 200) {
+            free(xml);
             plg_setup_reply(fd, req_id, 0, "Could not read /query/apps from Roku", NULL);
             return;
         }
@@ -599,6 +611,7 @@ static void handle_setup(int fd, const char *buf) {
             }
             p = end + 6;
         }
+        free(xml);
         char summary[4400], esc[7600], data[7900];
         snprintf(summary, sizeof(summary), count ? "Found %d apps/inputs — %s" : "No apps returned.", count, list);
         plg_json_escape(summary, esc, sizeof(esc));
@@ -727,9 +740,15 @@ int main(int argc, char **argv) {
         uint64_t now = plg_mono_ms();
         if (s_inv.fd < 0 && now >= s_inv.next) {
             s_nlisted = 0;
-            memset(s_listed, 0, sizeof(s_listed));
-            inv_start(&s_inv);
-            if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            if (!s_listed) s_listed = calloc(ROKU_MAX_DEVS, sizeof(*s_listed));
+            else memset(s_listed, 0, ROKU_MAX_DEVS * sizeof(*s_listed));
+            if (s_listed) {
+                inv_start(&s_inv);
+                if (s_inv.fd < 0) { free(s_listed); s_listed = NULL; }
+                else if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            } else {
+                s_inv.next = now + 5000;
+            }
         }
         int wait = 1000;
         if (s_held.key[0]) wait = 100;
@@ -768,6 +787,8 @@ int main(int argc, char **argv) {
     }
     release_held();
     if (s_inv.fd >= 0) close(s_inv.fd);
+    free(s_listed);
+    free(s_devs);
     close(fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");
