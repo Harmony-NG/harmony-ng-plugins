@@ -40,6 +40,7 @@ of your plugin for yours.
    the scripts knows only plugins that are in git. A test that needs its own lines goes into
    `if mine my-device; then ... fi`, so that CI runs it on one of its machines. When it takes longer than
    about 10 s, add its time to `scripts/host_test_times.txt`.
+   While a file has no line for your plugin, `./build_and_test.sh my-device` stops and names that file.
 5. Test against a fake device: `test_my_plugin.py` (Python). `scripts/fake_ws.py` has a fake
    WebSocket/TLS server, and `scripts/fake_hub.py` plays the Hub:
    - `check_rules()` checks what every plugin has to keep: the socket, a reply in time with the right
