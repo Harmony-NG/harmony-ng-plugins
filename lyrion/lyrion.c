@@ -806,7 +806,8 @@ static int cfg_server(const char *buf, server_t *srv) {
 
 /* ---- The Hub's device list: the server to keep a connection to, the devices to report ---- */
 
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static dev_t_ *s_found; /* the devices of the list being read */
 static int s_nfound;
 
@@ -878,7 +879,7 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
     char want[128];
     plg_json_str(buf, "player", want, sizeof(want));
     if (cfg_server(buf, &srv) != 0 || !want[0]) return "the device needs a server address and a player";
-    if (!same_server(&srv, &s_srv)) s_inv.next = 0; /* the settings changed: the reports need them too */
+    if (!same_server(&srv, &s_srv)) s_inv_next = 0; /* the settings changed: the reports need them too */
     use_server(&srv);
     if (s_st == ST_OFF && plg_once(m)) { /* a key does not wait for the next try */
         uint64_t soon = plg_mono_ms() + 1000;
@@ -939,7 +940,7 @@ static void handle(const char *buf) {
     if (plg_streq(m.action, "start_pair")) { /* the Check button */
         s_pair_until = plg_mono_ms() + PAIR_MS;
         s_pair_check = 1; /* once the device list was read: the settings may be a moment old */
-        s_inv.next = 0;
+        s_inv_next = 0;
         return;
     }
     const char *why = run_command(buf, &m);
@@ -996,14 +997,18 @@ static void sooner(int *timeout, uint64_t at, uint64_t now) {
 static int work(int fd) {
     uint64_t now = plg_mono_ms();
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
-    if (s_inv.fd < 0 && now >= s_inv.next) {
+    if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         s_nfound = 0;
         if (!s_found) s_found = calloc(MAX_DEVS, sizeof(*s_found));
-        if (s_found) {
-            inv_start(&s_inv);
-            if (s_inv.fd < 0) { free(s_found); s_found = NULL; }
+        if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+        if (s_found && s_inv) {
+            inv_start(s_inv);
+            s_inv_next = s_inv->next;
+            if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_found); s_found = NULL; }
         } else {
-            s_inv.next = now + 5000;
+            free(s_inv); s_inv = NULL;
+            free(s_found); s_found = NULL;
+            s_inv_next = now + 5000;
         }
     }
     if (s_pair_until && now >= s_pair_until) pair_end(0, "No answer from Lyrion");
@@ -1031,7 +1036,7 @@ static int work(int fd) {
 
     now = plg_mono_ms();
     int timeout = -1;
-    sooner(&timeout, s_inv.fd >= 0 ? s_inv.deadline : s_inv.next, now);
+    sooner(&timeout, s_inv && s_inv->fd >= 0 ? s_inv->deadline : s_inv_next, now);
     int reports = 0;
     for (int i = 0; i < s_ndev; i++) reports |= s_dev[i].report;
     static int reported_some; /* after the last device goes: one empty report */
@@ -1074,7 +1079,7 @@ int main(int argc, char **argv) {
     while (plg_running) {
         int timeout = work(fd);
         struct pollfd p[3 + CALLS] = {{.fd = fd, .events = POLLIN}, {.fd = s_fd, .events = POLLIN},
-                                      {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+                                      {.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT}};
         for (int i = 0; i < CALLS; i++) p[3 + i] = (struct pollfd){.fd = s_call[i].fd, .events = POLLIN};
         if (poll(p, 3 + CALLS, timeout) < 0) {
             if (errno == EINTR) continue;
@@ -1091,11 +1096,16 @@ int main(int argc, char **argv) {
                 handle(buf);
             }
         }
-        if (p[2].fd >= 0 && s_inv.fd == p[2].fd && inv_step(&s_inv, p[2].revents, inv_device)) inv_done();
+        if (p[2].fd >= 0 && s_inv && s_inv->fd == p[2].fd && inv_step(s_inv, p[2].revents, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
     }
     if (s_fd >= 0) close(s_fd);
     for (int i = 0; i < CALLS; i++) call_close(i);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
     close(fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");
