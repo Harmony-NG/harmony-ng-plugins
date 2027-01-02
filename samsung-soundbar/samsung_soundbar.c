@@ -8,6 +8,13 @@
 #define PRIVATE_LOG
 #define HUB_INPUTS input_command
 #include "events.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 #include "hub_devices.h"
 #include "lookup.h"
 #include "net_up.h"
@@ -372,15 +379,16 @@ typedef struct {
     int n_in;
     struct { char name[64], cmd[64]; } in[12];
 } hdev_t;
-static hdev_t s_dev[MAX_DEVS], s_new[MAX_DEVS]; /* s_new: the list being read */
+static hdev_t s_dev[MAX_DEVS], *s_new; /* s_new: the list being read */
 static int s_ndev, s_nnew;
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static uint64_t s_reported;
 
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
+    if (!s_new || s_nnew == MAX_DEVS) return;
     hdev_t *d = &s_new[s_nnew];
-    if (s_nnew == MAX_DEVS) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
     plg_json_str(dev, "stateSource", v, sizeof(v));
@@ -392,7 +400,7 @@ static void inv_device(const char *dev, const char *cfg) {
     if (!d->host[0]) plg_json_str(cfg, "ip_address", d->host, sizeof(d->host));
     for (int i = 0; i < s_nnew; i++) if (strcmp(s_new[i].id, d->id) == 0) return; /* refused with the whole report */
     const char *name, *cmd;
-    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(&s_inv, i, &cmd)); i++) {
+    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(s_inv, i, &cmd)); i++) {
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in++].cmd, sizeof(d->in[0].cmd), "%s", cmd);
     }
@@ -401,16 +409,25 @@ static void inv_device(const char *dev, const char *cfg) {
 
 /* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
-    if (s_nnew == s_ndev && memcmp(s_new, s_dev, (size_t)s_ndev * sizeof(s_dev[0])) == 0) return;
+    if (!s_new) return;
+    if (s_nnew == s_ndev && memcmp(s_new, s_dev, (size_t)s_ndev * sizeof(s_dev[0])) == 0) {
+        tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
+        return;
+    }
     memcpy(s_dev, s_new, sizeof(s_dev));
+    tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
     s_ndev = s_nnew;
     s_dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_ndev);
     for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) {
-        s_bars[i].dev = 0;
-        for (int k = 0; k < s_ndev; k++) if (s_bars[i].host[0] && plg_streq(s_dev[k].host, s_bars[i].host)) s_bars[i].dev = 1;
+        if (!s_bars[i]) continue;
+        s_bars[i]->dev = 0;
+        for (int k = 0; k < s_ndev; k++) if (s_bars[i]->host[0] && plg_streq(s_dev[k].host, s_bars[i]->host)) s_bars[i]->dev = 1;
     }
-    for (int i = 0; i < s_ndev; i++) bar_of(s_dev[i].host)->dev = 1;
+    for (int i = 0; i < s_ndev; i++) {
+        bar_t *b = bar_of(s_dev[i].host);
+        if (b) b->dev = 1;
+    }
 }
 
 static uint64_t report_at(void) {
@@ -418,9 +435,9 @@ static uint64_t report_at(void) {
     uint64_t at = s_dirty ? 0 : s_reported + HEARTBEAT_MS;
     /* what is known is older than a command that is still running */
     for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) {
-        const bar_t *b = &s_bars[i];
-        if (b->dev && b->njobs && (b->jobs[0].fn == F_POWER || b->jobs[0].fn == F_INPUT)) return UINT64_MAX;
-        if (b->dev && b->still_at && !s_dirty) at = b->still_at;
+        const bar_t *b = s_bars[i];
+        if (b && b->dev && b->njobs && (b->jobs[0].fn == F_POWER || b->jobs[0].fn == F_INPUT)) return UINT64_MAX;
+        if (b && b->dev && b->still_at && !s_dirty) at = b->still_at;
     }
     return s_reported && at < s_reported + REPORT_GAP_MS ? s_reported + REPORT_GAP_MS : at;
 }
@@ -440,6 +457,10 @@ static void report(int fd) {
     for (int i = 0; i < s_ndev; i++) {
         const bar_t *b = bar_of(s_dev[i].host);
         hub_state_t h = {.id = s_dev[i].id, .volume = -1, .muted = -1, .power = "unknown"};
+        if (!b) {
+            hub_state_add(&h);
+            continue;
+        }
         h.available = b->seen && !b->no_net;
         if (b->away || strcmp(b->cur[F_POWER], "0") == 0) {
             h.power = "off";
@@ -457,7 +478,7 @@ static void report(int fd) {
     hub_state_send(fd, ID);
     s_dirty = errno != 0; /* again after REPORT_GAP_MS */
     s_reported = plg_mono_ms();
-    for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) if (s_bars[i].still_at <= s_reported) s_bars[i].still_at = 0;
+    for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) if (s_bars[i] && s_bars[i]->still_at <= s_reported) s_bars[i]->still_at = 0;
 }
 
 /* ---- Find and check ---- */
@@ -492,6 +513,10 @@ static void find_end(int ok, const char *msg) {
 static void find_check(const char *host) {
     snprintf(s_find.host, sizeof(s_find.host), "%s", host);
     bar_t *b = bar_of(host);
+    if (!b) {
+        find_end(0, "Out of memory");
+        return;
+    }
     s_find.stage = FIND_CHECK;
     b->misses = 0;
     b->name.fresh = 1;
@@ -622,6 +647,10 @@ static void find_step(const short *revents, short desc) {
     }
     if (s_find.stage == FIND_CHECK) {
         bar_t *b = bar_of(s_find.host);
+        if (!b) {
+            find_end(0, "Out of memory");
+            return;
+        }
         if (!b->detect) find_result(b);
     }
 }
@@ -645,7 +674,7 @@ static int tv_switched(const char *id, const char *power) {
 /* What happened on the Hub without this plugin. Only reads follow, never a command. */
 static void on_event(const char *name, const char *buf) {
     char id[64], cmd[64], power[8], input[64];
-    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv.next = plg_mono_ms();
+    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv_next = plg_mono_ms();
     int state = strcmp(name, "device_state") == 0;
     if (!state && strcmp(name, "command_sent") != 0) return;
     plg_json_str(buf, "device", id, sizeof(id));
@@ -658,9 +687,10 @@ static void on_event(const char *name, const char *buf) {
     plg_json_str(buf, "command", cmd, sizeof(cmd));
     plg_json_str(buf, "input", input, sizeof(input));
     for (int i = 0; i < s_ndev; i++) {
-        bar_t *b = bar_of(s_dev[i].host);
         int own = !state && strcmp(id, s_dev[i].id) == 0;
         if (!own && !plg_json_has(buf, "linkedTo", s_dev[i].id)) continue;
+        bar_t *b = bar_of(s_dev[i].host);
+        if (!b) continue;
         if (power[0]) look(b, LOOK_FOR_MS); /* the TV switches its soundbar over HDMI */
         if (!own) continue;
         if (input[0]) look(b, LOOK_INPUT_MS);
@@ -687,6 +717,10 @@ static void handle(const char *buf) {
         return;
     }
     bar_t *b = bar_of(m.host);
+    if (!b) {
+        if (plg_once(&m)) reply(m.id, 0, "Out of memory");
+        return;
+    }
     /* nothing was found there the last time: look again, but not for every press */
     if (!b->wam && !b->ipc && !b->upnp.port && !b->detect && plg_mono_ms() + FIND_AGAIN_MS >= b->detect_at + REST_MS) detect_start(b);
     command(b, &m, buf);
@@ -695,6 +729,10 @@ static void handle(const char *buf) {
 /* For a report about a model we do not have: no address, MAC, token or ID in it */
 static void probe_print(int out, const bar_t *b) {
     static const char *const way[] = {"WAM", "IP Control", "UPnP"};
+    if (!b) {
+        dprintf(out, "Out of memory\n");
+        return;
+    }
     if (b->tv) {
         dprintf(out, "This is a TV\n");
         return;
@@ -736,32 +774,41 @@ int main(int argc, char **argv) {
     upnp_init(&s_upnp);
     upnp_init(&s_desc);
     ipc_init(&s_ipc);
-    for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) s_bars[i].cmd.fd = s_bars[i].ev.fd = s_bars[i].slow.fd = -1;
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports: nothing to follow */
     int reports = !s_probe && hub && hub[0];
     if (s_probe) find_start(argv[2]);
-    static char buf[8192]; /* a command brings the settings of its device, the infrared code too */
+    char *buf = tmp_alloc(8192); /* a command brings the settings of its device, the infrared code too */
+    if (!buf) {
+        if (fd >= 0) close(fd);
+        if (path[0]) unlink(path);
+        return 1;
+    }
     static char msg[WAM_MSG];
     enum { P_SOCK, P_INV, P_UPNP, P_DESC, P_IPC, P_KEY, P_SSDP, P_BARS = P_SSDP + 2, N_BARS = sizeof(s_bars) / sizeof(s_bars[0]), P_NAMES = P_BARS + 3 * N_BARS, P_COUNT = P_NAMES + N_BARS };
     while (plg_running) {
         struct pollfd pfd[P_COUNT];
         uint64_t now = plg_mono_ms(), wake = now + 1000;
         pfd[P_SOCK] = (struct pollfd){.fd = fd, .events = POLLIN};
-        pfd[P_INV] = (struct pollfd){.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT};
+        pfd[P_INV] = (struct pollfd){.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT};
         pfd[P_UPNP] = (struct pollfd){.fd = s_upnp.fd, .events = s_upnp.events};
         pfd[P_DESC] = (struct pollfd){.fd = s_desc.fd, .events = s_desc.events};
         pfd[P_IPC] = (struct pollfd){.fd = s_ipc.fd, .events = s_ipc.events};
         pfd[P_KEY] = (struct pollfd){.fd = s_key.fd, .events = s_key.sent ? POLLIN : POLLOUT};
         for (int k = 0; k < 2; k++) pfd[P_SSDP + k] = (struct pollfd){.fd = s_find.fd[k], .events = POLLIN};
         if (reports && report_at() < wake) wake = report_at();
-        if (reports && s_inv.fd < 0 && s_inv.next < wake) wake = s_inv.next;
+        if (reports && (!s_inv || s_inv->fd < 0) && s_inv_next < wake) wake = s_inv_next;
         if (upnp_due(&s_upnp) < wake) wake = upnp_due(&s_upnp);
         if (upnp_due(&s_desc) < wake) wake = upnp_due(&s_desc);
         if (ipc_due(&s_ipc) < wake) wake = ipc_due(&s_ipc);
         if (s_find.stage == FIND_SEARCH && s_find.until < wake) wake = s_find.until;
         if (s_key.fd >= 0 && s_key.deadline < wake) wake = s_key.deadline;
         for (int i = 0; i < N_BARS; i++) {
-            const bar_t *b = &s_bars[i];
+            bar_t *b = s_bars[i];
+            if (!b) {
+                for (int k = 0; k < 3; k++) pfd[P_BARS + 3 * i + k] = (struct pollfd){.fd = -1, .events = 0};
+                pfd[P_NAMES + i] = (struct pollfd){.fd = -1, .events = 0};
+                continue;
+            }
             const wam_t *c[3] = {&b->cmd, &b->ev, &b->slow};
             for (int k = 0; k < 3; k++) {
                 int open = b->host[0] && c[k]->stage != WAM_IDLE;
@@ -770,7 +817,7 @@ int main(int argc, char **argv) {
             }
             pfd[P_NAMES + i] = (struct pollfd){.fd = lookup_fd(&b->name), .events = POLLIN};
             if (lookup_due(&b->name) < wake) wake = lookup_due(&b->name);
-            if (!b->host[0] || (b->name.pid > 0 && bar_ip(&s_bars[i]) == 1)) continue; /* it waits for its address */
+            if (!b->host[0] || (b->name.pid > 0 && bar_ip(b) == 1)) continue; /* it waits for its address */
             if (b->dev && b->wam && b->ev.stage == WAM_IDLE && !b->detect && b->ev_at < wake) wake = b->ev_at;
             if (bar_due(b) < wake) wake = bar_due(b);
         }
@@ -790,7 +837,8 @@ int main(int argc, char **argv) {
         how = key_step(pfd[P_KEY].revents);
         if (how) key_done(how);
         for (int i = 0; i < N_BARS; i++) {
-            bar_t *b = &s_bars[i];
+            bar_t *b = s_bars[i];
+            if (!b) continue;
             const struct pollfd *p = &pfd[P_BARS + 3 * i];
             lookup_step(&b->name, pfd[P_NAMES + i].revents);
             if (!b->host[0]) continue;
@@ -806,24 +854,45 @@ int main(int argc, char **argv) {
             const short r[2] = {pfd[P_SSDP].revents, pfd[P_SSDP + 1].revents};
             find_step(r, pfd[P_DESC].revents);
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[P_INV].revents, inv_device)) inv_done();
-        if (reports && s_inv.fd < 0 && plg_mono_ms() >= s_inv.next) {
-            s_nnew = 0;
-            inv_start(&s_inv);
+        if (s_inv && s_inv->fd >= 0) {
+            int ok = inv_step(s_inv, pfd[P_INV].revents, inv_device);
+            if (ok) inv_done();
+            if (s_inv->fd < 0) {
+                if (!ok) s_inv_next = s_inv->next;
+                tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            }
         }
-        int got = pr > 0 && (pfd[P_SOCK].revents & POLLIN) && plg_recv(fd, buf, sizeof(buf), 0) > 0;
+        if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) {
+            s_nnew = 0;
+            if (!s_new) s_new = tmp_alloc(MAX_DEVS * sizeof(*s_new));
+            if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
+            if (s_new && s_inv) {
+                inv_start(s_inv);
+                s_inv_next = s_inv->next;
+                if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL; }
+            } else {
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
+                s_inv_next = plg_mono_ms() + 5000;
+            }
+        }
+        int got = pr > 0 && (pfd[P_SOCK].revents & POLLIN) && plg_recv(fd, buf, 8192, 0) > 0;
         if (got) handle(buf);
-        for (int i = 0; i < N_BARS; i++) for (int k = 0; k < 20 && s_bars[i].host[0] && bar_go(&s_bars[i], plg_mono_ms()); k++) {}
+        for (int i = 0; i < N_BARS; i++) for (int k = 0; k < 20 && s_bars[i] && s_bars[i]->host[0] && bar_go(s_bars[i], plg_mono_ms()); k++) {}
         /* a report only when no command waits: it could change the state, and the report be older */
         if (reports && !got && plg_mono_ms() >= report_at()) report(fd);
     }
+    tmp_free(buf, 8192);
+    tmp_free(s_new, MAX_DEVS * sizeof(*s_new));
     if (s_probe) {
         const bar_t *b = bar_of(argv[2]);
         probe_print(out, b);
-        return b->found ? 0 : 1;
+        return b && b->found ? 0 : 1;
     }
-    for (int i = 0; i < N_BARS; i++) bar_close(&s_bars[i]), lookup_stop(&s_bars[i].name);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    for (int i = 0; i < N_BARS; i++) if (s_bars[i]) { bar_close(s_bars[i]); lookup_stop(&s_bars[i]->name); tmp_free(s_bars[i], sizeof(*s_bars[i])); }
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    tmp_free(s_inv, sizeof(*s_inv));
     upnp_stop(&s_desc);
     ipc_stop(&s_ipc);
     close(fd);
