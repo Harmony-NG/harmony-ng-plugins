@@ -1,0 +1,281 @@
+{
+  "id": "madvr",
+  "name": "madVR Envy",
+  "version": "0.1.1",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.1.0",
+  "author": "Meir Miyara",
+  "description": "madVR Envy: power and Wake-on-LAN, menus, navigation, aspect ratio and picture toggles, with power and signal reported, over the local network",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/madvr",
+  "entrypoint": "bin/madvr",
+  "files": [
+    "manifest.json",
+    "bin/madvr"
+  ],
+  "events": [
+    "config_changed"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 5,
+    "title": "Check device",
+    "button_label": "Check",
+    "host_label": "IP Address or Host Name",
+    "instructions": "Enter the device's address and press Check. Nothing is changed on the device."
+  },
+  "device_definition": {
+    "device_type": "madvr",
+    "display_name": "madVR Envy",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "IP Address or Host Name",
+        "type": "string",
+        "placeholder": "device.local"
+      },
+      {
+        "key": "port",
+        "label": "Port (0 = default)",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "key": "mac",
+        "label": "MAC address",
+        "type": "string"
+      },
+      {
+        "key": "trace",
+        "label": "Wire trace (1 = keep the last lines sent and received; the command TraceDump writes them to the plugin log)",
+        "type": "number",
+        "default": 0
+      }
+    ],
+    "default_commands": [
+      {
+        "name": "PowerOn",
+        "keyCode": "PLUGIN:madvr:PowerOn"
+      },
+      {
+        "name": "PowerOff",
+        "keyCode": "PLUGIN:madvr:PowerOff"
+      },
+      {
+        "name": "PowerToggle",
+        "keyCode": "PLUGIN:madvr:PowerToggle"
+      },
+      {
+        "name": "Standby",
+        "keyCode": "PLUGIN:madvr:Standby"
+      },
+      {
+        "name": "FullPowerOff",
+        "keyCode": "PLUGIN:madvr:FullPowerOff"
+      },
+      {
+        "name": "Restart",
+        "keyCode": "PLUGIN:madvr:Restart"
+      },
+      {
+        "name": "ReloadSoftware",
+        "keyCode": "PLUGIN:madvr:ReloadSoftware"
+      },
+      {
+        "name": "DirectionUp",
+        "keyCode": "PLUGIN:madvr:DirectionUp"
+      },
+      {
+        "name": "DirectionDown",
+        "keyCode": "PLUGIN:madvr:DirectionDown"
+      },
+      {
+        "name": "DirectionLeft",
+        "keyCode": "PLUGIN:madvr:DirectionLeft"
+      },
+      {
+        "name": "DirectionRight",
+        "keyCode": "PLUGIN:madvr:DirectionRight"
+      },
+      {
+        "name": "Select",
+        "keyCode": "PLUGIN:madvr:Select"
+      },
+      {
+        "name": "Back",
+        "keyCode": "PLUGIN:madvr:Back"
+      },
+      {
+        "name": "MenuInfo",
+        "keyCode": "PLUGIN:madvr:MenuInfo"
+      },
+      {
+        "name": "MenuSettings",
+        "keyCode": "PLUGIN:madvr:MenuSettings"
+      },
+      {
+        "name": "MenuConfiguration",
+        "keyCode": "PLUGIN:madvr:MenuConfiguration"
+      },
+      {
+        "name": "MenuProfiles",
+        "keyCode": "PLUGIN:madvr:MenuProfiles"
+      },
+      {
+        "name": "MenuTestPatterns",
+        "keyCode": "PLUGIN:madvr:MenuTestPatterns"
+      },
+      {
+        "name": "CloseMenu",
+        "keyCode": "PLUGIN:madvr:CloseMenu"
+      },
+      {
+        "name": "Red",
+        "keyCode": "PLUGIN:madvr:Red"
+      },
+      {
+        "name": "Green",
+        "keyCode": "PLUGIN:madvr:Green"
+      },
+      {
+        "name": "Blue",
+        "keyCode": "PLUGIN:madvr:Blue"
+      },
+      {
+        "name": "Yellow",
+        "keyCode": "PLUGIN:madvr:Yellow"
+      },
+      {
+        "name": "Magenta",
+        "keyCode": "PLUGIN:madvr:Magenta"
+      },
+      {
+        "name": "Cyan",
+        "keyCode": "PLUGIN:madvr:Cyan"
+      },
+      {
+        "name": "AspectAuto",
+        "keyCode": "PLUGIN:madvr:AspectAuto"
+      },
+      {
+        "name": "AspectHold",
+        "keyCode": "PLUGIN:madvr:AspectHold"
+      },
+      {
+        "name": "Aspect4x3",
+        "keyCode": "PLUGIN:madvr:Aspect4x3"
+      },
+      {
+        "name": "Aspect16x9",
+        "keyCode": "PLUGIN:madvr:Aspect16x9"
+      },
+      {
+        "name": "Aspect185",
+        "keyCode": "PLUGIN:madvr:Aspect185"
+      },
+      {
+        "name": "Aspect200",
+        "keyCode": "PLUGIN:madvr:Aspect200"
+      },
+      {
+        "name": "Aspect220",
+        "keyCode": "PLUGIN:madvr:Aspect220"
+      },
+      {
+        "name": "Aspect235",
+        "keyCode": "PLUGIN:madvr:Aspect235"
+      },
+      {
+        "name": "Aspect240",
+        "keyCode": "PLUGIN:madvr:Aspect240"
+      },
+      {
+        "name": "Aspect255",
+        "keyCode": "PLUGIN:madvr:Aspect255"
+      },
+      {
+        "name": "Aspect276",
+        "keyCode": "PLUGIN:madvr:Aspect276"
+      },
+      {
+        "name": "ToneMapToggle",
+        "keyCode": "PLUGIN:madvr:ToneMapToggle"
+      },
+      {
+        "name": "ToneMapOn",
+        "keyCode": "PLUGIN:madvr:ToneMapOn"
+      },
+      {
+        "name": "ToneMapOff",
+        "keyCode": "PLUGIN:madvr:ToneMapOff"
+      },
+      {
+        "name": "HighlightRecoveryToggle",
+        "keyCode": "PLUGIN:madvr:HighlightRecoveryToggle"
+      },
+      {
+        "name": "ShadowRecoveryToggle",
+        "keyCode": "PLUGIN:madvr:ShadowRecoveryToggle"
+      },
+      {
+        "name": "ContrastRecoveryToggle",
+        "keyCode": "PLUGIN:madvr:ContrastRecoveryToggle"
+      },
+      {
+        "name": "Lut3dToggle",
+        "keyCode": "PLUGIN:madvr:Lut3dToggle"
+      },
+      {
+        "name": "ScreenBoundariesToggle",
+        "keyCode": "PLUGIN:madvr:ScreenBoundariesToggle"
+      },
+      {
+        "name": "HistogramToggle",
+        "keyCode": "PLUGIN:madvr:HistogramToggle"
+      },
+      {
+        "name": "DebugOsdToggle",
+        "keyCode": "PLUGIN:madvr:DebugOsdToggle"
+      },
+      {
+        "name": "GetSignalInfo",
+        "keyCode": "PLUGIN:madvr:GetSignalInfo"
+      },
+      {
+        "name": "GetAspectRatio",
+        "keyCode": "PLUGIN:madvr:GetAspectRatio"
+      },
+      {
+        "name": "GetMaskingRatio",
+        "keyCode": "PLUGIN:madvr:GetMaskingRatio"
+      },
+      {
+        "name": "GetTemperatures",
+        "keyCode": "PLUGIN:madvr:GetTemperatures"
+      },
+      {
+        "name": "GetMacAddress",
+        "keyCode": "PLUGIN:madvr:GetMacAddress"
+      },
+      {
+        "name": "Force1080p60",
+        "keyCode": "PLUGIN:madvr:Force1080p60"
+      },
+      {
+        "name": "Hotplug",
+        "keyCode": "PLUGIN:madvr:Hotplug"
+      },
+      {
+        "name": "RefreshLicense",
+        "keyCode": "PLUGIN:madvr:RefreshLicense"
+      }
+    ],
+    "optional_commands": [
+      {
+        "name": "TraceDump",
+        "keyCode": "PLUGIN:madvr:TraceDump"
+      }
+    ]
+  }
+}
