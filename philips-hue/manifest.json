@@ -1,0 +1,119 @@
+{
+  "id": "philips-hue",
+  "name": "Philips Hue",
+  "version": "0.1.0",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.2.0",
+  "author": "Harmony-NG",
+  "description": "Control Philips Hue lights and groups directly over the Hue Bridge local REST API (CLIP v1, HTTPS with TOFU certificate pinning or HTTP).",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/philips-hue",
+  "requires_libs": ["libbearssl.so.0"],
+  "events": ["config_changed"],
+  "entrypoint": "bin/philips_hue",
+  "files": ["manifest.json", "bin/philips_hue"],
+  "pairing": {
+    "supported": true,
+    "type": "confirm",
+    "requires_host": true,
+    "timeout_s": 30,
+    "title": "Pair Philips Hue Bridge",
+    "button_label": "Pair with Bridge",
+    "host_label": "Hue Bridge IPv4 Address or Hostname",
+    "instructions": "Press the round link button on top of your Philips Hue Bridge, then press Pair with Bridge (or press it within 30 seconds after starting pairing)."
+  },
+  "device_definition": {
+    "device_type": "philips_hue",
+    "display_name": "Philips Hue Light",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "Hue Bridge IPv4 Address or Hostname",
+        "type": "string",
+        "placeholder": "192.168.1.50"
+      },
+      {
+        "key": "port",
+        "label": "Port (443 for HTTPS, 80 for HTTP)",
+        "type": "number",
+        "default": 443
+      },
+      {
+        "key": "use_tls",
+        "label": "Use HTTPS/TLS (always enabled on port 443)",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "target_type",
+        "label": "Target Type (\"light\" or \"group\")",
+        "type": "string",
+        "default": "light",
+        "placeholder": "light"
+      },
+      {
+        "key": "target_id",
+        "label": "Light or Group ID (\"0\" with group targets all lights)",
+        "type": "string",
+        "default": "1",
+        "placeholder": "1"
+      },
+      {
+        "key": "app_key",
+        "label": "App Key (optional override; leave empty to use paired key)",
+        "type": "string",
+        "placeholder": "auto-stored after pairing"
+      },
+      {
+        "key": "brightness_step",
+        "label": "Brightness step in percent for BrightnessUp/Down",
+        "type": "number",
+        "default": 10
+      },
+      {
+        "key": "transition_ds",
+        "label": "Transition time in deciseconds (10 = 1 s)",
+        "type": "number",
+        "default": 4
+      }
+    ],
+    "default_commands": [
+      { "name": "PowerOn", "keyCode": "PLUGIN:philips-hue:PowerOn" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:philips-hue:PowerOff" },
+      { "name": "PowerToggle", "keyCode": "PLUGIN:philips-hue:PowerToggle" },
+      {
+        "name": "Brightness",
+        "keyCode": "PLUGIN:philips-hue:Brightness",
+        "kind": "slider",
+        "stateField": "level",
+        "range": [0, 100],
+        "by": true
+      },
+      { "name": "BrightnessUp", "keyCode": "PLUGIN:philips-hue:BrightnessUp" },
+      { "name": "BrightnessDown", "keyCode": "PLUGIN:philips-hue:BrightnessDown" },
+      {
+        "name": "White",
+        "keyCode": "PLUGIN:philips-hue:White",
+        "kind": "slider",
+        "stateField": "color_temp",
+        "range": [2000, 6500],
+        "by": true
+      },
+      {
+        "name": "Color",
+        "keyCode": "PLUGIN:philips-hue:Color",
+        "kind": "slider",
+        "stateField": "hue"
+      },
+      { "name": "Alert", "keyCode": "PLUGIN:philips-hue:Alert" },
+      { "name": "BrightnessMin", "keyCode": "PLUGIN:philips-hue:BrightnessMin" },
+      { "name": "BrightnessMax", "keyCode": "PLUGIN:philips-hue:BrightnessMax" }
+    ],
+    "optional_commands": [
+      { "name": "ColorTempWarm", "keyCode": "PLUGIN:philips-hue:ColorTempWarm" },
+      { "name": "ColorTempNeutral", "keyCode": "PLUGIN:philips-hue:ColorTempNeutral" },
+      { "name": "ColorTempCool", "keyCode": "PLUGIN:philips-hue:ColorTempCool" },
+      { "name": "ColorloopOn", "keyCode": "PLUGIN:philips-hue:ColorloopOn" },
+      { "name": "ColorloopOff", "keyCode": "PLUGIN:philips-hue:ColorloopOff" }
+    ]
+  }
+}

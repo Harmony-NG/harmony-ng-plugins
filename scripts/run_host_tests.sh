@@ -307,6 +307,7 @@ PART=outages build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 PART=waiting build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 PART=firmware build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 PART=rules build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
+build_tv philips-hue philips_hue.c test_fake_philips_hue.py -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wextra -DHUB_API_PORT=18181 -DINVENTORY_MS=60000 -DPOLL_MS=60000 -DPAIR_POLL_MS=150 -DPAIR_TIMEOUT_MS=5000 -DREPORT_GAP_MS=200 -DHEARTBEAT_MS=5000
 if mine weather; then
     echo "[*] weather against a fake Open-Meteo"
     "$ROOT/weather/run_tests.sh" "$WORK/weather_e2e"
