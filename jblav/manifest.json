@@ -1,0 +1,276 @@
+{
+  "id": "jblav",
+  "name": "JBL MA AV Receivers",
+  "version": "0.1.2",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.1.0",
+  "author": "Meir Miyara",
+  "description": "JBL MA510, MA710, MA7100HP and MA9100HP: power, volume, inputs, surround modes, tone, menu keys and settings over the local network",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/jblav",
+  "entrypoint": "bin/jblav",
+  "files": [
+    "manifest.json",
+    "bin/jblav"
+  ],
+  "events": [
+    "config_changed"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 5,
+    "title": "Check device",
+    "button_label": "Check",
+    "host_label": "IP Address or Host Name",
+    "instructions": "Enter the device's address and press Check. Nothing is changed on the device."
+  },
+  "device_definition": {
+    "device_type": "jblav",
+    "display_name": "JBL MA AV Receivers",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "IP Address or Host Name",
+        "type": "string",
+        "placeholder": "device.local"
+      },
+      {
+        "key": "port",
+        "label": "Port (0 = default)",
+        "type": "number",
+        "default": 0
+      },
+      {
+        "key": "trace",
+        "label": "Wire trace (1 = keep the last lines sent and received; the command TraceDump writes them to the plugin log)",
+        "type": "number",
+        "default": 0
+      }
+    ],
+    "default_commands": [
+      {
+        "name": "PowerOn",
+        "keyCode": "PLUGIN:jblav:PowerOn"
+      },
+      {
+        "name": "PowerOff",
+        "keyCode": "PLUGIN:jblav:PowerOff"
+      },
+      {
+        "name": "PowerToggle",
+        "keyCode": "PLUGIN:jblav:PowerToggle"
+      },
+      {
+        "name": "VolumeUp",
+        "keyCode": "PLUGIN:jblav:VolumeUp"
+      },
+      {
+        "name": "VolumeDown",
+        "keyCode": "PLUGIN:jblav:VolumeDown"
+      },
+      {
+        "name": "MuteOn",
+        "keyCode": "PLUGIN:jblav:MuteOn"
+      },
+      {
+        "name": "MuteOff",
+        "keyCode": "PLUGIN:jblav:MuteOff"
+      },
+      {
+        "name": "MuteToggle",
+        "keyCode": "PLUGIN:jblav:MuteToggle"
+      },
+      {
+        "name": "InputTv",
+        "keyCode": "PLUGIN:jblav:InputTv"
+      },
+      {
+        "name": "InputHdmi1",
+        "keyCode": "PLUGIN:jblav:InputHdmi1"
+      },
+      {
+        "name": "InputHdmi2",
+        "keyCode": "PLUGIN:jblav:InputHdmi2"
+      },
+      {
+        "name": "InputHdmi3",
+        "keyCode": "PLUGIN:jblav:InputHdmi3"
+      },
+      {
+        "name": "InputHdmi4",
+        "keyCode": "PLUGIN:jblav:InputHdmi4"
+      },
+      {
+        "name": "InputHdmi5",
+        "keyCode": "PLUGIN:jblav:InputHdmi5"
+      },
+      {
+        "name": "InputHdmi6",
+        "keyCode": "PLUGIN:jblav:InputHdmi6"
+      },
+      {
+        "name": "InputCoax",
+        "keyCode": "PLUGIN:jblav:InputCoax"
+      },
+      {
+        "name": "InputOptical",
+        "keyCode": "PLUGIN:jblav:InputOptical"
+      },
+      {
+        "name": "InputAnalog1",
+        "keyCode": "PLUGIN:jblav:InputAnalog1"
+      },
+      {
+        "name": "InputAnalog2",
+        "keyCode": "PLUGIN:jblav:InputAnalog2"
+      },
+      {
+        "name": "InputPhono",
+        "keyCode": "PLUGIN:jblav:InputPhono"
+      },
+      {
+        "name": "InputBluetooth",
+        "keyCode": "PLUGIN:jblav:InputBluetooth"
+      },
+      {
+        "name": "InputNetwork",
+        "keyCode": "PLUGIN:jblav:InputNetwork"
+      },
+      {
+        "name": "SurroundDolbySurround",
+        "keyCode": "PLUGIN:jblav:SurroundDolbySurround"
+      },
+      {
+        "name": "SurroundDtsNeuralX",
+        "keyCode": "PLUGIN:jblav:SurroundDtsNeuralX"
+      },
+      {
+        "name": "SurroundStereo20",
+        "keyCode": "PLUGIN:jblav:SurroundStereo20"
+      },
+      {
+        "name": "SurroundStereo21",
+        "keyCode": "PLUGIN:jblav:SurroundStereo21"
+      },
+      {
+        "name": "SurroundAllStereo",
+        "keyCode": "PLUGIN:jblav:SurroundAllStereo"
+      },
+      {
+        "name": "SurroundNative",
+        "keyCode": "PLUGIN:jblav:SurroundNative"
+      },
+      {
+        "name": "SurroundDolbyProLogic2",
+        "keyCode": "PLUGIN:jblav:SurroundDolbyProLogic2"
+      },
+      {
+        "name": "DirectionUp",
+        "keyCode": "PLUGIN:jblav:DirectionUp"
+      },
+      {
+        "name": "DirectionDown",
+        "keyCode": "PLUGIN:jblav:DirectionDown"
+      },
+      {
+        "name": "DirectionLeft",
+        "keyCode": "PLUGIN:jblav:DirectionLeft"
+      },
+      {
+        "name": "DirectionRight",
+        "keyCode": "PLUGIN:jblav:DirectionRight"
+      },
+      {
+        "name": "Select",
+        "keyCode": "PLUGIN:jblav:Select"
+      },
+      {
+        "name": "Menu",
+        "keyCode": "PLUGIN:jblav:Menu"
+      },
+      {
+        "name": "Back",
+        "keyCode": "PLUGIN:jblav:Back"
+      },
+      {
+        "name": "DisplayDim",
+        "keyCode": "PLUGIN:jblav:DisplayDim"
+      }
+    ],
+    "optional_commands": [
+      {
+        "name": "TrebleUp",
+        "keyCode": "PLUGIN:jblav:TrebleUp"
+      },
+      {
+        "name": "TrebleDown",
+        "keyCode": "PLUGIN:jblav:TrebleDown"
+      },
+      {
+        "name": "BassUp",
+        "keyCode": "PLUGIN:jblav:BassUp"
+      },
+      {
+        "name": "BassDown",
+        "keyCode": "PLUGIN:jblav:BassDown"
+      },
+      {
+        "name": "RoomEqOn",
+        "keyCode": "PLUGIN:jblav:RoomEqOn"
+      },
+      {
+        "name": "RoomEqOff",
+        "keyCode": "PLUGIN:jblav:RoomEqOff"
+      },
+      {
+        "name": "DialogEnhancedOn",
+        "keyCode": "PLUGIN:jblav:DialogEnhancedOn"
+      },
+      {
+        "name": "DialogEnhancedOff",
+        "keyCode": "PLUGIN:jblav:DialogEnhancedOff"
+      },
+      {
+        "name": "DolbyAudioModeOn",
+        "keyCode": "PLUGIN:jblav:DolbyAudioModeOn"
+      },
+      {
+        "name": "DolbyAudioModeOff",
+        "keyCode": "PLUGIN:jblav:DolbyAudioModeOff"
+      },
+      {
+        "name": "DolbyAudioModeToggle",
+        "keyCode": "PLUGIN:jblav:DolbyAudioModeToggle"
+      },
+      {
+        "name": "PartyModeOn",
+        "keyCode": "PLUGIN:jblav:PartyModeOn"
+      },
+      {
+        "name": "PartyModeOff",
+        "keyCode": "PLUGIN:jblav:PartyModeOff"
+      },
+      {
+        "name": "DrcOn",
+        "keyCode": "PLUGIN:jblav:DrcOn"
+      },
+      {
+        "name": "DrcOff",
+        "keyCode": "PLUGIN:jblav:DrcOff"
+      },
+      {
+        "name": "Reboot",
+        "keyCode": "PLUGIN:jblav:Reboot"
+      },
+      {
+        "name": "FactoryReset",
+        "keyCode": "PLUGIN:jblav:FactoryReset"
+      },
+      {
+        "name": "TraceDump",
+        "keyCode": "PLUGIN:jblav:TraceDump"
+      }
+    ]
+  }
+}

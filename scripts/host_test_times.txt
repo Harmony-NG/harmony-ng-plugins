@@ -105,3 +105,4 @@ kodi/test_fake_kodi.py:races 55
 kodi/test_fake_kodi.py:leaving 28
 kodi/test_fake_kodi.py:outages 57
 kodi/test_fake_kodi.py:retry 50
+jblav 60

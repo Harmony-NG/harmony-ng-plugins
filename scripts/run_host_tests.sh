@@ -406,6 +406,20 @@ EPSON=(-DHUB_API_PORT=18089 -DINVENTORY_MS=300 -DPOLL_MS=600 -DBURST_POLL_MS=250
 build_tv epson-projector epson_projector.c test_fake_epson.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
 build_tv epson-projector epson_projector.c test_fake_epson_web.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
 build_tv epson-projector epson_projector.c test_fake_epson_rules.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
+if mine jblav; then
+    echo "[*] jblav against a fake device"
+    mkdir -p /tmp/plugins
+    gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/jblav/src" -DHUB_API_PORT=26120 -DCONNECT_RETRY_MS=300 -DIDLE_CLOSE_MS=1500 -DCMD_WAIT_MS=2500 -DPAIR_WAIT_MS=1500 -DREPORT_GAP_MS=120 -DREPORT_SETTLE_MS=40 -DPOLL_MS=400 -DSEND_GAP_MS=100 -DCONNECT_GAP_MS=300 -DHEALTHY_MS=3000 -DHNG_TEST_WAKE_PORT=26122 "$ROOT/jblav/src/jblav.c" -o "$WORK/jblav"
+    gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/jblav/src" -DHUB_API_PORT=26121 -DHNG_TEST_WAKE_PORT=26122 "$ROOT/jblav/src/jblav.c" -o "$WORK/jblav_real"
+    for t in test_jblav.py test_limits.py; do
+        for m in "whole 0" "bytes 50"; do
+            rm -rf "$WORK/jblav_e2e" "$WORK/jblav_e2e"_*
+            FAKE_CHUNK="${m% *}" FAKE_TERMINATOR_DELAY_MS="${m#* }" PLUGINS_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 HNG_REAL_BIN="$WORK/jblav_real" \
+                timeout 600 python3 "$ROOT/jblav/tests/$t" "$WORK/jblav" "$WORK/jblav_e2e" || { echo "[!] jblav: $t failed ($m)"; exit 1; }
+        done
+    done
+fi
+
 if mine epson-projector:review; then
     echo "[*] epson-projector review points against a fake device"
     gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long"
