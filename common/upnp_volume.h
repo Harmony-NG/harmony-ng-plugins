@@ -15,6 +15,7 @@
 #ifndef HNG_UPNP_VOLUME_H
 #define HNG_UPNP_VOLUME_H
 
+#include <sys/mman.h>
 #include "plugin.h"
 
 #define UPNP_RENDERER "urn:schemas-upnp-org:device:MediaRenderer:1"
@@ -40,6 +41,8 @@ enum { UPNP_IDLE, UPNP_CONNECT, UPNP_ANSWER, UPNP_SEARCH };
 
 typedef struct { int port; char path[120]; } upnp_at_t; /* port 0: not known */
 
+#define UPNP_IN_CAP 10240
+
 typedef struct {
     int fd; /* for poll(): -1 when nothing runs */
     short events;
@@ -50,7 +53,7 @@ typedef struct {
     int code;              /* HTTP status */
     upnp_at_t at;          /* what upnp_find() found */
     int port;
-    char path[120], out[1100], in[10240];
+    char path[120], out[1100], *in;
     size_t out_len, in_len;
 } upnp_t;
 
@@ -67,11 +70,18 @@ PLG_FN uint64_t upnp_due(const upnp_t *u) {
     return u->stage != UPNP_IDLE ? u->deadline : UINT64_MAX;
 }
 
-PLG_FN void upnp_stop(upnp_t *u) {
+PLG_FN void upnp_close(upnp_t *u) {
     if (u->fd >= 0) close(u->fd);
     u->fd = -1;
     u->events = 0;
     u->stage = UPNP_IDLE;
+}
+
+PLG_FN void upnp_stop(upnp_t *u) {
+    upnp_close(u);
+    if (u->in) munmap(u->in, UPNP_IN_CAP);
+    u->in = NULL;
+    u->in_len = 0;
 }
 
 /* ---- Searching (SSDP) ---- */
@@ -134,14 +144,23 @@ PLG_FN void upnp_dial(upnp_t *u, int port) {
     sin.sin_family = AF_INET;
     sin.sin_port = htons((uint16_t)port);
     sin.sin_addr = u->ip;
-    upnp_stop(u);
+    upnp_close(u);
     u->port = port;
     u->stage = UPNP_CONNECT;
     u->events = POLLOUT;
     u->deadline = plg_mono_ms() + UPNP_CONNECT_MS;
+    if (!u->in) {
+        void *p = mmap(NULL, UPNP_IN_CAP, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p != MAP_FAILED) u->in = p;
+    }
     u->in_len = 0;
-    u->in[0] = '\0';
     u->code = 0;
+    if (!u->in) {
+        u->searched = 1;
+        u->deadline = 0;
+        return; /* upnp_step() ends it */
+    }
+    u->in[0] = '\0';
     u->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (u->fd < 0) return; /* upnp_step() ends it */
     fcntl(u->fd, F_SETFL, fcntl(u->fd, F_GETFL, 0) | O_NONBLOCK);
@@ -205,6 +224,7 @@ PLG_FN int upnp_ask(upnp_t *u, struct in_addr ip, const upnp_at_t *at, const cha
 /* The text of the first <tag> of the answer, -1 when it has no such number */
 PLG_FN int upnp_num(const upnp_t *u, const char *tag) {
     char open[48];
+    if (!u->in) return -1;
     snprintf(open, sizeof(open), "<%s>", tag);
     const char *p = strstr(u->in, open);
     if (!p) return -1;
@@ -218,6 +238,7 @@ PLG_FN int upnp_num(const upnp_t *u, const char *tag) {
 /* controlURL of the volume service in a description. It may be a path or a whole address, of
  * which the device's own word for its address does not count. */
 PLG_FN int upnp_parse(upnp_t *u) {
+    if (!u->in) return 0;
     const char *s = strstr(u->in, UPNP_SERVICE "<"), *end = s ? strstr(s, "</service>") : NULL;
     const char *c = s ? strstr(s, "<controlURL>") : NULL;
     if (!c || (end && c > end)) return 0;
@@ -240,7 +261,7 @@ PLG_FN int upnp_parse(upnp_t *u) {
 
 PLG_FN int upnp_end(upnp_t *u, int how) {
     int finding = u->finding;
-    upnp_stop(u);
+    upnp_close(u);
     if (!finding) return how;
     if (how == UPNP_OK && upnp_parse(u)) return UPNP_OK;
     if (u->searched) return UPNP_GONE;
@@ -256,6 +277,7 @@ PLG_FN int upnp_end(upnp_t *u, int how) {
 
 /* The answer is complete: Content-Length is reached. Without one it ends with the connection. */
 PLG_FN int upnp_whole(const upnp_t *u) {
+    if (!u->in) return 0;
     const char *b = strstr(u->in, "\r\n\r\n");
     for (const char *p = u->in; b && p < b; p++) {
         if (*p == '\n' && plg_prefix(p + 1, "content-length:")) return u->in_len - (size_t)(b + 4 - u->in) >= strtoul(p + 16, NULL, 10); /* no sum: it could wrap */
@@ -291,10 +313,11 @@ PLG_FN int upnp_step(upnp_t *u, short revents) {
         u->deadline = plg_mono_ms() + UPNP_ANSWER_MS;
         return 0;
     }
-    ssize_t n = recv(u->fd, u->in + u->in_len, sizeof(u->in) - 1 - u->in_len, 0);
+    if (!u->in) return upnp_end(u, UPNP_GONE);
+    ssize_t n = recv(u->fd, u->in + u->in_len, UPNP_IN_CAP - 1 - u->in_len, 0);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return 0;
     if (n > 0) u->in[u->in_len += (size_t)n] = '\0';
-    if (n > 0 && u->in_len < sizeof(u->in) - 1 && !upnp_whole(u)) return 0;
+    if (n > 0 && u->in_len < UPNP_IN_CAP - 1 && !upnp_whole(u)) return 0;
     const char *sp = strchr(u->in, ' ');
     if (strncmp(u->in, "HTTP/", 5) != 0 || !sp) return upnp_end(u, UPNP_GONE);
     u->code = atoi(sp + 1);

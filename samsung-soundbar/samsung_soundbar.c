@@ -589,8 +589,9 @@ static void find_step(const short *revents, short desc) {
     }
     if (s_find.stage == FIND_LOOK) {
         if (upnp_busy(&s_desc)) {
-            if (!upnp_step(&s_desc, desc)) return;
-            const char *p = strstr(s_desc.in, "<modelName>");
+            int how = upnp_step(&s_desc, desc);
+            if (!how) return;
+            const char *p = how == UPNP_OK && s_desc.in ? strstr(s_desc.in, "<modelName>") : NULL;
             char model[32] = "";
             if (p) snprintf(model, sizeof(model), "%.*s", (int)strcspn(p + 11, "<"), p + 11);
             for (int i = 0; i < s_find.i; i++) if (s_find.dev[i].ip.s_addr == s_find.dev[s_find.i].ip.s_addr && s_find.dev[i].model[0]) model[0] = '\0';
@@ -824,6 +825,7 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < N_BARS; i++) bar_close(&s_bars[i]), lookup_stop(&s_bars[i].name);
     if (s_inv.fd >= 0) close(s_inv.fd);
+    upnp_stop(&s_upnp);
     upnp_stop(&s_desc);
     ipc_stop(&s_ipc);
     close(fd);
