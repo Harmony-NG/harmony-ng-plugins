@@ -515,8 +515,14 @@ try:
                 return d
         return None
 
+    sr = setup_ava('get_config', {})
+    check('setup get_config returns prompt', sr and sr['ok'])
+    sr = setup_ava('unknown_action', {})
+    check('setup unknown action rejected before host check', sr and not sr['ok'] and 'unknown' in sr.get('reason', ''))
     sr = setup_ava('test_connection', {'host': '127.0.0.1', 'port': port})
     check('setup test_connection returns node.info', sr and sr['ok'] and 'FakePS5' in sr['data']['message'])
+    sr = setup_ava('test_connection', {'host': '127.0.0.1', 'port': 99999})
+    check('setup test_connection rejects invalid port', sr and not sr['ok'])
     sr = setup_ava('list_apps', {'host': '127.0.0.1', 'port': port})
     check('setup list_apps returns installed PPSA titles', sr and sr['ok'] and 'PPSA01234' in sr['data']['message'])
 
