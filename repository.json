@@ -474,6 +474,49 @@
       }
     },
     {
+      "id": "hdfury",
+      "name": "HDFury",
+      "version": "0.1.2",
+      "min_harmony_version": "4.1.0",
+      "author": "Meir Miyara",
+      "description": "Control the HDFury VRRooM over the local network.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/hdfury",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/hdfury-v0.1.2/hdfury-plugin-v4-time64.tar.gz",
+      "sha256": "88588f41ed024f7d309deaa7230c6af256216010f849294401fba5bca8c6aa2f",
+      "platform": "v4-time64",
+      "unpacked_bytes": 73135,
+      "next": [
+        {
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/hdfury-v0.1.2/hdfury-plugin-linux-arm64.tar.gz",
+          "sha256": "5744a2bf42d6be9cb0c64263a69731f2e916b3a7e6c87d703b4ffce076504ee6",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 159113
+        },
+        {
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/hdfury-v0.1.2/hdfury-plugin-linux-armhf.tar.gz",
+          "sha256": "3a014d91408c8e9c8afb84a782b4eadd36bf2a55e5a859618697595f47599333",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 142353
+        },
+        {
+          "version": "0.1.2",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/hdfury-v0.1.2/hdfury-plugin-linux-x86_64.tar.gz",
+          "sha256": "ae04909170dfa6af728ee19339bcf8d8fe6a76f339b4d75f13003cd496f54524",
+          "min_harmony_version": "4.1.0",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 146874
+        }
+      ],
+      "device_definition": {
+        "device_type": "hdfury",
+        "display_name": "HDFury"
+      }
+    },
+    {
       "id": "hdmi-cec",
       "name": "HDMI-CEC",
       "version": "0.1.0",
