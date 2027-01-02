@@ -1116,7 +1116,8 @@ static void inv_read(void) {
         return;
     }
     inv_start(s_inv);
-    s_inv_next = s_inv->next + (plg_event_on("config_changed") ? 9 * INVENTORY_MS : 0); /* seldom: an event can get lost */
+    if (plg_event_on("config_changed")) s_inv->next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    s_inv_next = s_inv->next;
     if (s_inv->fd < 0) { free(s_new); s_new = NULL; free(s_inv); s_inv = NULL; }
 }
 
@@ -1443,10 +1444,13 @@ int main(int argc, char **argv) {
         if (pr > 0 && (pfd[0].revents & POLLIN) && plg_recv(fd, buf, sizeof(buf), 0) > 0) handle(fd, buf);
         input_step();
         register_step();
-        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) {
-            inv_done();
-            free(s_inv);
-            s_inv = NULL;
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                if (s_inv_next) s_inv_next = s_inv->next;
+                free(s_new); s_new = NULL;
+                free(s_inv); s_inv = NULL;
+            }
         }
         live_step();
         if (reports && plg_mono_ms() >= report_at()) report(fd);
