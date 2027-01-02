@@ -190,7 +190,7 @@ def main():
                 rid = hub.send('PowerOff')
                 rep = hub.reply(rid)
                 check('command after unknown command succeeds', rep and rep.get('ok') is True)
-                for bad in [b'', b'{', b'null', b'\0\xff', b'{"command":', b'{"command":"x"*99}', b'{' * 4000]:
+                for bad in [b'', b'{', b'null', b'\0\xff', b'{"command":', b'{"command":"' + b'x' * 99 + b'"}', b'{' * 4000]:
                     hub.send_raw(bad)
                     time.sleep(0.03)
                 check('survives broken messages', hub.running())

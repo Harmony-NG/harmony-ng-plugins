@@ -7,9 +7,12 @@
  *     GET http://127.0.0.1:<HUB_API_PORT>/api/status without blocking poll().
  *   - Reads device configs from GET /api/inventory on startup and config_changed.
  *
- * Because the Hub's MQTT IPC is currently publish-only (no subscribe-forward IPC yet), state
- * reports mark devices "assumed": true and "power": "unknown", exposing last-sent level,
- * color_temp, and hue (0..1) while the Hub's MQTT client is connected. */
+ * State reporting adapts automatically:
+ *   - With plugin_mqtt_subscribe (Harmony-NG PR #1502+): subscribes to <base_topic>/<friendly_name>
+ *     and <base_topic>/bridge/state (up to 48 subscriptions) and reports confirmed live state.
+ *   - Without plugin_mqtt_subscribe (Harmony-NG 4.9.0 publish-only IPC): marks devices
+ *     "assumed": true and "power": "unknown", exposing last-sent level, color_temp, and hue (0..1)
+ *     while the Hub's MQTT client is connected. */
 #include "plugin.h"
 #include "events.h"
 #include "hub_devices.h"
@@ -99,16 +102,18 @@ typedef struct {
     uint64_t deadline;
     char buf[STATUS_BODY_MAX + 512];
     size_t len;
+    uint32_t gen;
 } hub_status_t;
 
 typedef struct {
     int active;
     uint64_t deadline;
-    int sent_probe;
+    uint32_t start_gen;
 } pair_state_t;
 
 static int s_hub_fd = -1;
 static inv_t s_inv = { .fd = -1 };
+static int s_inv_again = 0;
 static z2m_dev_t s_devs[MAX_DEVICES];
 static int s_ndevs = 0;
 static int s_seen_mask[MAX_DEVICES];
@@ -122,6 +127,8 @@ static hub_status_t s_status = { .fd = -1 };
 static pair_state_t s_pair;
 static char s_active_subs[MAX_SUBS][TOPIC_MAX + 1];
 static int s_nsub = 0;
+static int s_sub_dirty = 0;
+static uint64_t s_sub_retry_at = 0;
 static bridge_state_t s_bridges[MAX_DEVICES];
 static int s_nbridges = 0;
 static char s_rx_payload[IPC_DGRAM_MAX];
@@ -526,7 +533,7 @@ static int clean_base_topic(const char *in, char *out, size_t out_sz) {
     size_t len = strlen(in);
     while (len > 0 && in[len - 1] == '/') len--;
     if (len == 0 || len >= out_sz) return -1;
-    memcpy(out, in, len);
+    memmove(out, in, len);
     out[len] = '\0';
     return topic_segment_chars_ok(out) ? 0 : -1;
 }
@@ -619,6 +626,17 @@ static int read_cfg(const char *obj, const z2m_cfg_t *fallback, z2m_cfg_t *out, 
 
 /* ---- Hub /api/status (MQTT connection check) ---- */
 
+static void reset_sub_state(void) {
+    send_unsub_all();
+    s_sub_dirty = 0;
+    s_sub_retry_at = 0;
+    for (int i = 0; i < s_ndevs; i++) {
+        s_devs[i].confirmed = 0;
+        s_devs[i].has_power = 0;
+    }
+    s_nbridges = 0;
+}
+
 static void parse_status_response(const char *raw, size_t len) {
     (void)len;
     if (strncmp(raw, "HTTP/", 5) != 0) return;
@@ -636,19 +654,19 @@ static void parse_status_response(const char *raw, size_t len) {
 
     const char *mqtt = json_field(body, "mqtt");
     s_status.known = 1;
+    s_status.gen++;
     s_status.updated_at = plg_mono_ms();
     if (!mqtt || *mqtt != '{') {
         s_status.has_mqtt = 0;
         s_status.v2 = 0;
         s_status.connected = 0;
         s_status.base_topic[0] = '\0';
-        if (prev_sub != new_sub) {
-            if (!new_sub) s_nsub = 0;
-            s_dirty = 1;
-        }
+        if (prev_sub != new_sub) s_dirty = 1;
+        if (prev_sub || s_nsub > 0 || s_nbridges > 0) reset_sub_state();
         return;
     }
     int v2 = 0, conn = 0;
+    int prev_conn = s_status.connected;
     int prev_ok = s_status.has_mqtt && s_status.v2 && s_status.connected;
     char prev_base[BASE_MAX];
     snprintf(prev_base, sizeof(prev_base), "%s", s_status.base_topic);
@@ -664,15 +682,11 @@ static void parse_status_response(const char *raw, size_t len) {
     }
     int now_ok = s_status.has_mqtt && s_status.v2 && s_status.connected;
     if (now_ok != prev_ok || prev_sub != new_sub) s_dirty = 1;
-    if (new_sub && (prev_sub != new_sub || strcmp(prev_base, s_status.base_topic) != 0)) {
+    if (new_sub && (prev_sub != new_sub || strcmp(prev_base, s_status.base_topic) != 0 ||
+                    (!prev_conn && s_status.connected) || s_sub_dirty)) {
         sync_subscriptions();
     } else if (!new_sub && prev_sub) {
-        s_nsub = 0;
-        for (int i = 0; i < s_ndevs; i++) {
-            s_devs[i].confirmed = 0;
-            s_devs[i].has_power = 0;
-        }
-        s_nbridges = 0;
+        reset_sub_state();
     }
 }
 
@@ -726,16 +740,19 @@ static void status_step(short revents) {
         over = 1;
     }
     if (!over) {
+        int eof = 0;
         while (s_status.len + 1 < sizeof(s_status.buf)) {
             ssize_t r = recv(s_status.fd, s_status.buf + s_status.len,
                              sizeof(s_status.buf) - 1 - s_status.len, 0);
             if (r < 0 && errno == EINTR) continue;
             if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
-            if (r <= 0) break;
+            if (r == 0) { eof = 1; break; }
+            if (r < 0) break;
             s_status.len += (size_t)r;
         }
         s_status.buf[s_status.len] = '\0';
-        if (s_status.len > 0) parse_status_response(s_status.buf, s_status.len);
+        if (eof && s_status.len > 0 && s_status.len + 1 < sizeof(s_status.buf))
+            parse_status_response(s_status.buf, s_status.len);
     }
     status_close();
     if (!s_status.known) s_status.next_poll = now + 3000;
@@ -771,7 +788,9 @@ static void status_probe_sync(int timeout_ms) {
 static void pair_finish(void) {
     if (!s_pair.active) return;
     s_pair.active = 0;
-    if (s_status.known && s_status.has_mqtt && s_status.v2 && s_status.connected) {
+    if (s_status.gen == s_pair.start_gen) {
+        plg_status(ID, 0, "start_pair", "error", "Could not read Hub MQTT status", "");
+    } else if (s_status.known && s_status.has_mqtt && s_status.v2 && s_status.connected) {
         plg_status(ID, 1, "start_pair", "done", "Hub MQTT is connected and ready", "");
     } else if (s_status.known && (!s_status.has_mqtt || !s_status.v2)) {
         plg_status(ID, 0, "start_pair", "error",
@@ -797,6 +816,15 @@ static z2m_dev_t *find_dev(const char *id) {
 static z2m_dev_t *alloc_dev(const char *id) {
     z2m_dev_t *d = find_dev(id);
     if (d) return d;
+    for (int i = 0; i < s_ndevs; i++) {
+        if (!s_devs[i].used) {
+            d = &s_devs[i];
+            memset(d, 0, sizeof(*d));
+            d->used = 1;
+            snprintf(d->id, sizeof(d->id), "%s", id);
+            return d;
+        }
+    }
     if (s_ndevs < MAX_DEVICES) {
         d = &s_devs[s_ndevs++];
         memset(d, 0, sizeof(*d));
@@ -851,9 +879,30 @@ static void on_inv_device(const char *dev, const char *cfg) {
 }
 
 static void inv_begin(void) {
-    if (s_inv.fd >= 0) return;
+    if (s_inv.fd >= 0) {
+        s_inv_again = 1;
+        return;
+    }
     memset(s_seen_mask, 0, sizeof(s_seen_mask));
     inv_start(&s_inv);
+}
+
+static void prune_bridges(void) {
+    for (int i = 0; i < s_nbridges; ) {
+        int used = 0;
+        for (int j = 0; j < s_ndevs; j++) {
+            if (s_devs[j].used && s_devs[j].report &&
+                strcmp(s_devs[j].cfg.base_topic, s_bridges[i].base_topic) == 0) {
+                used = 1;
+                break;
+            }
+        }
+        if (!used) {
+            if (i != --s_nbridges) s_bridges[i] = s_bridges[s_nbridges];
+        } else {
+            i++;
+        }
+    }
 }
 
 static void inv_finish(void) {
@@ -865,6 +914,7 @@ static void inv_finish(void) {
             s_dirty = 1;
         }
     }
+    prune_bridges();
     if (s_status.has_sub_ipc) sync_subscriptions();
     s_dirty = 1;
 }
@@ -949,14 +999,19 @@ static void sync_subscriptions(void) {
         if (n > 0 && n <= TOPIC_MAX) add_desired_topic(desired, &nd, t);
     }
 
+    int failed = 0;
     for (int i = 0; i < s_nsub; ) {
         int keep = 0;
         for (int j = 0; j < nd; j++) {
             if (strcmp(s_active_subs[i], desired[j]) == 0) { keep = 1; break; }
         }
         if (!keep) {
-            (void)send_sub_ipc("mqtt_unsubscribe", s_active_subs[i]);
-            if (i != --s_nsub) memcpy(s_active_subs[i], s_active_subs[s_nsub], sizeof(s_active_subs[0]));
+            if (send_sub_ipc("mqtt_unsubscribe", s_active_subs[i]) == 0) {
+                if (i != --s_nsub) memcpy(s_active_subs[i], s_active_subs[s_nsub], sizeof(s_active_subs[0]));
+            } else {
+                failed = 1;
+                i++;
+            }
         } else {
             i++;
         }
@@ -967,10 +1022,17 @@ static void sync_subscriptions(void) {
         for (int i = 0; i < s_nsub; i++) {
             if (strcmp(s_active_subs[i], desired[j]) == 0) { have = 1; break; }
         }
-        if (!have && send_sub_ipc("mqtt_subscribe", desired[j]) == 0) {
-            memcpy(s_active_subs[s_nsub++], desired[j], sizeof(s_active_subs[0]));
+        if (!have) {
+            if (send_sub_ipc("mqtt_subscribe", desired[j]) == 0) {
+                memcpy(s_active_subs[s_nsub++], desired[j], sizeof(s_active_subs[0]));
+            } else {
+                failed = 1;
+            }
         }
     }
+    s_sub_dirty = failed;
+    s_sub_retry_at = failed ? plg_mono_ms() + 5000 : 0;
+    prune_bridges();
 }
 
 static void handle_bridge_payload(const char *base_topic, const char *payload) {
@@ -1290,7 +1352,12 @@ static int build_payload(const z2m_dev_t *d, const z2m_cfg_t *cfg, const char *b
         }
         long pct = m->value;
         long jv = 0;
-        if (json_field_long(buf, "value", &jv) == 1) pct = jv;
+        int vrc = json_field_long(buf, "value", &jv);
+        if (vrc < 0) {
+            if (err) snprintf(err, err_sz, "Invalid brightness value");
+            return -1;
+        }
+        if (vrc == 1) pct = jv;
         pct = clamp_long(pct, 0, 100);
         int bri = pct_to_bri((int)pct);
         if (bri == 0) {
@@ -1476,13 +1543,12 @@ static void handle_datagram(const char *buf) {
     if (plg_streq(m.action, "start_pair")) {
         s_pair.active = 1;
         s_pair.deadline = plg_mono_ms() + PAIR_TIMEOUT_MS;
-        s_pair.sent_probe = 0;
+        s_pair.start_gen = s_status.gen;
         status_close();
         status_start();
         if (s_status.fd < 0) {
             pair_finish();
         } else {
-            s_pair.sent_probe = 1;
             schedule_due(s_pair.deadline);
         }
         return;
@@ -1556,7 +1622,7 @@ static void handle_datagram(const char *buf) {
         return;
     }
 
-    if (d != &scratch) apply_pending_state(d, &ps);
+    if (d != &scratch && !s_status.has_sub_ipc) apply_pending_state(d, &ps);
     plg_reply(s_hub_fd, &m, 1, "");
 }
 
@@ -1574,9 +1640,11 @@ int main(int argc, char **argv) {
 
         if (s_inv.fd < 0 && now >= s_inv.next) inv_begin();
         if (s_status.fd < 0 && now >= s_status.next_poll) status_start();
+        if (s_status.has_sub_ipc && s_sub_dirty && now >= s_sub_retry_at) sync_subscriptions();
         if (s_inv.fd >= 0) schedule_due(s_inv.deadline);
         if (s_status.fd >= 0) schedule_due(s_status.deadline);
         if (s_pair.active) schedule_due(s_pair.deadline);
+        if (s_status.has_sub_ipc && s_sub_dirty) schedule_due(s_sub_retry_at);
         if (s_listed) {
             if (s_dirty) {
                 uint64_t at = s_last_report ? s_last_report + REPORT_GAP_MS : now;
@@ -1615,6 +1683,10 @@ int main(int argc, char **argv) {
             if (inv_step(&s_inv, pfds[inv_idx].revents, on_inv_device)) inv_finish();
         } else if (s_inv.fd >= 0 && plg_mono_ms() >= s_inv.deadline) {
             if (inv_step(&s_inv, 0, on_inv_device)) inv_finish();
+        }
+        if (s_inv.fd < 0 && s_inv_again) {
+            s_inv_again = 0;
+            inv_begin();
         }
 
         if (st_idx >= 0) {

@@ -49,8 +49,8 @@ Topics exceeding 255 bytes, payloads exceeding 2048 bytes, or topics colliding w
 
 ## State Reporting & Limits
 
-- **With `plugin_mqtt_subscribe` (Harmony-NG PR #1502+):** The plugin subscribes through the Hub's MQTT connection to `<base_topic>/<friendly_name>` and `<base_topic>/bridge/state` (deduplicated per base topic, up to 48 total subscriptions) and listens for forwarded `mqtt_message` events. Confirmed devices report live `available` (tied to `mqtt.connected` and `bridge/state`), `power` (`on`/`off`/`unknown`), `level`, `color_temp`, and `hue` without `"assumed": true`. Subscriptions are updated on `config_changed` and cleaned up on shutdown (`mqtt_unsubscribe_all`).
-- **Without `plugin_mqtt_subscribe` (Harmony-NG 4.9.0 publish-only IPC):** The plugin falls back automatically to reporting up to **32** devices with:
+- **With `plugin_mqtt_subscribe` (Harmony-NG PR #1502+):** The plugin tracks up to **32** devices, subscribes through the Hub's MQTT connection to `<base_topic>/<friendly_name>` and `<base_topic>/bridge/state` (deduplicated per base topic, up to 48 total subscriptions), and listens for forwarded `mqtt_message` events. Confirmed devices report live `available` (tied to `mqtt.connected` and `bridge/state`), `power` (`on`/`off`/`unknown`), `level`, `color_temp`, and `hue` without `"assumed": true`. Subscriptions are updated on `config_changed` and cleaned up on shutdown (`mqtt_unsubscribe_all`).
+- **Without `plugin_mqtt_subscribe` (Harmony-NG 4.9.0 publish-only IPC):** The plugin falls back automatically (also up to **32** devices) with:
   - `available`: `true` when the Hub reports `mqtt.connected: true` and `mqtt.v2: true`, else `false`.
   - `assumed`: `true`
   - `power`: `"unknown"` (so the activity engine never relies on unconfirmed power state)
