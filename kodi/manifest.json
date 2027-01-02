@@ -1,0 +1,64 @@
+{
+  "id": "kodi",
+  "name": "Kodi",
+  "version": "0.1.7",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.0.1",
+  "author": "Harmony-NG Community",
+  "description": "Controls Kodi over the network (JSON-RPC over WebSocket). Live status for power, volume, mute, play status (playing, paused or idle), title, artist, album and position.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/kodi",
+  "entrypoint": "bin/kodi",
+  "events": ["config_changed", "command_sent"],
+  "requires_libs": [
+    "libbearssl.so.0"
+  ],
+  "files": [
+    "manifest.json",
+    "bin/kodi"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": false,
+    "timeout_s": 15,
+    "title": "Check the connection",
+    "button_label": "Check connection",
+    "description": "The Hub connects to Kodi and reads its state.",
+    "instructions": "In Kodi, turn on Settings > Services > Control > Allow remote control from applications on other systems. Save the device with Kodi's address first, then press Check connection."
+  },
+  "device_definition": {
+    "device_type": "kodi",
+    "display_name": "Kodi",
+    "config_fields": [
+      { "key": "host", "label": "Kodi's IP address or host name", "type": "string", "placeholder": "192.168.1.50" },
+      { "key": "port", "label": "WebSocket port (not the web server's 8080)", "type": "number", "default": 9090 }
+    ],
+    "default_commands": [
+      { "name": "DirectionUp", "keyCode": "PLUGIN:kodi:DirectionUp" },
+      { "name": "DirectionDown", "keyCode": "PLUGIN:kodi:DirectionDown" },
+      { "name": "DirectionLeft", "keyCode": "PLUGIN:kodi:DirectionLeft" },
+      { "name": "DirectionRight", "keyCode": "PLUGIN:kodi:DirectionRight" },
+      { "name": "Select", "keyCode": "PLUGIN:kodi:Select" },
+      { "name": "Back", "keyCode": "PLUGIN:kodi:Back" },
+      { "name": "Home", "keyCode": "PLUGIN:kodi:Home" },
+      { "name": "Info", "keyCode": "PLUGIN:kodi:Info" },
+      { "name": "Menu", "keyCode": "PLUGIN:kodi:Menu" },
+      { "name": "PlayPause", "keyCode": "PLUGIN:kodi:PlayPause" },
+      { "name": "Stop", "keyCode": "PLUGIN:kodi:Stop" },
+      { "name": "NextTrack", "keyCode": "PLUGIN:kodi:NextTrack" },
+      { "name": "PreviousTrack", "keyCode": "PLUGIN:kodi:PreviousTrack" },
+      { "name": "FastForward", "keyCode": "PLUGIN:kodi:FastForward" },
+      { "name": "Rewind", "keyCode": "PLUGIN:kodi:Rewind" },
+      { "name": "Subtitles", "keyCode": "PLUGIN:kodi:Subtitles" },
+      { "name": "OSD", "keyCode": "PLUGIN:kodi:OSD" },
+      { "name": "Fullscreen", "keyCode": "PLUGIN:kodi:Fullscreen" },
+      { "name": "VolumeUp", "keyCode": "PLUGIN:kodi:VolumeUp" },
+      { "name": "VolumeDown", "keyCode": "PLUGIN:kodi:VolumeDown" },
+      { "name": "Mute", "keyCode": "PLUGIN:kodi:Mute" },
+      { "name": "UpdateLibrary", "keyCode": "PLUGIN:kodi:UpdateLibrary" }
+    ],
+    "optional_commands": [
+      { "name": "Refresh", "keyCode": "PLUGIN:kodi:Refresh" }
+    ]
+  }
+}
