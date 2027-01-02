@@ -422,7 +422,30 @@ def free_port():
 port = free_port()
 srv = FakeAvaServer(port)
 
-p = Plugin(BIN, WORK, 'ps5-ava')
+import http.server
+os.makedirs(WORK, exist_ok=True)
+hub_path = os.path.join(WORK, 'hub.sock')
+if os.path.exists(hub_path):
+    os.unlink(hub_path)
+hub_rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+hub_rx.bind(hub_path)
+p = Plugin(BIN, WORK, 'ps5-ava', {'HARMONY_EVENTS': 'config_changed', 'HARMONY_HUB_SOCKET': hub_path})
+hub_devices = []
+
+
+class HubAva(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        out = json.dumps({'devices': hub_devices}).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', 18093), HubAva).serve_forever, daemon=True).start()
 try:
     # 1. Wrong 6-digit code fails cleanly
     p.clear_status()
@@ -478,7 +501,50 @@ try:
     st = p.status()
     check('already paired start_pair returns done', st and st.get('ok') and st.get('stage') == 'done')
 
-    # 5. Server identity mismatch must abort BEFORE sending Hs3
+    # 5. Setup RPC: test_connection and list_apps
+    def setup_ava(action, params):
+        rid = 'sa-' + action
+        msg = {'plugin_id': 'ps5-ava', 'command': 'setup', 'action': action, 'request_id': rid, 'params': params}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(json.dumps(msg).encode(), p.sock)
+        end = time.time() + 4.0
+        while time.time() < end:
+            hub_rx.settimeout(max(0.05, end - time.time()))
+            d = json.loads(hub_rx.recv(8192))
+            if d.get('id') == rid:
+                return d
+        return None
+
+    sr = setup_ava('get_config', {})
+    check('setup get_config returns prompt', sr and sr['ok'])
+    sr = setup_ava('unknown_action', {})
+    check('setup unknown action rejected before host check', sr and not sr['ok'] and 'unknown' in sr.get('reason', ''))
+    sr = setup_ava('test_connection', {'host': '127.0.0.1', 'port': port})
+    check('setup test_connection returns node.info', sr and sr['ok'] and 'FakePS5' in sr['data']['message'])
+    sr = setup_ava('test_connection', {'host': '127.0.0.1', 'port': 99999})
+    check('setup test_connection rejects invalid port', sr and not sr['ok'])
+    sr = setup_ava('list_apps', {'host': '127.0.0.1', 'port': port})
+    check('setup list_apps returns installed PPSA titles', sr and sr['ok'] and 'PPSA01234' in sr['data']['message'])
+
+    # 6. State reporting: reports power=on and foreground app PPSA01234
+    hub_devices.append({'id': '9', 'name': 'PS5', 'plugin': 'ps5-ava', 'stateSource': 'plugin',
+                        'config': {'host': '127.0.0.1', 'port': port}})
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.sendto(json.dumps({'event': 'config_changed', 'data': {'files': ['devices']}}).encode(), p.sock)
+    got_state = None
+    end = time.time() + 4.0
+    while time.time() < end and not got_state:
+        hub_rx.settimeout(max(0.05, end - time.time()))
+        try:
+            d = json.loads(hub_rx.recv(8192))
+            if 'states' in d and d['states']:
+                got_state = d['states'][0]
+        except socket.timeout:
+            break
+    check('state report includes power=on and app=PPSA01234',
+          got_state and got_state['available'] is True and got_state['power'] == 'on' and got_state['app'] == 'PPSA01234')
+
+    # 7. Server identity mismatch must abort BEFORE sending Hs3
     p.send('Disconnect', host='127.0.0.1', port=port)
     time.sleep(0.1)
     rogue_port = free_port()
