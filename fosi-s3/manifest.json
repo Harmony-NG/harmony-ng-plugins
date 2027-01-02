@@ -1,0 +1,71 @@
+{
+  "id": "fosi-s3",
+  "name": "Fosi Audio S3",
+  "version": "0.1.0",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.0.0",
+  "author": "Harmony-NG Community",
+  "description": "Fosi Audio S3 streamer over its local HTTPS API: wake/stop power, volume with held-key stepping and ceiling, mute, state-aware playback controls, direct and dynamic inputs, Analog/Optical output switching, display brightness, and live event-queue state with Now Playing metadata.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/fosi-s3",
+  "entrypoint": "bin/fosi_s3",
+  "files": [
+    "manifest.json",
+    "bin/fosi_s3"
+  ],
+  "requires_libs": [
+    "libbearssl.so.0"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 10,
+    "title": "Check the Fosi Audio S3",
+    "button_label": "Check",
+    "host_label": "Fosi Audio S3 IP Address",
+    "instructions": "Enter the Fosi Audio S3's IP address on your local network, then press Check."
+  },
+  "device_definition": {
+    "device_type": "fosis3",
+    "display_name": "Fosi Audio S3 Streamer",
+    "config_fields": [
+      { "key": "host", "label": "IP Address", "type": "string", "placeholder": "192.168.1.75" },
+      { "key": "port", "label": "HTTPS Port", "type": "number", "default": 443 },
+      { "key": "max_volume", "label": "Maximum volume (100: no limit)", "type": "number", "default": 100 },
+      { "key": "volume_step", "label": "Volume step per press", "type": "number", "default": 2 },
+      { "key": "hold_step", "label": "Volume step per repeat while held", "type": "number", "default": 2 },
+      { "key": "wake_input", "label": "Wake input for PowerOn (optical, hdmi, line, bluetooth)", "type": "string", "default": "optical" }
+    ],
+    "default_commands": [
+      { "name": "PowerOn", "keyCode": "PLUGIN:fosi-s3:PowerOn" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:fosi-s3:PowerOff" },
+      { "name": "VolumeUp", "keyCode": "PLUGIN:fosi-s3:VolumeUp" },
+      { "name": "VolumeDown", "keyCode": "PLUGIN:fosi-s3:VolumeDown" },
+      { "name": "SetVolume", "keyCode": "PLUGIN:fosi-s3:SetVolume", "range": [0, 100] },
+      { "name": "MuteToggle", "keyCode": "PLUGIN:fosi-s3:MuteToggle" },
+      { "name": "MuteOn", "keyCode": "PLUGIN:fosi-s3:MuteOn" },
+      { "name": "MuteOff", "keyCode": "PLUGIN:fosi-s3:MuteOff" },
+      { "name": "PlayPause", "keyCode": "PLUGIN:fosi-s3:PlayPause" },
+      { "name": "Play", "keyCode": "PLUGIN:fosi-s3:Play" },
+      { "name": "Pause", "keyCode": "PLUGIN:fosi-s3:Pause" },
+      { "name": "Stop", "keyCode": "PLUGIN:fosi-s3:Stop" },
+      { "name": "Next", "keyCode": "PLUGIN:fosi-s3:Next" },
+      { "name": "Previous", "keyCode": "PLUGIN:fosi-s3:Previous" },
+      { "name": "InputHdmi", "keyCode": "PLUGIN:fosi-s3:InputHdmi" },
+      { "name": "InputOptical", "keyCode": "PLUGIN:fosi-s3:InputOptical" },
+      { "name": "InputLineIn", "keyCode": "PLUGIN:fosi-s3:InputLineIn" },
+      { "name": "InputBluetooth", "keyCode": "PLUGIN:fosi-s3:InputBluetooth" },
+      { "name": "InputSpotify", "keyCode": "PLUGIN:fosi-s3:InputSpotify" },
+      { "name": "InputAirPlay", "keyCode": "PLUGIN:fosi-s3:InputAirPlay" },
+      { "name": "InputGoogleCast", "keyCode": "PLUGIN:fosi-s3:InputGoogleCast" }
+    ],
+    "optional_commands": [
+      { "name": "InputTidal", "keyCode": "PLUGIN:fosi-s3:InputTidal" },
+      { "name": "InputRoon", "keyCode": "PLUGIN:fosi-s3:InputRoon" },
+      { "name": "InputUpnp", "keyCode": "PLUGIN:fosi-s3:InputUpnp" },
+      { "name": "OutputAnalog", "keyCode": "PLUGIN:fosi-s3:OutputAnalog" },
+      { "name": "OutputOptical", "keyCode": "PLUGIN:fosi-s3:OutputOptical" },
+      { "name": "SetBrightness", "keyCode": "PLUGIN:fosi-s3:SetBrightness", "range": [0, 100] }
+    ]
+  }
+}
