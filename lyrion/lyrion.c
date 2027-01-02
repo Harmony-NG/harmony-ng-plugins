@@ -347,7 +347,13 @@ static void do_connect(void) {
     s_in_chunks = 0;
     s_left = 0;
     if (!s_in) s_in = tmp_alloc(IN_CAP);
-    int found = s_in && plg_lookup(s_srv.host, s_ip, LOOKUP_MS) == 0;
+    if (!s_in) {
+        if (!s_said_away) printf("[-] " ID ": Out of memory\n");
+        s_said_away = 1;
+        lost("Out of memory");
+        return;
+    }
+    int found = plg_lookup(s_srv.host, s_ip, LOOKUP_MS) == 0;
     s_fd = found ? plg_tcp_connect(s_ip, s_srv.port, NET_TIMEOUT_MS) : -1;
     if (s_fd < 0 || post("[{\"channel\":\"/meta/handshake\",\"version\":\"1.0\",\"supportedConnectionTypes\":[\"streaming\"]}]") != 0) {
         char m[200];
@@ -664,6 +670,7 @@ static void take_messages(void) {
             return;
         }
         for (const char *o = item(s_in, NULL); o && s_fd >= 0; o = item(s_in, o)) on_message(o);
+        if (s_fd < 0) return;
         s_in[n] = next;
         while (s_in[n] == '\r' || s_in[n] == '\n') n++;
         s_in_n -= n;
@@ -1080,7 +1087,11 @@ int main(int argc, char **argv) {
     s_sock = fd;
     for (int i = 0; i < CALLS; i++) s_call[i].fd = -1;
     char *buf = tmp_alloc(8192);
-    if (!buf) return 1;
+    if (!buf) {
+        close(fd);
+        unlink(path);
+        return 1;
+    }
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
