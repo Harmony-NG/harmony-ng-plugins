@@ -27,7 +27,7 @@
       "version": 1,
       "title": "Configure Samsung Smart TV",
       "description": "Inspect model, pairing tokens, IP Control, UPnP volume, sound/picture mode, and cached installed apps.",
-      "init_action": "probe",
+      "init_action": "get_config",
       "sections": [
         {
           "title": "TV Settings & Diagnostics",
@@ -40,7 +40,7 @@
             { "key": "art_mode_off", "label": "The Frame: report Art Mode as off", "type": "boolean", "default": true }
           ],
           "actions": [
-            { "id": "probe", "label": "Inspect TV", "primary": true },
+            { "id": "probe", "label": "Inspect Cached State", "primary": true },
             { "id": "list_apps", "label": "List Cached Apps" },
             { "id": "apply_config", "label": "Apply Settings" }
           ]

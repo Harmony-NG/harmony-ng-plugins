@@ -130,6 +130,14 @@ static const char *tv_name(const char *host) {
     return name;
 }
 
+/* Read-only lookup of host in s_tvs without inserting or evicting any live slot. */
+static tv_t *tv_find(const char *host) {
+    for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) {
+        if (s_tvs[i].host[0] && plg_streq(s_tvs[i].host, host)) return &s_tvs[i];
+    }
+    return NULL;
+}
+
 /* What is known of the TV at host. More TVs than places: the one used longest ago makes room. */
 static tv_t *tv_of(const char *host) {
     tv_t *tv = &s_tvs[0];

@@ -526,6 +526,12 @@ static int answer_of(const watch_t *t) {
 }
 
 static void dial(watch_t *t) {
+    if (!t->buf) t->buf = tmp_alloc(4096);
+    if (!t->buf) {
+        poll_end(t, A_NOT_ASKED);
+        return;
+    }
+    t->buf[0] = '\0';
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family = AF_INET;
@@ -654,6 +660,8 @@ static void inv_device(const char *dev, const char *cfg) {
         plg_json_str(cfg, "art_mode_off", v, sizeof(v));
         e->art_off = !v[0] || plg_json_true(cfg, "art_mode_off");
     }
+    plg_json_str(dev, "stateSource", v, sizeof(v));
+    if (strcmp(v, "plugin") != 0) return;
     if (!s_new || s_nnew == MAX_DEVS) {
         static int warned;
         if (s_nnew == MAX_DEVS && !warned) { printf("[-] " ID ": more than %d devices configured, ignoring extras\n", MAX_DEVS); warned = 1; }
@@ -661,8 +669,6 @@ static void inv_device(const char *dev, const char *cfg) {
     }
     hdev_t *d = &s_new[s_nnew];
     memset(d, 0, sizeof(*d));
-    plg_json_str(dev, "stateSource", v, sizeof(v));
-    if (strcmp(v, "plugin") != 0) return;
     plg_json_str(dev, "id", d->id, sizeof(d->id));
     snprintf(d->host, sizeof(d->host), "%s", host);
     snprintf(d->links, sizeof(d->links), "%s", s_inv->links);
@@ -739,17 +745,25 @@ static uint64_t report_at(void) {
 }
 
 static void state_report(const hdev_t *d, const watch_t *t, hub_state_t *h);
-static void state_report_audio(const hdev_t *d, const watch_t *t, size_t keep_free);
+static void state_report_audio(const hdev_t *d, const watch_t *t, const hub_state_t *h, size_t prev_len, size_t keep_free);
 /* Every device each time; none left: an empty report, once */
 static void report(int fd) {
+    static int s_audio = -1;
+    static uint64_t s_audio_next;
+    uint64_t now = plg_mono_ms();
+    if (s_audio < 0 && now >= s_audio_next) {
+        s_audio = hub_capability("device_state_audio");
+        if (s_audio < 0) s_audio_next = plg_mono_ms() + 10000;
+    }
     for (int i = 0; i < s_ndev; i++) {
         const watch_t *t = watch_of(s_dev[i].host);
         if (!t) continue;
         hub_state_t h = {.id = s_dev[i].id, .available = t->available, .volume = -1, .muted = -1,
                          .power = t->power == PW_ON ? "on" : t->power == PW_OFF ? "off" : "unknown"};
         state_report(&s_dev[i], t, &h);
+        size_t at = s_states_len;
         hub_state_add(&h);
-        state_report_audio(&s_dev[i], t, (size_t)(s_ndev - 1 - i) * 560);
+        if (s_audio == 1) state_report_audio(&s_dev[i], t, &h, at, (size_t)(s_ndev - 1 - i) * 320);
     }
     errno = 0; /* hub_state_send() does not say whether the Hub took it */
     hub_state_send(fd, ID);
@@ -771,7 +785,7 @@ static void list_read(void) {
         return;
     }
     inv_start(s_inv);
-    if (plg_event_on("config_changed")) s_inv->next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    if (s_inv->fd >= 0 && plg_event_on("config_changed")) s_inv->next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
     s_inv_next = s_inv->next;
     if (s_inv->fd < 0) { tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL; tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; }
 }
@@ -971,63 +985,110 @@ static void on_event(const char *name, const char *buf) {
     }
 }
 
+static void setup_reply_checked(int fd, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(fd, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(fd, req_id, 0, "Setup reply too large", NULL);
+}
+
 static void handle_setup(const char *buf) {
-    char req_id[64], action[64];
+    char req_id[64], action[64], pobj[1024];
     plg_json_str(buf, "request_id", req_id, sizeof(req_id));
     plg_json_str(buf, "action", action, sizeof(action));
-    const char *params = plg_setup_params(buf);
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
     if (plg_streq(action, "get_config")) {
-        plg_setup_reply(s_sock, req_id, 1, NULL,
-                        "{\"message\":\"Enter TV address and options to inspect pairing, IP Control, UPnP, sound/picture mode, and cached apps.\"}");
+        setup_reply_checked(s_sock, req_id, 1, NULL,
+                            "{\"message\":\"Enter TV address and options to inspect cached pairing/state, IP Control, UPnP, sound/picture mode, and cached apps.\"}");
         return;
     }
-    char host[64] = "", mac[32] = "";
+    char host[256] = "", mac[32] = "";
     int port = 8002, ipc_port = 0, ip_ctrl = 1, art_off = 1;
-    if (params) {
-        plg_json_str(params, "host", host, sizeof(host));
-        plg_json_str(params, "mac", mac, sizeof(mac));
-        port = (int)plg_json_num(params, "port", 8002, 1, 65535);
-        ipc_port = (int)plg_json_num(params, "ip_control_port", 0, 0, 65535);
+    if (has_params) {
+        plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "mac", mac, sizeof(mac));
+        port = (int)plg_json_num(pobj, "port", 8002, 1, 65535);
+        ipc_port = (int)plg_json_num(pobj, "ip_control_port", 0, 0, 65535);
         char b[16] = "";
-        plg_json_str(params, "ip_control", b, sizeof(b));
+        plg_json_str(pobj, "ip_control", b, sizeof(b));
         if (strcmp(b, "false") == 0 || strcmp(b, "0") == 0) ip_ctrl = 0;
         b[0] = '\0';
-        plg_json_str(params, "art_mode_off", b, sizeof(b));
+        plg_json_str(pobj, "art_mode_off", b, sizeof(b));
         if (strcmp(b, "false") == 0 || strcmp(b, "0") == 0) art_off = 0;
     }
-    if (!plg_host_name_ok(host)) {
-        plg_setup_reply(s_sock, req_id, 0, "Enter a valid hostname or IP address", NULL);
+    size_t hlen = strlen(host);
+    if (hlen >= 64 || !plg_host_name_ok(host)) {
+        setup_reply_checked(s_sock, req_id, 0, "Enter a valid hostname or IP address", NULL);
         return;
+    }
+    char mac_norm[32] = "";
+    if (mac[0]) {
+        unsigned char mraw[6];
+        char mfmt[18];
+        if (wol_parse_mac(mac, mraw) != 0) {
+            setup_reply_checked(s_sock, req_id, 0, "Invalid MAC address", NULL);
+            return;
+        }
+        wol_format_mac(mraw, mfmt);
+        snprintf(mac_norm, sizeof(mac_norm), "%s", mfmt);
     }
     if (plg_streq(action, "list_apps")) {
         if (!plg_streq(s_list.host, host) || s_list.n <= 0) {
-            plg_setup_reply(s_sock, req_id, 1, NULL,
-                            "{\"message\":\"No installed app list cached for this TV yet. Connect or launch an app while the TV is on and paired.\"}");
+            setup_reply_checked(s_sock, req_id, 1, NULL,
+                                "{\"message\":\"No installed app list cached for this TV yet. Connect or launch an app while the TV is on and paired.\"}");
             return;
         }
-        char list[4096];
+        char *list = tmp_alloc(4096);
+        char *summary = tmp_alloc(4400);
+        char *esc = tmp_alloc(7600);
+        char *data = tmp_alloc(7900);
+        if (!list || !summary || !esc || !data) {
+            tmp_free(list, 4096); tmp_free(summary, 4400); tmp_free(esc, 7600); tmp_free(data, 7900);
+            setup_reply_checked(s_sock, req_id, 0, "Out of memory", NULL);
+            return;
+        }
+        list[0] = '\0';
         size_t pos = 0;
-        int count = 0;
-        for (int i = 0; i < s_list.n && pos + 80 < sizeof(list); i++) {
-            pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s: app:%s",
-                                    count ? "; " : "", s_list.app[i].name, s_list.app[i].id);
+        int count = 0, truncated = 0;
+        for (int i = 0; i < s_list.n; i++) {
+            int w = snprintf(list + pos, 4096 - pos, "%s%s: app:%s",
+                             count ? "; " : "", s_list.app[i].name, s_list.app[i].id);
+            if (w < 0 || (size_t)w >= 4096 - pos) {
+                list[pos] = '\0';
+                truncated = 1;
+                break;
+            }
+            pos += (size_t)w;
             count++;
         }
-        char summary[4400], esc[7600], data[7900];
-        snprintf(summary, sizeof(summary), "Cached apps (%d): %s", count, list);
-        plg_json_escape(summary, esc, sizeof(esc));
-        snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
-        plg_setup_reply(s_sock, req_id, 1, NULL, data);
+        snprintf(summary, 4400, "Cached apps (%d%s): %s", count, truncated ? ", truncated" : "", list);
+        tmp_free(list, 4096);
+        plg_json_escape(summary, esc, 7600);
+        tmp_free(summary, 4400);
+        snprintf(data, 7900, "{\"message\":\"%s\"}", esc);
+        tmp_free(esc, 7600);
+        setup_reply_checked(s_sock, req_id, 1, NULL, data);
+        tmp_free(data, 7900);
         return;
     }
-    if (plg_streq(action, "probe") || plg_streq(action, "apply_config")) {
-        tv_t *tv = tv_of(host);
+    int is_apply = plg_streq(action, "apply_config");
+    if (plg_streq(action, "probe") || is_apply) {
+        /* Read-only lookup so probing an arbitrary host never evicts a live s_tvs slot. */
+        tv_t local;
+        tv_t *tv = tv_find(host);
+        if (!tv) {
+            memset(&local, 0, sizeof(local));
+            memcpy(local.host, host, hlen + 1);
+            local.art_off = 1;
+            state_clear(&local);
+            caps_load(&local);
+            tv_setting(&local);
+            tv = &local;
+        }
         int use_ipc_port = ipc_port > 0 ? ipc_port : tv->port;
         char tbuf[128], ppath[200];
         path_for("token", host, ppath, sizeof(ppath));
         int has_ws_tok = plg_read_file(ppath, tbuf, sizeof(tbuf)) > 0;
         int has_ipc_tok = ipc_token(host, tbuf, sizeof(tbuf));
-        char msg[600], msg_esc[1200], h_esc[128], m_esc[64], data[2200];
+        char msg[600], msg_esc[1200], h_esc[256], m_esc[64], data[2400];
         snprintf(msg, sizeof(msg),
                  "Model: %s%s; WS token: %s; IP Control: %s (port %d, token %s); UPnP port: %d; "
                  "input: %s, app: %s, soundMode: %s, pictureMode: %s, vol: %d, muted: %d",
@@ -1044,25 +1105,33 @@ static void handle_setup(const char *buf) {
                  tv->upnp.port ? tv->st.muted : tv->st.ipc_muted);
         plg_json_escape(msg, msg_esc, sizeof(msg_esc));
         plg_json_escape(host, h_esc, sizeof(h_esc));
-        plg_json_escape(mac, m_esc, sizeof(m_esc));
+        plg_json_escape(mac_norm, m_esc, sizeof(m_esc));
         char port_kv[32] = "", port_val[32] = "";
         if (use_ipc_port > 0) {
             snprintf(port_val, sizeof(port_val), ",\"ip_control_port\":%d", use_ipc_port);
             snprintf(port_kv, sizeof(port_kv), ",\"ip_control_port\":%d", use_ipc_port);
         }
-        snprintf(data, sizeof(data),
-                 "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\","
-                 "\"ip_control\":%s%s,\"art_mode_off\":%s},"
-                 "\"device_config\":{\"host\":\"%s\",\"port\":%d,\"ip_control\":%s,\"art_mode_off\":%s%s%s%s%s}}",
-                 msg_esc, h_esc, port, m_esc,
-                 ip_ctrl ? "true" : "false", port_val, art_off ? "true" : "false",
-                 h_esc, port, ip_ctrl ? "true" : "false", art_off ? "true" : "false",
-                 m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "",
-                 port_kv);
-        plg_setup_reply(s_sock, req_id, 1, NULL, data);
+        if (is_apply) {
+            snprintf(data, sizeof(data),
+                     "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\","
+                     "\"ip_control\":%s%s,\"art_mode_off\":%s},"
+                     "\"device_config\":{\"host\":\"%s\",\"port\":%d,\"ip_control\":%s,\"art_mode_off\":%s%s%s%s%s}}",
+                     msg_esc, h_esc, port, m_esc,
+                     ip_ctrl ? "true" : "false", port_val, art_off ? "true" : "false",
+                     h_esc, port, ip_ctrl ? "true" : "false", art_off ? "true" : "false",
+                     m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "",
+                     port_kv);
+        } else {
+            snprintf(data, sizeof(data),
+                     "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\","
+                     "\"ip_control\":%s%s,\"art_mode_off\":%s}}",
+                     msg_esc, h_esc, port, m_esc,
+                     ip_ctrl ? "true" : "false", port_val, art_off ? "true" : "false");
+        }
+        setup_reply_checked(s_sock, req_id, 1, NULL, data);
         return;
     }
-    plg_setup_reply(s_sock, req_id, 0, "unknown setup action", NULL);
+    setup_reply_checked(s_sock, req_id, 0, "unknown setup action", NULL);
 }
 
 static void handle(const char *buf) {
@@ -1229,6 +1298,10 @@ static void take(const char *buf) {
         return;
     }
     plg_parse(buf, &m);
+    if (plg_streq(m.command, "setup")) {
+        handle_setup(buf);
+        return;
+    }
     if (m.host[0]) {
         if (plg_streq(m.action, "start_pair")) name_of(m.host)->fresh = 1; /* the user checks the address */
         wait = lookup_ip(name_of(m.host)) == 0;
