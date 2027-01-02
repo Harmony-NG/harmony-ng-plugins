@@ -22,7 +22,7 @@
     "schema": {
       "version": 1,
       "title": "Configure Apple TV (Companion Link)",
-      "description": "Inspect live pairing and Companion Link status (awake, screensaver, idle, or asleep), list built-in app aliases, and prepare device settings.",
+      "description": "Inspect live pairing and Companion Link status (awake, screensaver, idle, or asleep) and prepare device settings.",
       "init_action": "status",
       "sections": [
         {
