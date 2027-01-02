@@ -4,6 +4,8 @@ A working plugin to copy: `my_plugin.c` sends one HTTP POST per key to a device,
 kinds of command a plugin has (one-shot, repeating, Wake-on-LAN fallback), a pairing button and an
 event of the Hub.
 CI builds and tests it with the other plugins, so it stays correct.
+`./build_and_test.sh template` does the same on your computer (Linux, or a Mac with Docker), and with the name
+of your plugin for yours.
 
 ## Make your own plugin
 

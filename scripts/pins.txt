@@ -1,0 +1,13 @@
+# What the plugins are built with, for a local build and for CI: <name> <what> <SHA-256 or commit>
+# The names of toolchains are the platforms of build_plugins.sh; <what> is the archive's name on
+# https://toolchains.bootlin.com. scripts/get_toolchain.sh and scripts/get_bearssl.sh fetch them.
+# v4-time64 is the toolchain of the Hub's firmware.
+v4-time64 mips32--uclibc--stable-2026.08-1 bc4529aec62251d2dc59215944354b571dd8a66c4cfb17a552663f50a6d9e290
+linux-arm64 aarch64--musl--stable-2026.08-1 b388c480a48e8e9f9b99e3d14e69219c4d61e5a2424a82faecb88a015b781a60
+linux-armhf armv7-eabihf--musl--stable-2026.08-1 9147bafae4aa272321a3c6440d04d83b7e23411b2d344f875541d84c4444ba9b
+linux-x86_64 x86-64--musl--stable-2026.08-1 78d3a4683d6ac47b5ee73bd5bce210b55eb93dff1b137c61298af97eb0d2b5a6
+# The linker and C library of harmony-matter's static Hub binary, and the Rust that builds the standard
+# library for the Hub's CPU (harmony-matter/build.sh)
+harmony-matter mips32--musl--stable-2025.08-1 35b434d3ae1a46065d9e37de56b71bcf0e72bcda652f96d185e51dbea7ef045c
+harmony-matter-rust nightly-2026-12-01
+bearssl https://bearssl.org/git/BearSSL 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f

@@ -43,6 +43,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Eversolo](eversolo/README.md)** | `eversolo` | Eversolo streamers (DMP-A6, DMP-A8 Gen 2, DMP-A10; other models untested) over the local HTTP API: Wake-on-LAN and power off, play, pause, skip, volume keys, mute, inputs, screen, navigation keys, state for the Hub (playing, volume, mute, input). | `eversolo` | [@mase1981](https://github.com/mase1981) |
 | **[MantelMount MM860 (UDP)](mantelmount-udp/README.md)** | `mantelmount-udp` | MantelMount MM860 TV mounts over the local network (UDP port 81): recall Home and saved positions M1-M9, jog, save positions. | `mantelmount` | [@shiftylilbastrd](https://github.com/shiftylilbastrd) |
 | **[Xbox](xbox/README.md)** | `xbox` | Xbox consoles over the local network, without an account: on or off for the Hub, the running app and media keys. Power and the controller buttons stay on infrared. | `xbox` | [@alexdelprete](https://github.com/alexdelprete) |
+| **[Kodi](kodi/README.md)** | `kodi` | Controls Kodi (19 to 22 by design) over the network (JSON-RPC over WebSocket). Live status for power, volume, mute, play status (playing, paused or idle), title, artist, album and position. | `kodi` | Harmony-NG Community |
 | **[HDMI-CEC](hdmi-cec/README.md)** | `hdmi-cec` | TVs, receivers and players over the HDMI port of a Raspberry Pi or other Linux system running harmony-ng (not a Hub): power with real power state, inputs by HDMI address, one-step volume with the receiver's real volume, navigation keys. | `hdmicec` | [@dwglazer](https://github.com/dwglazer) |
 | **[Matter bridge](harmony-matter/README.md)** | `harmony-matter` | The Hub's activities in Apple Home and Google Home as Matter on/off devices, and the smart-home keys of a Companion, Elite or Ultimate Home as Matter buttons, with no cloud (uncertified). | `matter-buttons` | [@avias8](https://github.com/avias8) |
 | **[Weather](weather/README.md)** | `weather` | The weather of a town from [Open-Meteo](https://open-meteo.com) (no account), as device state: now, the next 6 hours, the next 5 days. For the Weather app on the touchscreen remotes. | `weather` | [@mase1981](https://github.com/mase1981) |
@@ -106,6 +107,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── lyrion/                      # Player for LMS plugin source, manifest & test against a fake server
 ├── mantelmount-udp/             # MantelMount MM860 UDP plugin, test against a fake mount
 ├── xbox/                        # Xbox state, app and media keys (SmartGlass), self-check and fake console test
+├── kodi/                        # Kodi keys and live state over its WebSocket, self-check and test against fake Kodis
 ├── hdmi-cec/                    # HDMI-CEC plugin (Linux only), test against a fake CEC bus
 ├── epson-projector/             # Epson projectors over PJLink, ESC/VP.net and Web Control, tests against fake projectors
 ├── wol/                         # Wake-on-LAN plugin
@@ -117,6 +119,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 │                                #   samsung_ipc.h, upnp_volume.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
 ├── hdfury/                      # HDFury
+├── build_and_test.sh            # Builds and tests one plugin, and fetches what that needs
 ├── build_plugins.sh             # Builds every plugin for the Hub and packages dist/*.tar.gz
 ├── scripts/
 │   ├── gen_repository.py        # repository.json from the manifests + archive SHA-256s
@@ -128,6 +131,9 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 │   ├── publish_releases.py      # Releases new plugin versions (release.yml)
 │   ├── publish_index.sh         # Pushes the new repository.json to main (release.yml)
 │   ├── changed_plugins.py       # Which plugins a change needs built and tested (ci.yml)
+│   ├── pins.txt                 # Versions and checksums of the toolchains, BearSSL and Rust
+│   ├── get_toolchain.sh         # Fetches a toolchain of pins.txt (get_bearssl.sh: BearSSL)
+│   ├── Dockerfile               # The Linux of build_and_test.sh on a Mac
 │   ├── host_groups.sh           # Deals the host tests to the CI machines (host_test_times.txt)
 │   └── run_host_tests.sh        # Host tests (every plugin against a fake device)
 └── .github/workflows/
@@ -137,16 +143,27 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 
 ## Building, Testing & Releasing
 
-**Locally** (WSL/Linux, with a `harmony-hub-control` checkout next to this repo for the MIPS
-toolchain and BearSSL, or `TOOLCHAIN_BIN` and `BEARSSL_DIR` set):
+**One plugin, one command**, on Linux (also WSL) and on a Mac:
+
+```bash
+./build_and_test.sh wol                              # wol/bin/, dist/wol-plugin-v4-time64.tar.gz, and its tests
+```
+
+The first run fetches the Hub's toolchain (80 MB), and BearSSL when the plugin uses TLS: the versions
+that CI uses, from [`scripts/pins.txt`](scripts/pins.txt), into `~/.cache/harmony-ng-plugins`. On x86_64 Linux it
+needs `gcc`, `python3`, `openssl`, `git`, `curl` and `xz`. On a Mac, or with `CONTAINER=1` in front, it needs only
+Docker: everything runs in a container ([`scripts/Dockerfile`](scripts/Dockerfile)).
+
+It runs these two scripts, which also work alone with `TOOLCHAIN_BIN` and `BEARSSL_DIR` set, or with a
+`harmony-hub-control` checkout next to this repo (the tests of plugins with TLS always need `BEARSSL_DIR`):
 
 ```bash
 ./build_plugins.sh                                   # dist/<id>-plugin-v4-time64.tar.gz + repository.json
-BEARSSL_DIR=../harmony-hub-control/build/tmp/bearssl bash scripts/run_host_tests.sh
+bash scripts/run_host_tests.sh
 ```
 
 With `PLUGINS="wol xbox"` in front, both scripts take only these plugins (`build_plugins.sh` then leaves
-`repository.json` as it is).
+`repository.json` as it is). BearSSL is left out when none of them has it in `requires_libs`.
 
 `harmony-matter` is written in Rust and needs more (see [its README](harmony-matter/README.md#build)); a
 local build without that leaves it out. Its Hub binary is not committed.
