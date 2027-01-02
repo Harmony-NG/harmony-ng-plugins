@@ -23,6 +23,7 @@ enum { V_SET, V_MUTE, V_STEP, V_TOGGLE }; /* volume_job(): the last two read the
 /* The state for the Hub (state.h) */
 typedef struct {
     char input[32], app[36];     /* as the TV names them. input counts only with app_known and no app */
+    char sound_mode[24], picture_mode[24]; /* from getTVStates */
     int app_known, external;     /* external: another speaker than the TV's own is selected */
     int volume, muted;           /* over UPnP; -1: not known */
     int ipc_volume, ipc_muted;   /* over IP Control */

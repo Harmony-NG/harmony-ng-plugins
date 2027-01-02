@@ -163,6 +163,10 @@ static void state_answer(int how) {
     } else {
         ipc_str(&s_ipc, "inputSource", v, sizeof(v));
         snprintf(st.input, sizeof(st.input), "%.31s", ok ? v : "");
+        ipc_str(&s_ipc, "soundMode", v, sizeof(v));
+        if (ok && v[0]) snprintf(st.sound_mode, sizeof(st.sound_mode), "%.23s", v);
+        ipc_str(&s_ipc, "pictureMode", v, sizeof(v));
+        if (ok && v[0]) snprintf(st.picture_mode, sizeof(st.picture_mode), "%.23s", v);
         ipc_str(&s_ipc, "volume", v, sizeof(v));
         st.ipc_volume = ok && isdigit((unsigned char)v[0]) ? percent(atoi(v)) : -1;
         ipc_str(&s_ipc, "mute", v, sizeof(v));
@@ -377,4 +381,16 @@ static void state_report(const hdev_t *d, const watch_t *t, hub_state_t *h) {
     for (int i = 0; i < d->n_in; i++) if (plg_streq(d->in[i].value, s->input)) { h->input = d->in[i].name; return; }
     if (d->n_in) return; /* the Hub takes only names of the device's list */
     for (const act_t *a = s_acts; a->cmd; a++) if (a->method == M_INPUT && plg_streq(a->value, s->input)) { h->input = a->cmd; return; }
+}
+
+static void state_report_audio(const hdev_t *d, const watch_t *t, size_t keep_free) {
+    static int s_audio = -1;
+    if (s_audio < 0) s_audio = hub_capability("device_state_audio");
+    if (s_audio != 1) return;
+    const tv_t *tv = tv_of(d->host);
+    const state_t *s = &tv->st;
+    int avail = t->available && tv->on && !s->art && t->power != PW_OFF;
+    if (!avail || !s->sound_mode[0]) return;
+    hub_audio_t ad = {.sound_mode = s->sound_mode};
+    hub_state_append_audio(1, &ad, keep_free);
 }

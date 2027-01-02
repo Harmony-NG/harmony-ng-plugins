@@ -409,7 +409,7 @@ typedef struct {
 typedef struct {
     char id[64], host[64];
     int n_in;
-    struct { char name[64], value[32]; } in[12]; /* its inputs: the name on the Hub, and the TV's */
+    struct { char name[64], value[32]; } in[16]; /* its inputs: the name on the Hub, and the TV's */
     char links[sizeof(((inv_t *)0)->links)];     /* the devices linked to it, as in the list */
 } hdev_t;
 
@@ -631,7 +631,11 @@ static void inv_device(const char *dev, const char *cfg) {
         plg_json_str(cfg, "art_mode_off", v, sizeof(v));
         e->art_off = !v[0] || plg_json_true(cfg, "art_mode_off");
     }
-    if (s_nnew == MAX_DEVS) return;
+    if (s_nnew == MAX_DEVS) {
+        static int warned;
+        if (!warned) { printf("[-] " ID ": more than %d devices configured, ignoring extras\n", MAX_DEVS); warned = 1; }
+        return;
+    }
     hdev_t *d = &s_new[s_nnew];
     memset(d, 0, sizeof(*d));
     plg_json_str(dev, "stateSource", v, sizeof(v));
@@ -708,6 +712,7 @@ static uint64_t report_at(void) {
 }
 
 static void state_report(const hdev_t *d, const watch_t *t, hub_state_t *h);
+static void state_report_audio(const hdev_t *d, const watch_t *t, size_t keep_free);
 /* Every device each time; none left: an empty report, once */
 static void report(int fd) {
     for (int i = 0; i < s_ndev; i++) {
@@ -717,6 +722,7 @@ static void report(int fd) {
                          .power = t->power == PW_ON ? "on" : t->power == PW_OFF ? "off" : "unknown"};
         state_report(&s_dev[i], t, &h);
         hub_state_add(&h);
+        state_report_audio(&s_dev[i], t, (size_t)(s_ndev - 1 - i) * 560);
     }
     errno = 0; /* hub_state_send() does not say whether the Hub took it */
     hub_state_send(fd, ID);
@@ -925,6 +931,100 @@ static void on_event(const char *name, const char *buf) {
     }
 }
 
+static void handle_setup(const char *buf) {
+    char req_id[64], action[64];
+    plg_json_str(buf, "request_id", req_id, sizeof(req_id));
+    plg_json_str(buf, "action", action, sizeof(action));
+    const char *params = plg_setup_params(buf);
+    if (plg_streq(action, "get_config")) {
+        plg_setup_reply(s_sock, req_id, 1, NULL,
+                        "{\"message\":\"Enter TV address and options to inspect pairing, IP Control, UPnP, sound/picture mode, and cached apps.\"}");
+        return;
+    }
+    char host[64] = "", mac[32] = "";
+    int port = 8002, ipc_port = 0, ip_ctrl = 1, art_off = 1;
+    if (params) {
+        plg_json_str(params, "host", host, sizeof(host));
+        plg_json_str(params, "mac", mac, sizeof(mac));
+        port = (int)plg_json_num(params, "port", 8002, 1, 65535);
+        ipc_port = (int)plg_json_num(params, "ip_control_port", 0, 0, 65535);
+        char b[16] = "";
+        plg_json_str(params, "ip_control", b, sizeof(b));
+        if (strcmp(b, "false") == 0 || strcmp(b, "0") == 0) ip_ctrl = 0;
+        b[0] = '\0';
+        plg_json_str(params, "art_mode_off", b, sizeof(b));
+        if (strcmp(b, "false") == 0 || strcmp(b, "0") == 0) art_off = 0;
+    }
+    if (!plg_host_name_ok(host)) {
+        plg_setup_reply(s_sock, req_id, 0, "Enter a valid hostname or IP address", NULL);
+        return;
+    }
+    if (plg_streq(action, "list_apps")) {
+        if (!plg_streq(s_list.host, host) || s_list.n <= 0) {
+            plg_setup_reply(s_sock, req_id, 1, NULL,
+                            "{\"message\":\"No installed app list cached for this TV yet. Connect or launch an app while the TV is on and paired.\"}");
+            return;
+        }
+        char list[4096];
+        size_t pos = 0;
+        int count = 0;
+        for (int i = 0; i < s_list.n && pos + 80 < sizeof(list); i++) {
+            pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s: app:%s",
+                                    count ? "; " : "", s_list.app[i].name, s_list.app[i].id);
+            count++;
+        }
+        char summary[4400], esc[7600], data[7900];
+        snprintf(summary, sizeof(summary), "Cached apps (%d): %s", count, list);
+        plg_json_escape(summary, esc, sizeof(esc));
+        snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
+        plg_setup_reply(s_sock, req_id, 1, NULL, data);
+        return;
+    }
+    if (plg_streq(action, "probe") || plg_streq(action, "apply_config")) {
+        tv_t *tv = tv_of(host);
+        int use_ipc_port = ipc_port > 0 ? ipc_port : tv->port;
+        char tbuf[128], ppath[200];
+        path_for("token", host, ppath, sizeof(ppath));
+        int has_ws_tok = plg_read_file(ppath, tbuf, sizeof(tbuf)) > 0;
+        int has_ipc_tok = ipc_token(host, tbuf, sizeof(tbuf));
+        char msg[600], msg_esc[1200], h_esc[128], m_esc[64], data[2200];
+        snprintf(msg, sizeof(msg),
+                 "Model: %s%s; WS token: %s; IP Control: %s (port %d, token %s); UPnP port: %d; "
+                 "input: %s, app: %s, soundMode: %s, pictureMode: %s, vol: %d, muted: %d",
+                 tv->model[0] ? tv->model : "unknown",
+                 tv->frame ? " (The Frame)" : "",
+                 has_ws_tok ? "yes" : "no",
+                 ip_ctrl ? "on" : "off", use_ipc_port, has_ipc_tok ? "yes" : "no",
+                 tv->upnp.port,
+                 tv->st.input[0] ? tv->st.input : "-",
+                 tv->st.app[0] ? tv->st.app : "-",
+                 tv->st.sound_mode[0] ? tv->st.sound_mode : "-",
+                 tv->st.picture_mode[0] ? tv->st.picture_mode : "-",
+                 tv->upnp.port ? tv->st.volume : tv->st.ipc_volume,
+                 tv->upnp.port ? tv->st.muted : tv->st.ipc_muted);
+        plg_json_escape(msg, msg_esc, sizeof(msg_esc));
+        plg_json_escape(host, h_esc, sizeof(h_esc));
+        plg_json_escape(mac, m_esc, sizeof(m_esc));
+        char port_kv[32] = "", port_val[32] = "";
+        if (use_ipc_port > 0) {
+            snprintf(port_val, sizeof(port_val), ",\"ip_control_port\":%d", use_ipc_port);
+            snprintf(port_kv, sizeof(port_kv), ",\"ip_control_port\":%d", use_ipc_port);
+        }
+        snprintf(data, sizeof(data),
+                 "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\","
+                 "\"ip_control\":%s%s,\"art_mode_off\":%s},"
+                 "\"device_config\":{\"host\":\"%s\",\"port\":%d,\"ip_control\":%s,\"art_mode_off\":%s%s%s%s%s}}",
+                 msg_esc, h_esc, port, m_esc,
+                 ip_ctrl ? "true" : "false", port_val, art_off ? "true" : "false",
+                 h_esc, port, ip_ctrl ? "true" : "false", art_off ? "true" : "false",
+                 m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "",
+                 port_kv);
+        plg_setup_reply(s_sock, req_id, 1, NULL, data);
+        return;
+    }
+    plg_setup_reply(s_sock, req_id, 0, "unknown setup action", NULL);
+}
+
 static void handle(const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) { /* first: an event is never a command */
@@ -933,6 +1033,10 @@ static void handle(const char *buf) {
     }
     plg_msg_t m;
     plg_parse(buf, &m);
+    if (plg_streq(m.command, "setup")) {
+        handle_setup(buf);
+        return;
+    }
     take_hub_name(buf);
     int port = (int)plg_json_int(buf, "port", 8002);
     if (port <= 0 || port > 65535) port = 8002;
