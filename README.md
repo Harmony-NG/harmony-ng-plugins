@@ -50,6 +50,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Weather](weather/README.md)** | `weather` | The weather of a town from [Open-Meteo](https://open-meteo.com) (no account), as device state: now, the next 6 hours, the next 5 days. For the Weather app on the touchscreen remotes. | `weather` | [@mase1981](https://github.com/mase1981) |
 | **[WLED](wled/README.md)** | `wled` | WLED lights over their own WebSocket, without Home Assistant: power, brightness (slider and steps), white and colour, presets, effects, and live state. | `wled` | [@aurelmarius](https://github.com/aurelmarius) |
 | **[OPPO / Magnetar Blu-ray IP Control](oppo-bluray/README.md)** | `oppo-bluray` | Control OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players over TCP/IP with Wake-on-LAN support. | `bluray` | [@residualimages](https://github.com/residualimages) |
+| **[HDFury](hdfury/README.md)** | `hdfury` | Control the HDFury VRRooM over the local network. | `hdfury` | [@mase1981](https://github.com/mase1981) |
 
 ---
 
@@ -119,6 +120,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── common/                      # Shared headers: plugin.h, events.h, wol.h, tls.h (Hub BearSSL), ws.h, hub_devices.h, net_up.h,
 │                                #   samsung_ipc.h, upnp_volume.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
+├── hdfury/                      # HDFury
 ├── build_and_test.sh            # Builds and tests one plugin, and fetches what that needs
 ├── build_plugins.sh             # Builds every plugin for the Hub and packages dist/*.tar.gz
 ├── scripts/
