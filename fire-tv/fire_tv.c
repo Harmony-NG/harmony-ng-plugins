@@ -9,6 +9,13 @@
 #include "events.h"
 #include "tls.h"
 #include "wol.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "fire-tv"
 #ifndef FIRE_MAX_DEVS
@@ -159,13 +166,13 @@ static int http_req(const char *method, const char *host, const char *path, cons
                     const char *expected, int wake, char *result, size_t cap) {
     int fd = service_connect(host, wake);
     if (fd < 0) return ERR_NET;
-    s_conn = calloc(1, sizeof(*s_conn));
+    s_conn = tmp_alloc(sizeof(*s_conn));
     if (!s_conn) {
         close(fd);
         return ERR_NET;
     }
     if (tls_open(s_conn, fd, NULL)) {
-        free(s_conn);
+        tmp_free(s_conn, sizeof(*s_conn));
         s_conn = NULL;
         return ERR_NET;
     }
@@ -185,7 +192,7 @@ static int http_req(const char *method, const char *host, const char *path, cons
         wol_learn(data_dir, host);
     }
     tls_close(s_conn);
-    free(s_conn);
+    tmp_free(s_conn, sizeof(*s_conn));
     s_conn = NULL;
     return rc;
 }
@@ -454,14 +461,14 @@ static void handle_setup(int sock, const char *buf) {
         return;
     }
     if (plg_streq(action, "list_apps")) {
-        char *body = malloc(16384);
+        char *body = tmp_alloc(16384);
         if (!body) {
             plg_setup_reply(sock, req_id, 0, "Out of memory", NULL);
             return;
         }
         int rc = command_get(host, TV "/appsV2", body, 16384);
         if (!ok2xx(rc)) {
-            free(body);
+            tmp_free(body, 16384);
             plg_setup_reply(sock, req_id, 0, rc == ERR_UNPAIRED ? "Not paired yet — run Pair with Fire TV first"
                                                                 : "Could not read /v1/FireTV/appsV2", NULL);
             return;
@@ -489,7 +496,7 @@ static void handle_setup(int sock, const char *buf) {
             }
             p = end + 1;
         }
-        free(body);
+        tmp_free(body, 16384);
         char summary[4400], esc[7600], data[7900];
         snprintf(summary, sizeof(summary), count ? "Apps (%d): %s" : "No installed apps returned.", count, list);
         plg_json_escape(summary, esc, sizeof(esc));
@@ -579,12 +586,12 @@ int main(int argc, char **argv) {
         if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
             s_nlisted = 0;
             memset(s_listed, 0, sizeof(s_listed));
-            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
             if (s_inv) {
                 inv_start(s_inv);
                 if (has_cfg_ev) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
                 s_inv_next = s_inv->next;
-                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; }
+                if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; }
             } else {
                 s_inv_next = now + 5000;
             }
@@ -602,7 +609,7 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, pr > 0 ? p[1].revents : 0, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 s_inv_next = s_inv->next;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
         wake_step();
@@ -612,7 +619,7 @@ int main(int argc, char **argv) {
         }
     }
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
     close(sock);
     unlink(path);
     return 0;
