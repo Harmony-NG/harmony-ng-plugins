@@ -1,7 +1,7 @@
 {
   "id": "yamaha-musiccast",
   "name": "Yamaha MusicCast Receiver",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "platform": "v4-time64",
   "min_harmony_version": "4.0.0",
   "author": "Harmony-NG Community",
@@ -43,6 +43,12 @@
         "label": "Zone (main, zone2, zone3, zone4)",
         "type": "string",
         "default": "main"
+      },
+      {
+        "key": "volume_display",
+        "label": "Volume Display (auto = receiver setting, scale = 0-97, db = -80.5 to +16.5 dB, percent = 0-100%)",
+        "type": "string",
+        "default": "auto"
       },
       {
         "key": "mac",
