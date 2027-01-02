@@ -1,11 +1,11 @@
 {
   "id": "ps5-remote",
   "name": "PlayStation 5 Remote Play",
-  "version": "1.1.5",
+  "version": "1.2.0",
   "platform": "v4-time64",
-  "min_harmony_version": "4.0.0",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
-  "description": "Control PlayStation 5 consoles over LAN via Sony's Remote Play protocol (PIN pairing, DualSense controls/holds, power wake/rest, OSK typing, and liberation sequences). Clean-room C implementation with protocol attribution to reactor (gitlab.com/psreactor/core) and chiaki/chiaki-ng (github.com/streetpea/chiaki-ng).",
+  "description": "Control PlayStation 5 consoles over LAN via Sony's Remote Play protocol (PIN pairing, DualSense controls/holds, power wake/rest, live power/app state, OSK typing, and liberation sequences). Clean-room C implementation with protocol attribution to reactor (gitlab.com/psreactor/core) and chiaki/chiaki-ng (github.com/streetpea/chiaki-ng).",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/ps5-remote",
   "entrypoint": "bin/ps5_remote",
   "requires_libs": [
@@ -15,6 +15,54 @@
     "manifest.json",
     "bin/ps5_remote"
   ],
+  "events": [
+    "config_changed",
+    "command_sent"
+  ],
+  "setup": {
+    "mode": "schema",
+    "title": "PS5 Remote Play Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure PlayStation 5 Remote Play",
+      "description": "Check console reachability, pair with the 8-digit Link Device PIN (PS5 Settings > System > Remote Play > Link Device), or tune session options.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "Console & Identity",
+          "fields": [
+            { "key": "host", "label": "PS5 IP Address / Hostname", "type": "text", "placeholder": "192.168.1.80" },
+            { "key": "account_id", "label": "PSN Account ID (base64, 0x-hex, or decimal)", "type": "text", "placeholder": "base64 (12 chars) or 0x..." },
+            { "key": "login_pin", "label": "PS5 Console Login Passcode (optional, 4 digits)", "type": "password", "placeholder": "4-digit user login PIN" }
+          ],
+          "actions": [
+            { "id": "probe", "label": "Check Console" }
+          ]
+        },
+        {
+          "title": "Remote Play Pairing",
+          "fields": [
+            { "key": "link_pin", "label": "Link Device PIN (8 digits from PS5 Link Device)", "type": "password", "placeholder": "8-digit PIN" },
+            { "key": "regist_key", "label": "Registration Key (auto-filled by pairing, or manual)", "type": "text", "placeholder": "auto-filled or manual" },
+            { "key": "morning", "label": "RP-Key / morning (32 hex, auto-filled by pairing, or manual)", "type": "password", "placeholder": "32 lowercase hex chars" }
+          ],
+          "actions": [
+            { "id": "pair", "label": "Pair with PIN", "primary": true }
+          ]
+        },
+        {
+          "title": "Session & Liberation Options",
+          "fields": [
+            { "key": "idle_timeout_s", "label": "Idle Session Timeout (seconds, 0 = stay connected)", "type": "number", "default": 300 },
+            { "key": "probe_port", "label": "Liberation Port Check (TCP port, 0 = always run sequence)", "type": "number", "default": 9021 }
+          ],
+          "actions": [
+            { "id": "apply_config", "label": "Apply Settings" }
+          ]
+        }
+      ]
+    }
+  },
   "pairing": {
     "supported": true,
     "type": "pin_display",

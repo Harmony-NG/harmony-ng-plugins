@@ -322,6 +322,7 @@ if mine ps5-remote; then
     gcc -Wall -Werror -Wno-unused-function -I"$BEARSSL_DIR/inc" -I"$ROOT/common" \
         -DPS5_DISCOVERY_PORT=29302 -DPS5_SESSION_PORT=29295 -DPS5_STREAM_PORT=29296 \
         -DPS5_REGIST_SETTLE_MS=10 -DPS5_WAKE_POLL_MS=80 -DPS5_WAKE_TIMEOUT_MS=3000 -DPS5_INTER_REPEAT_MS=40 \
+        -DHUB_API_PORT=18092 -DINVENTORY_MS=400 -DPS5_STATE_INTERVAL_MS=1000 -DPS5_OFFLINE_MAX_MS=4000 \
         "$ROOT/ps5-remote/ps5_remote.c" "$LIB" -o "$E2E_PS5/ps5_remote"
     timeout 60 python3 "$ROOT/ps5-remote/test_fake_ps5.py" "$E2E_PS5/ps5_remote" "$E2E_PS5" || {
         echo "--- plugin log ---"; cat "$E2E_PS5/plugin.log"; exit 1; }

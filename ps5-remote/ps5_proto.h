@@ -53,6 +53,7 @@ typedef enum {
 typedef struct {
     ps5_disc_state_t state;
     char running_app[32];
+    char running_app_name[40];
     char host_name[64];
 } ps5_disc_info_t;
 
@@ -112,6 +113,8 @@ PLG_FN void ps5_parse_discovery(const char *reply, size_t len, ps5_disc_info_t *
             while (*val == ' ' || *val == '\t') val++;
             if (plg_streq(line, "running-app-titleid")) {
                 snprintf(info->running_app, sizeof(info->running_app), "%s", val);
+            } else if (plg_streq(line, "running-app-name")) {
+                snprintf(info->running_app_name, sizeof(info->running_app_name), "%s", val);
             } else if (plg_streq(line, "host-name")) {
                 snprintf(info->host_name, sizeof(info->host_name), "%s", val);
             }
