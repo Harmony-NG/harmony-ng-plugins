@@ -82,6 +82,7 @@ wol 9
 fire-tv/test_fake_fire_tv.py 6
 ps5-remote 6
 switch2-wake 5
+switch-pro 5
 epson-projector/test_fake_epson.py 40
 epson-projector/test_fake_epson_web.py 10
 epson-projector/test_fake_epson_rules.py 55

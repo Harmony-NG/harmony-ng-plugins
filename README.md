@@ -16,6 +16,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[PlayStation 5 Remote Play](ps5-remote/README.md)** | `ps5-remote` | Control PS5 consoles over LAN (PIN pairing, DualSense holds, wake/rest, OSK typing, liberation macro). | `ps5` | [@iranl](https://github.com/iranl) |
 | **[PlayStation 5 (AVA1)](ps5-ava/README.md)** | `ps5-ava` | Control jailbroken PS5 consoles running `ps5upload` over AVA1 (6-digit CPace pairing, direct PPSA launch, app kill/suspend, Standby/Shutdown). | `ps5` | [@iranl](https://github.com/iranl) |
 | **[Nintendo Switch 2 BT Wake](switch2-wake/README.md)** | `switch2-wake` | Wake a Nintendo Switch 2 from sleep with the Bluetooth LE wake advertisement of a paired Joy-Con 2 / Pro Controller 2. | `switch2` | [@iranl](https://github.com/iranl) |
+| **[Nintendo Switch / Switch 2 (Pro Controller)](switch-pro/README.md)** | `switch-pro` | Control a Nintendo Switch or Nintendo Switch 2 over Classic Bluetooth (`classic-hid-device-v1`) as a Pro Controller: D-pad, face, shoulder, stick, Home, Capture, `L+R`, and Sleep. | `switch` | [@avias8](https://github.com/avias8) |
 | **[Android TV Remote](android-tv/README.md)** | `android-tv` | Send directional, media, and navigation commands to Android TV and Google TV devices over local network. | `androidtv` | [@iranl](https://github.com/iranl) |
 | **[Samsung Smart TV (Tizen)](samsung-tv/README.md)** | `samsung-tv` | Samsung TVs from 2016: every key with holds, apps, text, power state, Wake-on-LAN. Allow-on-TV pairing. | `samsungtv` | [@alexdelprete](https://github.com/alexdelprete), [@iranl](https://github.com/iranl) |
 | **[Samsung Soundbar](samsung-soundbar/README.md)** | `samsung-soundbar` | Samsung Wi-Fi soundbars over the local network: power, volume, inputs, sound modes, equalizer and state, as far as the model offers them. Older models such as the HW-Q90R, and 2024 and later models with IP control (untested). | `samsungsoundbar` | [@alexdelprete](https://github.com/alexdelprete) |
@@ -90,6 +91,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── ps5-wake/                    # PS5 Bluetooth Wake plugin source & manifest
 ├── ps5-remote/                  # PS5 Remote Play plugin source, tests & manifest
 ├── switch2-wake/                # Switch 2 Bluetooth LE Wake plugin source, manifest & self-check
+├── switch-pro/                  # Switch / Switch 2 Pro Controller Classic HID plugin source, manifest & tests
 ├── fire-tv/                     # Fire TV network remote and fake Fire TV test
 ├── android-adb/                 # ADB over TCP remote, self-check and fake device test
 ├── android-tv/                  # Android TV network controller source, manifest & tests

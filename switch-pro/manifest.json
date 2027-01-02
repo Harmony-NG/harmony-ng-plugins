@@ -1,0 +1,226 @@
+{
+  "id": "switch-pro",
+  "name": "Nintendo Switch / Switch 2 (Pro Controller)",
+  "version": "1.0.0",
+  "min_harmony_version": "4.10.0",
+  "kind": "device",
+  "platform": "v4-time64",
+  "author": "Harmony-NG Community",
+  "description": "Control a Nintendo Switch or Nintendo Switch 2 over Classic Bluetooth: the Hub pairs as a Switch Pro Controller and sends D-pad, face, shoulder, stick, Home, Capture, and Sleep (Home hold + A). Pair alongside switch2-wake to wake a sleeping Switch 2.",
+  "entrypoint": "bin/switch_pro",
+  "output_definition": {
+    "transport": "classic-hid-device-v1",
+    "pairing_hint": "On the Switch / Switch 2: Controllers > Change Grip/Order, then pair the Hub under Bluetooth using the Switch Pro Controller plugin.",
+    "identity": {
+      "name": "Pro Controller",
+      "cod": "0x002508",
+      "vendor_id_source": "usb",
+      "vendor_id": "0x057e",
+      "product_id": "0x2009",
+      "version": "0x0100"
+    },
+    "sdp": {
+      "subclass": "0x08",
+      "country_code": 33,
+      "virtual_cable": true,
+      "remote_wake": true,
+      "reconnect_initiate": true,
+      "normally_connectable": false,
+      "boot_device": false,
+      "ssr_host_max_latency": "0xffff",
+      "ssr_host_min_timeout": "0xffff",
+      "supervision_timeout": 8000,
+      "hid_descriptor_hex": "050115000904a1018530050105091901290a150025017501950a5500650081020509190b290e150025017501950481027501950281030b01000100a1000b300001000b310001000b320001000b35000100150027ffff0000751095048102c00b39000100150025073500463b0165147504950181020509190f2912150025017501950481027508953481030600ff852109017508953f8103858109027508953f8103850109037508953f9183851009047508953f9183858009057508953f9183858209067508953f9183c0"
+    },
+    "pairing": {
+      "security_exempt": false,
+      "keep_bond": true,
+      "inquiry": "limited"
+    },
+    "link": {
+      "auto_reconnect": false,
+      "drop_acl_on_disconnect": true,
+      "default_hold_ms": 60
+    },
+    "max_report_bytes": 50,
+    "idle_report": "a1300090000000000880000880",
+    "idle_mask": "ffff00ffffffffffffffffffff",
+    "keys": [
+      "Up",
+      "Down",
+      "Left",
+      "Right",
+      "A",
+      "B",
+      "X",
+      "Y",
+      "L",
+      "R",
+      "ZL",
+      "ZR",
+      "LStick",
+      "RStick",
+      "Plus",
+      "Minus",
+      "Home",
+      "Capture",
+      "LSL",
+      "LSR",
+      "RSL",
+      "RSR",
+      "LR",
+      "Sleep",
+      "PowerOff"
+    ],
+    "key_map": {
+      "keyboard": {
+        "28": "A",
+        "29": "B",
+        "2a": "B",
+        "2b": "Plus",
+        "2c": "A",
+        "4a": "Home",
+        "4b": "R",
+        "4e": "L",
+        "4f": "Right",
+        "50": "Left",
+        "51": "Down",
+        "52": "Up",
+        "65": "Plus",
+        "76": "Home"
+      },
+      "consumer": {
+        "0040": "Home",
+        "0041": "A",
+        "0042": "Up",
+        "0043": "Down",
+        "0044": "Left",
+        "0045": "Right",
+        "0046": "B",
+        "008d": "Plus",
+        "00b0": "A",
+        "00b1": "B",
+        "00b5": "R",
+        "00b6": "L",
+        "00cd": "A",
+        "01bd": "Minus",
+        "0223": "Home",
+        "0224": "B"
+      }
+    }
+  },
+  "device_definition": {
+    "device_type": "switch",
+    "display_name": "Nintendo Switch Pro Controller",
+    "default_commands": [
+      {
+        "name": "DirectionUp",
+        "keyCode": "PLUGIN:switch-pro:Up"
+      },
+      {
+        "name": "DirectionDown",
+        "keyCode": "PLUGIN:switch-pro:Down"
+      },
+      {
+        "name": "DirectionLeft",
+        "keyCode": "PLUGIN:switch-pro:Left"
+      },
+      {
+        "name": "DirectionRight",
+        "keyCode": "PLUGIN:switch-pro:Right"
+      },
+      {
+        "name": "A",
+        "keyCode": "PLUGIN:switch-pro:A"
+      },
+      {
+        "name": "B",
+        "keyCode": "PLUGIN:switch-pro:B"
+      },
+      {
+        "name": "X",
+        "keyCode": "PLUGIN:switch-pro:X"
+      },
+      {
+        "name": "Y",
+        "keyCode": "PLUGIN:switch-pro:Y"
+      },
+      {
+        "name": "Select",
+        "keyCode": "PLUGIN:switch-pro:A"
+      },
+      {
+        "name": "Back",
+        "keyCode": "PLUGIN:switch-pro:B"
+      },
+      {
+        "name": "L",
+        "keyCode": "PLUGIN:switch-pro:L"
+      },
+      {
+        "name": "R",
+        "keyCode": "PLUGIN:switch-pro:R"
+      },
+      {
+        "name": "ZL",
+        "keyCode": "PLUGIN:switch-pro:ZL"
+      },
+      {
+        "name": "ZR",
+        "keyCode": "PLUGIN:switch-pro:ZR"
+      },
+      {
+        "name": "LStick",
+        "keyCode": "PLUGIN:switch-pro:LStick"
+      },
+      {
+        "name": "RStick",
+        "keyCode": "PLUGIN:switch-pro:RStick"
+      },
+      {
+        "name": "Plus",
+        "keyCode": "PLUGIN:switch-pro:Plus"
+      },
+      {
+        "name": "Minus",
+        "keyCode": "PLUGIN:switch-pro:Minus"
+      },
+      {
+        "name": "Home",
+        "keyCode": "PLUGIN:switch-pro:Home"
+      },
+      {
+        "name": "Capture",
+        "keyCode": "PLUGIN:switch-pro:Capture"
+      },
+      {
+        "name": "LSL",
+        "keyCode": "PLUGIN:switch-pro:LSL"
+      },
+      {
+        "name": "LSR",
+        "keyCode": "PLUGIN:switch-pro:LSR"
+      },
+      {
+        "name": "RSL",
+        "keyCode": "PLUGIN:switch-pro:RSL"
+      },
+      {
+        "name": "RSR",
+        "keyCode": "PLUGIN:switch-pro:RSR"
+      },
+      {
+        "name": "PairLR",
+        "keyCode": "PLUGIN:switch-pro:LR"
+      },
+      {
+        "name": "Sleep",
+        "keyCode": "PLUGIN:switch-pro:Sleep"
+      },
+      {
+        "name": "PowerOff",
+        "keyCode": "PLUGIN:switch-pro:PowerOff"
+      }
+    ]
+  }
+}
