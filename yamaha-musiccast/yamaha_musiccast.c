@@ -18,6 +18,17 @@
 #define MAX_DEVS 8
 #define MAX_INPUTS 32
 #define DEFAULT_MAX_VOL 161
+#define DS_VOLUME_TEXT_MAX 11  /* Hub device_state.c volumeText byte cap */
+#define DS_SOUND_MODE_MAX 23   /* Hub device_state.c soundMode byte cap */
+
+#define VOL_DISPLAY_AUTO    0  /* follow receiver's actual_volume mode (fallback to scale) */
+#define VOL_DISPLAY_SCALE   1  /* numeric scale (0-97 on AVRs, 0-max on soundbars) */
+#define VOL_DISPLAY_DB      2  /* decibels (-80.5 to +16.5 dB) */
+#define VOL_DISPLAY_PERCENT 3  /* omit volumeText so remotes show 0-100% */
+
+#define ACTUAL_VOL_NONE     0
+#define ACTUAL_VOL_NUMERIC  1
+#define ACTUAL_VOL_DB       2
 
 #ifndef HTTP_TIMEOUT_MS
 #define HTTP_TIMEOUT_MS 1500
@@ -127,6 +138,7 @@ typedef struct {
     char ip_text[16];
     int port;
     char zone[16];
+    int vol_display;       /* VOL_DISPLAY_AUTO, _SCALE, _DB, or _PERCENT */
     char mac[24];
     int mac_learned;
     int report_state;      /* 1 ONLY when inventory reports stateSource == "plugin" */
@@ -141,6 +153,14 @@ typedef struct {
     int muted;             /* -1 unknown, 0 off, 1 on */
     int volume;            /* -1 unknown, 0..max_volume */
     int max_volume;        /* default 161 */
+    int actual_vol_mode;        /* ACTUAL_VOL_NONE, _NUMERIC, or _DB */
+    int actual_vol_tenths;      /* actual_volume.value * 10 (e.g. -255 for -25.5) */
+    int actual_vol_raw;         /* raw volume at last actual_volume calibration */
+    int actual_vol_step_tenths; /* 5 (0.5 step on AVRs) or 10 (1.0 step on soundbars) */
+    int direct;                 /* -1 unknown, 0 off, 1 on */
+    int pure_direct;            /* -1 unknown, 0 off, 1 on */
+    char sound_program[32];
+    char sound_mode[32];
     char input_id[64];
     char input_name[64];
     char playing[16];      /* "", "playing", "paused", "idle" */
@@ -251,6 +271,224 @@ static const char *find_obj_end(const char *start) {
     return NULL;
 }
 
+static int parse_vol_display(const char *s) {
+    if (!s || !s[0] || plg_streq(s, "auto") || plg_streq(s, "device")) return VOL_DISPLAY_AUTO;
+    if (plg_streq(s, "scale") || plg_streq(s, "numeric")) return VOL_DISPLAY_SCALE;
+    if (plg_streq(s, "db")) return VOL_DISPLAY_DB;
+    if (plg_streq(s, "percent") || plg_streq(s, "pct") || strcmp(s, "%") == 0) return VOL_DISPLAY_PERCENT;
+    return VOL_DISPLAY_AUTO;
+}
+
+/* Parse a JSON decimal number (e.g. "-25.5", "55.0", "+16.5", "0") into integer tenths. */
+static int parse_tenths(const char *s, int *out_tenths) {
+    if (!s || !out_tenths) return 0;
+    while (*s && isspace((unsigned char)*s)) s++;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    else if (*s == '+') { s++; }
+    if (!isdigit((unsigned char)*s)) return 0;
+    int whole = 0;
+    while (isdigit((unsigned char)*s)) {
+        if (whole < 100000) whole = whole * 10 + (*s - '0');
+        s++;
+    }
+    int frac = 0;
+    if (*s == '.') {
+        s++;
+        if (isdigit((unsigned char)*s)) {
+            frac = *s - '0';
+            s++;
+            if (isdigit((unsigned char)*s) && *s >= '5') {
+                frac++;
+                if (frac == 10) { frac = 0; whole++; }
+            }
+            while (isdigit((unsigned char)*s)) s++;
+        }
+    }
+    int val = whole * 10 + frac;
+    *out_tenths = neg ? -val : val;
+    return 1;
+}
+
+static int format_tenths_numeric(int tenths, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return 0;
+    if (tenths == 0) {
+        snprintf(out, out_sz, "0");
+    } else {
+        const char *sign = tenths < 0 ? "-" : "";
+        int mag = tenths < 0 ? -tenths : tenths;
+        if (mag % 10 == 0) snprintf(out, out_sz, "%s%d", sign, mag / 10);
+        else snprintf(out, out_sz, "%s%d.%d", sign, mag / 10, mag % 10);
+    }
+    return out[0] ? 1 : 0;
+}
+
+static int format_tenths_db(int db_tenths, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return 0;
+    if (db_tenths == 0) {
+        snprintf(out, out_sz, "0 dB");
+    } else {
+        const char *sign = db_tenths < 0 ? "-" : "+";
+        int mag = db_tenths < 0 ? -db_tenths : db_tenths;
+        if (mag % 10 == 0) snprintf(out, out_sz, "%s%d dB", sign, mag / 10);
+        else snprintf(out, out_sz, "%s%d.%d dB", sign, mag / 10, mag % 10);
+    }
+    return out[0] ? 1 : 0;
+}
+
+static int format_volume_text(const yxc_dev_t *d, char *out, size_t out_sz) {
+    if (!d || !out || out_sz == 0) return 0;
+    out[0] = '\0';
+    if (d->volume < 0 || d->vol_display == VOL_DISPLAY_PERCENT) return 0;
+
+    int mode = d->vol_display;
+    int is_avr_scale = (d->max_volume > 100);
+
+    if (mode == VOL_DISPLAY_AUTO) {
+        if (d->actual_vol_mode == ACTUAL_VOL_DB) {
+            return format_tenths_db(d->actual_vol_tenths, out, out_sz);
+        }
+        if (d->actual_vol_mode == ACTUAL_VOL_NUMERIC) {
+            return format_tenths_numeric(d->actual_vol_tenths, out, out_sz);
+        }
+        /* Fallback when actual_volume is absent from getStatus. */
+        return format_tenths_numeric(is_avr_scale ? d->volume * 5 : d->volume * 10, out, out_sz);
+    }
+    if (mode == VOL_DISPLAY_SCALE) {
+        if (d->actual_vol_mode == ACTUAL_VOL_NUMERIC) {
+            return format_tenths_numeric(d->actual_vol_tenths, out, out_sz);
+        }
+        if (d->actual_vol_mode == ACTUAL_VOL_DB) {
+            int num_tenths = d->actual_vol_tenths + 805;
+            if (num_tenths < 0) num_tenths = 0;
+            return format_tenths_numeric(num_tenths, out, out_sz);
+        }
+        return format_tenths_numeric(is_avr_scale ? d->volume * 5 : d->volume * 10, out, out_sz);
+    }
+    if (mode == VOL_DISPLAY_DB) {
+        if (d->actual_vol_mode == ACTUAL_VOL_DB) {
+            return format_tenths_db(d->actual_vol_tenths, out, out_sz);
+        }
+        if (d->actual_vol_mode == ACTUAL_VOL_NUMERIC) {
+            if (d->actual_vol_step_tenths == 5 || is_avr_scale) {
+                return format_tenths_db(d->actual_vol_tenths - 805, out, out_sz);
+            }
+            /* Soundbars/speakers with integer scale have no dB mapping. */
+            return format_tenths_numeric(d->actual_vol_tenths, out, out_sz);
+        }
+        if (is_avr_scale) {
+            return format_tenths_db(d->volume * 5 - 805, out, out_sz);
+        }
+        return format_tenths_numeric(d->volume * 10, out, out_sz);
+    }
+    return 0;
+}
+
+static const map_entry_t s_sound_mode_names[] = {
+    {"straight",            "Straight"},
+    {"surr_decoder",        "Surround Decoder"},
+    {"2ch_stereo",          "2ch Stereo"},
+    {"5ch_stereo",          "5ch Stereo"},
+    {"7ch_stereo",          "7ch Stereo"},
+    {"9ch_stereo",          "9ch Stereo"},
+    {"all_ch_stereo",       "All-Ch Stereo"},
+    {"standard",            "Standard"},
+    {"spectacle",           "Spectacle"},
+    {"sci-fi",              "Sci-Fi"},
+    {"adventure",           "Adventure"},
+    {"drama",               "Drama"},
+    {"mono_movie",          "Mono Movie"},
+    {"sports",              "Sports"},
+    {"action_game",         "Action Game"},
+    {"roleplaying_game",    "Roleplaying Game"},
+    {"music_video",         "Music Video"},
+    {"recital_opera",       "Recital/Opera"},
+    {"pavilion",            "Pavilion"},
+    {"disco",               "Disco"},
+    {"munich",              "Hall in Munich"},
+    {"hall_in_munich",      "Hall in Munich"},
+    {"vienna",              "Hall in Vienna"},
+    {"hall_in_vienna",      "Hall in Vienna"},
+    {"amsterdam",           "Hall in Amsterdam"},
+    {"hall_in_amsterdam",   "Hall in Amsterdam"},
+    {"church_in_freiburg",  "Church in Freiburg"},
+    {"church_in_royaumont", "Church in Royaumont"},
+    {"chamber",             "Chamber"},
+    {"village_vanguard",    "Village Vanguard"},
+    {"warehouse_loft",      "Warehouse Loft"},
+    {"cellar_club",         "Cellar Club"},
+    {"roxy_theatre",        "The Roxy Theatre"},
+    {"bottom_line",         "The Bottom Line"},
+    {"3d_surround",         "3D Surround"},
+    {"tv_program",          "TV Program"},
+    {NULL, NULL}
+};
+
+static void copy_trunc(char *dst, size_t dst_sz, const char *src) {
+    if (!dst || dst_sz == 0) return;
+    size_t i = 0;
+    if (src) {
+        while (src[i] && i + 1 < dst_sz) { dst[i] = src[i]; i++; }
+    }
+    dst[i] = '\0';
+}
+
+static void trim_ascii_spaces(char *s) {
+    if (!s || !s[0]) return;
+    char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    if (p != s) memmove(s, p, strlen(p) + 1);
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) s[--len] = '\0';
+}
+
+static void format_sound_program(const char *prog, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!prog || !prog[0] || plg_streq(prog, "none") || plg_streq(prog, "null")) return;
+    const char *pretty = lookup_val(s_sound_mode_names, prog);
+    if (pretty) {
+        copy_trunc(out, out_sz, pretty);
+        return;
+    }
+    size_t o = 0;
+    int cap = 1;
+    for (const char *p = prog; *p && o + 1 < out_sz; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '_') {
+            out[o++] = ' ';
+            cap = 1;
+        } else if (c >= 0x20 && c < 0x7f) {
+            out[o++] = (char)(cap ? toupper(c) : c);
+            cap = (c == '-' || c == ' ');
+        }
+    }
+    out[o] = '\0';
+    trim_ascii_spaces(out);
+}
+
+static int extract_json_obj(const char *json, const char *key, char *out, size_t out_sz) {
+    if (!json || !key || !out || out_sz == 0) return 0;
+    out[0] = '\0';
+    char search[72];
+    snprintf(search, sizeof(search), "\"%s\"", key);
+    const char *p = strstr(json, search);
+    if (!p) return 0;
+    p += strlen(search);
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p != ':') return 0;
+    p++;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p != '{') return 0;
+    const char *oe = find_obj_end(p);
+    if (!oe) return 0;
+    size_t olen = (size_t)(oe - p + 1);
+    if (olen >= out_sz) olen = out_sz - 1;
+    memcpy(out, p, olen);
+    out[olen] = '\0';
+    return 1;
+}
+
 static void parse_inputs_list(const char *inputs_json, dev_input_t *out, int *n_out, int max_in) {
     *n_out = 0;
     if (!inputs_json || inputs_json[0] != '[') return;
@@ -291,8 +529,10 @@ static void parse_inputs_list(const char *inputs_json, dev_input_t *out, int *n_
 static int apply_status_json(yxc_dev_t *d, const char *json) {
     int old_av = d->available, old_p = d->power, old_m = d->muted;
     int old_v = d->volume, old_mv = d->max_volume;
-    char old_in[64];
+    int old_avm = d->actual_vol_mode, old_avt = d->actual_vol_tenths;
+    char old_in[64], old_sm[32];
     snprintf(old_in, sizeof(old_in), "%s", d->input_name);
+    snprintf(old_sm, sizeof(old_sm), "%s", d->sound_mode);
 
     char pwr[16], mstr[16], in_id[64];
     plg_json_str(json, "power", pwr, sizeof(pwr));
@@ -304,6 +544,43 @@ static int apply_status_json(yxc_dev_t *d, const char *json) {
     long v = plg_json_int(json, "volume", -1);
     if (v >= 0) d->volume = (int)v;
 
+    /* Parse optional actual_volume object: {"mode":"db"|"numeric","value":-25.5,"unit":"dB"} */
+    char avbuf[128];
+    if (extract_json_obj(json, "actual_volume", avbuf, sizeof(avbuf))) {
+        char av_mode[16], av_val[24];
+        int tenths = 0;
+        plg_json_str(avbuf, "mode", av_mode, sizeof(av_mode));
+        plg_json_str(avbuf, "value", av_val, sizeof(av_val));
+        if (parse_tenths(av_val, &tenths)) {
+            if (plg_streq(av_mode, "db")) {
+                d->actual_vol_mode = ACTUAL_VOL_DB;
+                d->actual_vol_tenths = tenths;
+                d->actual_vol_step_tenths = 5;
+                if (d->volume >= 0) d->actual_vol_raw = d->volume;
+            } else if (plg_streq(av_mode, "numeric")) {
+                d->actual_vol_mode = ACTUAL_VOL_NUMERIC;
+                d->actual_vol_tenths = tenths;
+                if (d->volume > 0) {
+                    int diff5 = tenths - d->volume * 5;
+                    int diff10 = tenths - d->volume * 10;
+                    if (diff5 < 0) diff5 = -diff5;
+                    if (diff10 < 0) diff10 = -diff10;
+                    d->actual_vol_step_tenths = (diff5 <= diff10) ? 5 : 10;
+                } else {
+                    d->actual_vol_step_tenths = (d->max_volume > 100) ? 5 : 10;
+                }
+                if (d->volume >= 0) d->actual_vol_raw = d->volume;
+            }
+        }
+    } else if (v >= 0 && d->actual_vol_mode != ACTUAL_VOL_NONE && d->actual_vol_step_tenths > 0) {
+        /* UDP volume events omit actual_volume; keep calibrated value in sync between polls. */
+        int delta = d->volume - d->actual_vol_raw;
+        if (delta != 0) {
+            d->actual_vol_tenths += delta * d->actual_vol_step_tenths;
+            d->actual_vol_raw = d->volume;
+        }
+    }
+
     plg_json_str(json, "mute", mstr, sizeof(mstr));
     if (plg_streq(mstr, "true")) d->muted = 1;
     else if (plg_streq(mstr, "false")) d->muted = 0;
@@ -314,6 +591,29 @@ static int apply_status_json(yxc_dev_t *d, const char *json) {
         map_input_name(d, d->input_id, d->input_name, sizeof(d->input_name));
     }
 
+    char sp[32], dir[16], pdir[16];
+    plg_json_str(json, "sound_program", sp, sizeof(sp));
+    if (sp[0]) {
+        if (plg_streq(sp, "none") || plg_streq(sp, "null")) d->sound_program[0] = '\0';
+        else snprintf(d->sound_program, sizeof(d->sound_program), "%s", sp);
+    }
+    plg_json_str(json, "direct", dir, sizeof(dir));
+    if (plg_streq(dir, "true")) d->direct = 1;
+    else if (plg_streq(dir, "false")) d->direct = 0;
+    plg_json_str(json, "pure_direct", pdir, sizeof(pdir));
+    if (plg_streq(pdir, "true")) d->pure_direct = 1;
+    else if (plg_streq(pdir, "false")) d->pure_direct = 0;
+
+    if (d->pure_direct == 1) {
+        snprintf(d->sound_mode, sizeof(d->sound_mode), "Pure Direct");
+    } else if (d->direct == 1) {
+        snprintf(d->sound_mode, sizeof(d->sound_mode), "Direct");
+    } else if (d->sound_program[0]) {
+        format_sound_program(d->sound_program, d->sound_mode, sizeof(d->sound_mode));
+    } else {
+        d->sound_mode[0] = '\0';
+    }
+
     if (!is_netusb_input(d->input_id) || d->power != 1) {
         d->playing[0] = '\0';
     }
@@ -321,7 +621,9 @@ static int apply_status_json(yxc_dev_t *d, const char *json) {
     d->available = 1;
     d->has_state = 1;
     int changed = (old_av != d->available || old_p != d->power || old_m != d->muted ||
-                   old_v != d->volume || old_mv != d->max_volume || strcmp(old_in, d->input_name) != 0);
+                   old_v != d->volume || old_mv != d->max_volume ||
+                   old_avm != d->actual_vol_mode || old_avt != d->actual_vol_tenths ||
+                   strcmp(old_in, d->input_name) != 0 || strcmp(old_sm, d->sound_mode) != 0);
     if (changed && d->report_state) s_report_dirty = 1;
     return changed ? 1 : 0;
 }
@@ -565,7 +867,7 @@ static int execute_cmd(yxc_dev_t *d, const plg_msg_t *m, int *used_wol, char *er
 }
 
 static yxc_dev_t *upsert_dev(const char *dev_id, const char *host, int port,
-                             const char *zone, const char *mac, int from_inventory) {
+                             const char *zone, int vol_display, const char *mac, int from_inventory) {
     if (!dev_id || !dev_id[0] || !host || !host[0]) return NULL;
     yxc_dev_t *d = NULL;
     for (int i = 0; i < s_ndevs; i++) {
@@ -579,7 +881,10 @@ static yxc_dev_t *upsert_dev(const char *dev_id, const char *host, int port,
         d->power = -1;
         d->muted = -1;
         d->volume = -1;
+        d->direct = -1;
+        d->pure_direct = -1;
         d->max_volume = DEFAULT_MAX_VOL;
+        d->vol_display = vol_display >= 0 ? vol_display : VOL_DISPLAY_AUTO;
         d->report_state = from_inventory ? 1 : 0;
         d->seen_in_inv = from_inventory ? 1 : 0;
     } else if (from_inventory) {
@@ -599,6 +904,13 @@ static yxc_dev_t *upsert_dev(const char *dev_id, const char *host, int port,
     }
     d->port = (port > 0 && port <= 65535) ? port : DEFAULT_PORT;
     normalize_zone(zone, d->zone);
+    if (vol_display >= 0) {
+        int display_changed = (d->vol_display != vol_display);
+        d->vol_display = vol_display;
+        if (display_changed && d->report_state && d->has_state && d->available && d->volume >= 0) {
+            s_report_dirty = 1;
+        }
+    }
     if (mac && mac[0]) snprintf(d->mac, sizeof(d->mac), "%s", mac);
     return d;
 }
@@ -609,15 +921,16 @@ static void on_inv_device(const char *dev, const char *cfg, const char *inputs) 
     plg_json_str(dev, "stateSource", ss, sizeof(ss));
     if (strcmp(plug, ID) != 0 || !plg_streq(ss, "plugin")) return;
 
-    char dev_id[64], host[128], mac[24], zstr[16];
+    char dev_id[64], host[128], mac[24], zstr[16], vol_disp[16];
     plg_json_str(dev, "id", dev_id, sizeof(dev_id));
     const char *psrc = cfg[0] ? cfg : dev;
     plg_json_str(psrc, "host", host, sizeof(host));
     if (!host[0]) plg_json_str(psrc, "ip_address", host, sizeof(host));
     plg_json_str(psrc, "mac", mac, sizeof(mac));
     plg_json_str(psrc, "zone", zstr, sizeof(zstr));
+    plg_json_str(psrc, "volume_display", vol_disp, sizeof(vol_disp));
     long cp = plg_json_int(psrc, "port", DEFAULT_PORT);
-    yxc_dev_t *d = upsert_dev(dev_id, host, (int)cp, zstr, mac, 1);
+    yxc_dev_t *d = upsert_dev(dev_id, host, (int)cp, zstr, parse_vol_display(vol_disp), mac, 1);
     if (d && inputs && inputs[0]) {
         parse_inputs_list(inputs, d->inputs, &d->n_inputs, MAX_INPUTS);
     }
@@ -749,11 +1062,11 @@ static void maybe_report(void) {
     if (!s_report_dirty && !due_hb) return;
     if (s_last_report_ms && now - s_last_report_ms < REPORT_MIN_GAP_MS) return;
 
-    char states[3072];
+    char states[3584];
     size_t pos = 0;
     states[pos++] = '[';
     int count = 0;
-    for (int i = 0; i < s_ndevs && pos + 256 < sizeof(states); i++) {
+    for (int i = 0; i < s_ndevs && pos + 384 < sizeof(states); i++) {
         const yxc_dev_t *d = &s_devs[i];
         if (!d->report_state || !d->has_state) continue;
         char esc_id[128], esc_in[128];
@@ -776,6 +1089,21 @@ static void maybe_report(void) {
             pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
                                     ",\"volume\":%.3f,\"muted\":%s",
                                     norm, d->muted == 1 ? "true" : "false");
+            char vtxt[DS_VOLUME_TEXT_MAX + 1];
+            if (format_volume_text(d, vtxt, sizeof(vtxt))) {
+                pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
+                                        ",\"volumeText\":\"%s\"", vtxt);
+            }
+        }
+        if (d->available && d->sound_mode[0]) {
+            char sm_trunc[DS_SOUND_MODE_MAX + 1], esc_sm[64];
+            copy_trunc(sm_trunc, sizeof(sm_trunc), d->sound_mode);
+            trim_ascii_spaces(sm_trunc);
+            if (sm_trunc[0]) {
+                plg_json_escape(sm_trunc, esc_sm, sizeof(esc_sm));
+                pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
+                                        ",\"soundMode\":\"%s\"", esc_sm);
+            }
         }
         if (d->available && d->playing[0]) {
             pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
@@ -947,11 +1275,13 @@ static void handle_dgram(const char *buf) {
         return;
     }
     if (m.stale || !m.command[0] || !m.host[0]) return;
-    char mac[24], zstr[16], err[128];
+    char mac[24], zstr[16], vol_disp[16], err[128];
     plg_json_str(buf, "mac", mac, sizeof(mac));
     plg_json_str(buf, "zone", zstr, sizeof(zstr));
+    plg_json_str(buf, "volume_display", vol_disp, sizeof(vol_disp));
     long cp = plg_json_int(buf, "port", DEFAULT_PORT);
-    yxc_dev_t *d = upsert_dev(m.device_id[0] ? m.device_id : "0", m.host, (int)cp, zstr, mac, 0);
+    int vd = vol_disp[0] ? parse_vol_display(vol_disp) : -1;
+    yxc_dev_t *d = upsert_dev(m.device_id[0] ? m.device_id : "0", m.host, (int)cp, zstr, vd, mac, 0);
     if (!d) { plg_reply(-1, &m, 0, "device limit reached"); return; }
 
     int used_wol = 0;
@@ -1023,16 +1353,23 @@ static int run_probe(const char *host, int port, const char *zone) {
     d.power = -1;
     d.muted = -1;
     d.volume = -1;
+    d.direct = -1;
+    d.pure_direct = -1;
     d.max_volume = DEFAULT_MAX_VOL;
     if (poll_dev_status(&d, 0) != 0) {
         printf("[-] %s:%d unreachable\n", host, port);
         return 1;
     }
-    printf("[+] %s:%d zone=%s power=%s volume=%d/%d muted=%s input=%s%s%s\n",
+    char vtxt[DS_VOLUME_TEXT_MAX + 1] = "";
+    format_volume_text(&d, vtxt, sizeof(vtxt));
+    printf("[+] %s:%d zone=%s power=%s volume=%d/%d%s%s muted=%s input=%s%s%s%s%s\n",
            host, port, d.zone,
            d.power == 1 ? "on" : d.power == 0 ? "off" : "unknown",
-           d.volume, d.max_volume, d.muted == 1 ? "on" : "off",
+           d.volume, d.max_volume,
+           vtxt[0] ? " volumeText=" : "", vtxt,
+           d.muted == 1 ? "on" : "off",
            d.input_id[0] ? d.input_id : "(none)",
+           d.sound_mode[0] ? " soundMode=" : "", d.sound_mode,
            d.playing[0] ? " playing=" : "", d.playing);
     return 0;
 }
