@@ -25,6 +25,13 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include "plugin.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 #include "hub_devices.h"
 
 #define ID "sonos-upnp"
@@ -624,7 +631,7 @@ static void inv_device(const char *dev, const char *cfg) {
     if (nfound_players < MAX_STATES) found_players[nfound_players++] = player;
     plg_json_str(dev, "stateSource", v, sizeof(v));
     if (strcmp(v, "plugin") != 0 || s_nfound_st == MAX_STATES) return;
-    if (!s_found_st && !(s_found_st = calloc(MAX_STATES, sizeof(*s_found_st)))) return;
+    if (!s_found_st && !(s_found_st = tmp_alloc(MAX_STATES * sizeof(*s_found_st)))) return;
     state_t *d = &s_found_st[s_nfound_st];
     memset(d, 0, sizeof(*d));
     strcpy(d->id, player.id);
@@ -648,9 +655,9 @@ static void inv_done(void) {
             old->job.group == f->job.group) *f = *old;
         else changed = 1;
     }
-    if (!changed) { free(s_found_st); s_found_st = NULL; return; }
+    if (!changed) { tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st)); s_found_st = NULL; return; }
     memcpy(s_st, s_found_st, sizeof(s_st));
-    free(s_found_st); s_found_st = NULL;
+    tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st)); s_found_st = NULL;
     s_nst = s_nfound_st;
     s_dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s)\n", s_nst);
@@ -870,7 +877,7 @@ static int resolve_direct(const job_t *j) {
 static void req_close(void) {
     if (s_req.fd >= 0) close(s_req.fd);
     s_req.fd = -1;
-    free(s_out);
+    tmp_free(s_out, OUT_CAP);
     s_out = NULL;
 }
 
@@ -881,10 +888,10 @@ static int request(const char *ip, int port, int svc, const char *action, const 
     sin.sin_family = AF_INET;
     sin.sin_port = htons((uint16_t)port);
     if (plg_parse_ipv4(ip, &sin.sin_addr) != 0) return -1;
-    if (!s_in) s_in = malloc(IN_CAP);
-    char *body = malloc(BODY_CAP);
-    char *out = malloc(OUT_CAP);
-    if (!s_in || !body || !out) { free(body); free(out); return -1; }
+    if (!s_in) s_in = tmp_alloc(IN_CAP);
+    char *body = tmp_alloc(BODY_CAP);
+    char *out = tmp_alloc(OUT_CAP);
+    if (!s_in || !body || !out) { tmp_free(body, BODY_CAP); tmp_free(out, OUT_CAP); return -1; }
     const char *sv = s_svc[svc].name;
     int b = snprintf(body, BODY_CAP,
                      "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope "
@@ -899,24 +906,24 @@ static int request(const char *ip, int port, int svc, const char *action, const 
                        "SOAPACTION: \"urn:schemas-upnp-org:service:%s:1#%s\"\r\n"
                        "Content-Length: %d\r\nConnection: close\r\n\r\n%s",
                        s_svc[svc].path, ip, port, sv, action, b, body);
-    free(body);
+    tmp_free(body, BODY_CAP);
     if (n < 0 || (size_t)n >= OUT_CAP) {
-        free(out);
+        tmp_free(out, OUT_CAP);
         printf("[-] " ID ": %s request too large, not sent\n", action);
         return -2;
     }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { free(out); return -1; }
+    if (fd < 0) { tmp_free(out, OUT_CAP); return -1; }
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     if (connect(fd, (struct sockaddr *)&sin, sizeof(sin)) != 0 && errno != EINPROGRESS) {
         if (!is_state()) printf("[-] " ID ": %s to %s:%d: %s\n", action, ip, port, strerror(errno));
         close(fd);
-        free(out);
+        tmp_free(out, OUT_CAP);
         return -1;
     }
-    free(s_out);
+    tmp_free(s_out, OUT_CAP);
     s_out = out;
     s_req.fd = fd;
     s_req.out_len = (size_t)n;
@@ -950,7 +957,7 @@ static void job_end(void) {
 static void soap(int to_coord, int svc, const char *action, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
 static void soap(int to_coord, int svc, const char *action, const char *fmt, ...) {
-    char *args = malloc(BODY_CAP);
+    char *args = tmp_alloc(BODY_CAP);
     if (!args) { job_end(); return; }
     va_list ap;
     va_start(ap, fmt);
@@ -960,7 +967,7 @@ static void soap(int to_coord, int svc, const char *action, const char *fmt, ...
     if (n >= 0 && (size_t)n < BODY_CAP)
         rc = request(to_coord ? s_cur.cip : s_cur.pip, to_coord ? s_cur.cport : s_cur.pport, svc, action, args);
     else printf("[-] " ID ": %s arguments too large, not sent\n", action);
-    free(args);
+    tmp_free(args, BODY_CAP);
     if (rc == 0) return;
     if (rc == -1) { /* as when no answer comes */
         s_topo_at = 0;
@@ -1807,7 +1814,7 @@ static void req_done(int code, const char *err) {
         return;
     }
     step(code, s_in ? s_in : "", err);
-    if (s_phase == PH_IDLE) { free(s_in); s_in = NULL; }
+    if (s_phase == PH_IDLE) { tmp_free(s_in, IN_CAP); s_in = NULL; }
 }
 
 /* A chunked answer's body joined in place (Sonos sends large answers, such as favourites and the
@@ -1858,7 +1865,7 @@ static void req_step(short revents) {
             req_done(-1, strerror(errno));
         } else if (n > 0) {
             s_req.out_off += (size_t)n;
-            if (s_req.out_off == s_req.out_len) { free(s_out); s_out = NULL; }
+            if (s_req.out_off == s_req.out_len) { tmp_free(s_out, OUT_CAP); s_out = NULL; }
         }
         return;
     }
@@ -2018,15 +2025,15 @@ static int state_work(int fd) {
     }
     if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         nfound_players = s_nfound_st = 0;
-        if (!s_found_st) s_found_st = calloc(MAX_STATES, sizeof(*s_found_st));
-        if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+        if (!s_found_st) s_found_st = tmp_alloc(MAX_STATES * sizeof(*s_found_st));
+        if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
         if (s_found_st && s_inv) {
             inv_start(s_inv);
             s_inv_next = s_inv->next;
-            if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_found_st); s_found_st = NULL; }
+            if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st)); s_found_st = NULL; }
         } else {
-            free(s_inv); s_inv = NULL;
-            free(s_found_st); s_found_st = NULL;
+            tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st)); s_found_st = NULL;
             s_inv_next = now + 5000;
         }
     }
@@ -2140,8 +2147,8 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, p[3].revents, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 s_inv_next = s_inv->next;
-                free(s_found_st); s_found_st = NULL;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st)); s_found_st = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
         if (s_phase == PH_SSDP) {
@@ -2153,10 +2160,10 @@ int main(int argc, char **argv) {
         }
     }
     req_close();
-    free(s_in);
-    free(s_found_st);
+    tmp_free(s_in, IN_CAP);
+    tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st));
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
     if (s_ssdp >= 0) close(s_ssdp);
     close(fd);
     unlink(path);
