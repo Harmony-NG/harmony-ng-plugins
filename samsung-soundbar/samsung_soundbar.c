@@ -822,10 +822,13 @@ int main(int argc, char **argv) {
             const short r[2] = {pfd[P_SSDP].revents, pfd[P_SSDP + 1].revents};
             find_step(r, pfd[P_DESC].revents);
         }
-        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pfd[P_INV].revents, inv_device)) {
-            inv_done();
-            free(s_inv);
-            s_inv = NULL;
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pfd[P_INV].revents, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                s_inv_next = s_inv->next;
+                free(s_new); s_new = NULL;
+                free(s_inv); s_inv = NULL;
+            }
         }
         if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) {
             s_nnew = 0;
