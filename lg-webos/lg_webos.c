@@ -13,6 +13,13 @@
 #include "ws.h"
 #include "wol.h"
 #include "lg_manifest.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "lg-webos"
 #define CONNECT_MS 2000
@@ -186,9 +193,9 @@ static void tv_close(void) {
     else if (s_live.opened) live_later(); /* it did not take the registration: not again at once */
     s_live.opened = 0;
     ws_close(&s_pws);
-    free(s_ptls); s_ptls = NULL;
+    tmp_free(s_ptls, sizeof(*s_ptls)); s_ptls = NULL;
     ws_close(&s_ws);
-    free(s_tls); s_tls = NULL;
+    tmp_free(s_tls, sizeof(*s_tls)); s_tls = NULL;
     s_tv.registered = s_tv.prompt = 0;
     s_tv.pointer_url[0] = '\0';
     s_tv.host[0] = '\0';
@@ -205,7 +212,7 @@ static int send_register(void) {
     key_path(s_tv.host, path, sizeof(path));
     plg_read_file(path, key, sizeof(key));
     plg_json_escape(key, esc, sizeof(esc));
-    char *msg = malloc(4096);
+    char *msg = tmp_alloc(4096);
     if (!msg) return -1;
     snprintf(msg, 4096,
              "{\"type\":\"register\",\"id\":\"register_0\",\"payload\":{\"forcePairing\":false,"
@@ -213,7 +220,7 @@ static int send_register(void) {
              key[0] ? "\"client-key\":\"" : "", esc, key[0] ? "\"," : "",
              s_tv.signed_failed ? LG_MANIFEST_UNSIGNED : LG_MANIFEST_SIGNED);
     int rc = ws_send_text(&s_ws, msg);
-    free(msg);
+    tmp_free(msg, 4096);
     return rc;
 }
 
@@ -230,13 +237,13 @@ static int pointer_connect(void) {
     const char *path = strchr(u, '/');
     char pin[200];
     snprintf(pin, sizeof(pin), "%s/tv-%s.pin", s_data, s_tv.host);
-    free(s_ptls); s_ptls = NULL;
+    tmp_free(s_ptls, sizeof(*s_ptls)); s_ptls = NULL;
     if (secure) {
-        s_ptls = calloc(1, sizeof(*s_ptls));
+        s_ptls = tmp_alloc(sizeof(*s_ptls));
         if (!s_ptls) return -1;
     }
     if (ws_connect(&s_pws, s_tv.host, port, path ? path : "/", secure ? s_ptls : NULL, pin, CONNECT_MS) != 0) {
-        free(s_ptls); s_ptls = NULL;
+        tmp_free(s_ptls, sizeof(*s_ptls)); s_ptls = NULL;
         printf("[-] " ID ": the pointer socket of %s did not open\n", s_tv.host);
         return -1;
     }
@@ -317,7 +324,7 @@ static void on_msg(const char *msg) {
 }
 
 static void pump(ws_t *w, int wait_ms, int until_registered) {
-    char *msg = malloc(16384);
+    char *msg = tmp_alloc(16384);
     if (!msg) return;
     uint64_t end = plg_mono_ms() + (uint64_t)wait_ms;
     do {
@@ -339,7 +346,7 @@ static void pump(ws_t *w, int wait_ms, int until_registered) {
         if (w == &s_ws && n > 0) on_msg(msg);
     } while (wait_ms && plg_mono_ms() < end &&
              (until_registered ? !s_tv.registered : !s_tv.pointer_url[0]));
-    free(msg);
+    tmp_free(msg, 16384);
 }
 
 /* A new connection to host (wss, else ws; ports 1: only the one that prefer_ws says) with the registration sent.
@@ -353,15 +360,15 @@ static int tv_open(const char *host, int ports) {
     for (int i = 0; i < ports && ok != 0; i++) {
         int wss = (i == 0) != (s_tv.prefer_ws != 0);
         if (wss && !s_tls) {
-            s_tls = calloc(1, sizeof(*s_tls));
+            s_tls = tmp_alloc(sizeof(*s_tls));
             if (!s_tls) continue;
         }
         ok = ws_connect(&s_ws, host, wss ? LG_PORT_WSS : LG_PORT_WS, "/", wss ? s_tls : NULL, pin, CONNECT_MS);
         if (ok == 0) {
-            if (!wss) { free(s_tls); s_tls = NULL; }
+            if (!wss) { tmp_free(s_tls, sizeof(*s_tls)); s_tls = NULL; }
             s_tv.prefer_ws = !wss;
         } else if (wss) {
-            free(s_tls); s_tls = NULL;
+            tmp_free(s_tls, sizeof(*s_tls)); s_tls = NULL;
         }
     }
     if (ok != 0 || send_register() != 0) {
@@ -755,14 +762,14 @@ static void live_name(const char *msg, int ok, unsigned seq) {
     int k = 0;
     while (k < MAX_NAMES && !(s_live.name[k].st == NM_ASKED && s_live.name[k].seq == seq)) k++;
     if (k == MAX_NAMES) return;
-    char *own = malloc(4096);
+    char *own = tmp_alloc(4096);
     if (!own) return;
     char v[256] = "", id[64];
     const char *info = ok ? json_at(msg, "appInfo", '{') : NULL;
     plg_json_str(msg, "returnValue", id, sizeof(id));
     if (info && strcmp(id, "false") != 0 && json_own(info, own, 4096) && json_at(own, "title", '"'))
         plg_json_str(own, "title", v, sizeof(v));
-    free(own);
+    tmp_free(own, 4096);
     plg_json_str(msg, "appId", id, sizeof(id));
     if (id[0] && strcmp(id, s_live.name[k].id) != 0) v[0] = '\0';
     hub_media_text(v, s_live.name[k].title, sizeof(s_live.name[k].title)); /* as the Hub takes text */
@@ -938,7 +945,7 @@ static void try_start(void) {
         close(fd);
         there = 1;
         ws_t w = { .fd = -1 };
-        tls_conn_t *t = ws ? NULL : calloc(1, sizeof(*t));
+        tls_conn_t *t = ws ? NULL : tmp_alloc(sizeof(*t));
         if (!ws && !t) _exit(-1);
         if (ws_connect(&w, s_live.host, port, "/", t, pin, TRY_MS) == 0) _exit(ws);
     }
@@ -1071,11 +1078,11 @@ static void inv_done(void) {
     if (!s_new) return;
     if (s_new->n == s_live.n_id && strcmp(s_new->host, s_live.host) == 0 &&
         (!s_live.n_id || !memcmp(s_new->dev, s_live.dev, (size_t)s_live.n_id * sizeof(*s_live.dev)))) {
-        free(s_new); s_new = NULL;
+        tmp_free(s_new, sizeof(*s_new)); s_new = NULL;
         return;
     }
     hdev_t *next = s_new->n ? malloc((size_t)s_new->n * sizeof(*s_live.dev)) : NULL;
-    if (s_new->n && !next) { free(s_new); s_new = NULL; return; }
+    if (s_new->n && !next) { tmp_free(s_new, sizeof(*s_new)); s_new = NULL; return; }
     if (next) memcpy(next, s_new->dev, (size_t)s_new->n * sizeof(*s_live.dev));
     if (strcmp(s_new->host, s_live.host) != 0) {
         try_stop();
@@ -1098,7 +1105,7 @@ static void inv_done(void) {
     s_live.empty = !s_new->n;
     s_live.n_id = s_new->n;
     s_live.dev = next;
-    free(s_new); s_new = NULL;
+    tmp_free(s_new, sizeof(*s_new)); s_new = NULL;
     s_live.dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_live.n_id);
     if (s_live.n_id && !has_key(s_live.host)) printf("[-] " ID ": %s is not paired, its state is not known\n", s_live.host);
@@ -1106,19 +1113,19 @@ static void inv_done(void) {
 
 static void inv_read(void) {
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    if (!s_new) s_new = calloc(1, sizeof(*s_new));
+    if (!s_new) s_new = tmp_alloc(sizeof(*s_new));
     else memset(s_new, 0, sizeof(*s_new));
-    if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+    if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
     if (!s_new || !s_inv) {
-        free(s_new); s_new = NULL;
-        free(s_inv); s_inv = NULL;
+        tmp_free(s_new, sizeof(*s_new)); s_new = NULL;
+        tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
         s_inv_next = plg_mono_ms() + 5000;
         return;
     }
     inv_start(s_inv);
     if (plg_event_on("config_changed")) s_inv->next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
     s_inv_next = s_inv->next;
-    if (s_inv->fd < 0) { free(s_new); s_new = NULL; free(s_inv); s_inv = NULL; }
+    if (s_inv->fd < 0) { tmp_free(s_new, sizeof(*s_new)); s_new = NULL; tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; }
 }
 
 /* When the next report is due */
@@ -1448,8 +1455,8 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 if (s_inv_next) s_inv_next = s_inv->next;
-                free(s_new); s_new = NULL;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_new, sizeof(*s_new)); s_new = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
         live_step();
@@ -1457,7 +1464,8 @@ int main(int argc, char **argv) {
     }
     try_stop();
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(s_new, sizeof(*s_new));
     free(s_live.dev);
     tv_close();
     close(fd);
