@@ -552,6 +552,49 @@
       }
     },
     {
+      "id": "kodi",
+      "name": "Kodi",
+      "version": "0.1.7",
+      "min_harmony_version": "4.0.1",
+      "author": "Harmony-NG Community",
+      "description": "Controls Kodi over the network (JSON-RPC over WebSocket). Live status for power, volume, mute, play status (playing, paused or idle), title, artist, album and position.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/kodi",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/kodi-v0.1.7/kodi-plugin-v4-time64.tar.gz",
+      "sha256": "6655c24637eaf4f1ac439ed94ff127d6b874dc8a0d34331e454416ff0c02dae5",
+      "platform": "v4-time64",
+      "unpacked_bytes": 66150,
+      "next": [
+        {
+          "version": "0.1.7",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/kodi-v0.1.7/kodi-plugin-linux-arm64.tar.gz",
+          "sha256": "8a8d8ca63f83c429dc41d26a0500e05f25b30134b8be1b896ec62cad6425b400",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 156726
+        },
+        {
+          "version": "0.1.7",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/kodi-v0.1.7/kodi-plugin-linux-armhf.tar.gz",
+          "sha256": "5058bd151d71ccabd98e4010ffb75c6151a21124f432f1b6fe6b828dc5026750",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 139982
+        },
+        {
+          "version": "0.1.7",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/kodi-v0.1.7/kodi-plugin-linux-x86_64.tar.gz",
+          "sha256": "caf66d13cddaee7049a6ad14d13b8aa28baae3518e9a9b15f36a0e5f03c01d94",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 144487
+        }
+      ],
+      "device_definition": {
+        "device_type": "kodi",
+        "display_name": "Kodi"
+      }
+    },
+    {
       "id": "lg-webos",
       "name": "LG webOS TV",
       "version": "1.0.3",
