@@ -44,7 +44,8 @@ static int s_misses[BRAVIA_MAX_DEVS];
 static uint64_t s_skip_until[BRAVIA_MAX_DEVS];
 static uint64_t s_burst_end[BRAVIA_MAX_DEVS];
 static uint64_t s_burst_still[BRAVIA_MAX_DEVS];
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static int s_quiet;
 static uint64_t s_last_state_ms;
 
@@ -67,7 +68,7 @@ static void inv_device(const char *dev, const char *cfg) {
     d->n_in = 0;
     for (int i = 0; i < 16; i++) {
         const char *cmd = NULL;
-        const char *name = inv_input(&s_inv, i, &cmd);
+        const char *name = inv_input(s_inv, i, &cmd);
         if (!name) break;
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in].cmd, sizeof(d->in[0].cmd), "%s", cmd ? cmd : "");
@@ -473,7 +474,7 @@ static void handle_setup(int fd, const char *buf) {
 
 static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0) {
-        if (plg_json_has(buf, "files", "devices")) s_inv.next = plg_mono_ms();
+        if (plg_json_has(buf, "files", "devices")) s_inv_next = plg_mono_ms();
         return;
     }
     if (strcmp(name, "command_sent") == 0) {
@@ -584,16 +585,19 @@ int main(int argc, char **argv) {
     char buf[4096];
     while (plg_running) {
         uint64_t now = plg_mono_ms();
-        if (s_inv.fd < 0 && now >= s_inv.next) {
+        if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
             s_nlisted = 0;
             if (!s_listed) s_listed = calloc(BRAVIA_MAX_DEVS, sizeof(*s_listed));
             else memset(s_listed, 0, BRAVIA_MAX_DEVS * sizeof(*s_listed));
-            if (s_listed) {
-                inv_start(&s_inv);
-                if (s_inv.fd < 0) { free(s_listed); s_listed = NULL; }
-                else if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (s_listed && s_inv) {
+                inv_start(s_inv);
+                s_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : s_inv->next;
+                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_listed); s_listed = NULL; }
             } else {
-                s_inv.next = now + 5000;
+                free(s_inv); s_inv = NULL;
+                free(s_listed); s_listed = NULL;
+                s_inv_next = now + 5000;
             }
         }
         int wait = 1000;
@@ -606,7 +610,7 @@ int main(int argc, char **argv) {
             if (s_burst_end[i] > now && wait > BURST_STEP_MS) wait = BURST_STEP_MS;
         }
         struct pollfd p[2] = {{.fd = fd, .events = POLLIN},
-                              {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+                              {.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT}};
         int r = poll(p, 2, wait);
         if (r < 0 && errno != EINTR) break;
         if (r > 0 && p[0].revents) {
@@ -614,7 +618,11 @@ int main(int argc, char **argv) {
             if (got < 0) break;
             if (got > 0) handle(fd, buf);
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, r > 0 ? p[1].revents : 0, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, r > 0 ? p[1].revents : 0, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
         now = plg_mono_ms();
         int burst_due = 0;
         for (int i = 0; i < s_ndevs; i++) {
@@ -626,7 +634,8 @@ int main(int argc, char **argv) {
             report_states(fd);
         }
     }
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
     free(s_listed);
     free(s_devs);
     close(fd);
