@@ -1,11 +1,11 @@
 {
   "id": "fire-tv",
   "name": "Amazon Fire TV Remote",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "platform": "v4-time64",
-  "min_harmony_version": "4.0.0",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
-  "description": "Fire TV sticks, cubes and Fire TV Edition sets over the local service of the Fire TV remote app: 4-digit PIN pairing, navigation, playback, apps, text and wake. No ADB or developer mode.",
+  "description": "Fire TV sticks, cubes and Fire TV Edition sets over the local service of the Fire TV remote app: 4-digit PIN pairing, navigation, playback, apps, text, wake, and reachability state. No ADB or developer mode.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/fire-tv",
   "entrypoint": "bin/fire_tv",
   "requires_libs": [
@@ -15,6 +15,33 @@
     "manifest.json",
     "bin/fire_tv"
   ],
+  "events": [
+    "config_changed"
+  ],
+  "setup": {
+    "mode": "schema",
+    "title": "Fire TV Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure Amazon Fire TV",
+      "description": "Check pairing/status (note: Fire TV does not report discrete power over this protocol; light standby still responds), clear saved pairing, or list installed apps.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "Fire TV Connection",
+          "fields": [
+            { "key": "host", "label": "Hostname / IP Address", "type": "text", "placeholder": "192.168.1.65" },
+            { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "text", "placeholder": "learned while the Fire TV is on" }
+          ],
+          "actions": [
+            { "id": "check_status", "label": "Check Status", "primary": true },
+            { "id": "list_apps", "label": "List Installed Apps" },
+            { "id": "reset_pair", "label": "Clear Pairing" }
+          ]
+        }
+      ]
+    }
+  },
   "pairing": {
     "supported": true,
     "type": "pin_display",
