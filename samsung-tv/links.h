@@ -112,12 +112,12 @@ static void linked_again(void) {
 
 static void linked_read(void) {
     s_states_at = plg_mono_ms();
-    if (!s_states_of) s_states_of = calloc(1, sizeof(*s_states_of));
+    if (!s_states_of) s_states_of = tmp_alloc(sizeof(*s_states_of));
     if (!s_states_of) { s_states_next = s_states_at + 5000; return; }
     inv_start(s_states_of);
     s_states_of->state = 1;
     s_states_next = s_states_of->next;
-    if (s_states_of->fd < 0) { free(s_states_of); s_states_of = NULL; }
+    if (s_states_of->fd < 0) { tmp_free(s_states_of, sizeof(*s_states_of)); s_states_of = NULL; }
 }
 
 static void linked_state(const char *dev, const char *cfg) {
