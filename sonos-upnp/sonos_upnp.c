@@ -602,7 +602,8 @@ static void state_report(int fd) {
 
 /* ---- The Hub's device list: which devices to report ---- */
 
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static state_t *s_found_st; /* the devices of the list being read */
 static int s_nfound_st;
 
@@ -2015,17 +2016,21 @@ static int state_work(int fd) {
                                                 : "the Hub has no media fields (firmware before 4.1.0): not reported");
         if (s_media == 1) s_dirty = 1;
     }
-    if (s_inv.fd < 0 && now >= s_inv.next) {
+    if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         nfound_players = s_nfound_st = 0;
         if (!s_found_st) s_found_st = calloc(MAX_STATES, sizeof(*s_found_st));
-        if (s_found_st) {
-            inv_start(&s_inv);
-            if (s_inv.fd < 0) { free(s_found_st); s_found_st = NULL; }
+        if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+        if (s_found_st && s_inv) {
+            inv_start(s_inv);
+            s_inv_next = s_inv->next;
+            if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_found_st); s_found_st = NULL; }
         } else {
-            s_inv.next = now + 5000;
+            free(s_inv); s_inv = NULL;
+            free(s_found_st); s_found_st = NULL;
+            s_inv_next = now + 5000;
         }
     }
-    at = s_inv.fd >= 0 ? s_inv.deadline : s_inv.next;
+    at = s_inv && s_inv->fd >= 0 ? s_inv->deadline : s_inv_next;
     if (s_nst || s_dirty) {
         uint64_t r = s_reported + (s_dirty ? STATE_COALESCE_MS : STATE_HEARTBEAT_MS);
         if (!s_reported || now >= r) {
@@ -2112,9 +2117,9 @@ int main(int argc, char **argv) {
             int left = s_ssdp_deadline > now ? (int)(s_ssdp_deadline - now) : 0;
             if (timeout < 0 || left < timeout) timeout = left;
         }
-        if (s_inv.fd >= 0) {
-            p[3].fd = s_inv.fd;
-            p[3].events = s_inv.sent ? POLLIN : POLLOUT;
+        if (s_inv && s_inv->fd >= 0) {
+            p[3].fd = s_inv->fd;
+            p[3].events = s_inv->sent ? POLLIN : POLLOUT;
         }
         int r = poll(p, 4, timeout);
         if (r < 0) {
@@ -2131,7 +2136,11 @@ int main(int argc, char **argv) {
                 handle(buf);
             }
         }
-        if (p[3].fd >= 0 && inv_step(&s_inv, p[3].revents, inv_device)) inv_done();
+        if (p[3].fd >= 0 && s_inv && inv_step(s_inv, p[3].revents, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
         if (s_phase == PH_SSDP) {
             if (p[2].revents & POLLIN) ssdp_read();
             /* a command needs one speaker; the pairing button lists every one, so it listens on */
@@ -2143,7 +2152,8 @@ int main(int argc, char **argv) {
     req_close();
     free(s_in);
     free(s_found_st);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
     if (s_ssdp >= 0) close(s_ssdp);
     close(fd);
     unlink(path);
