@@ -2119,12 +2119,28 @@
           "unpacked_bytes": 88674
         },
         {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-v4-time64.tar.gz",
+          "sha256": "03a498b4a62652d4374819c10a2ccc6cfd90fd7c3d7bd7d16dc955decda54920",
+          "min_harmony_version": "4.0.1",
+          "platform": "v4-time64",
+          "unpacked_bytes": 62641
+        },
+        {
           "version": "1.0.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.0/yamaha-musiccast-plugin-linux-arm64.tar.gz",
           "sha256": "51ca21ade2acb49b88016de54696a1c8337f3e58d0a57907d8cb0723221446bd",
           "min_harmony_version": "4.0.0",
           "platform": "linux-arm64",
           "unpacked_bytes": 149948
+        },
+        {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-linux-arm64.tar.gz",
+          "sha256": "19125eda0dc72a72319f1c50b312193c8ab6ca4960c6c00b1459172fbc29bbd4",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 154263
         },
         {
           "version": "1.0.0",
@@ -2135,12 +2151,28 @@
           "unpacked_bytes": 133188
         },
         {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-linux-armhf.tar.gz",
+          "sha256": "dde092aeed5ee17e8c0c249f29bcbeb31f5d93a5f3fc5b164b92bfdb3dc3caf4",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 137503
+        },
+        {
           "version": "1.0.0",
           "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.0/yamaha-musiccast-plugin-linux-x86_64.tar.gz",
           "sha256": "aef54b3225390595c55fb08c0dac6fbfe5337f1cf8efb62d10ba55beec0cf91f",
           "min_harmony_version": "4.0.0",
           "platform": "linux-x86_64",
           "unpacked_bytes": 141829
+        },
+        {
+          "version": "1.0.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/yamaha-musiccast-v1.0.1/yamaha-musiccast-plugin-linux-x86_64.tar.gz",
+          "sha256": "d1725b42cbd6641e530b301911bc5939b647be0031d963fb6a13d1339e1cea85",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 142048
         }
       ],
       "device_definition": {
