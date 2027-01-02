@@ -127,7 +127,7 @@ typedef struct {
 enum { PW_UNKNOWN = -1, PW_OFF, PW_ON };
 static struct {
     char host[64];              /* empty: none */
-    hdev_t dev[MAX_DEVS];       /* the Hub's devices with this TV */
+    hdev_t *dev;                /* the Hub's devices with this TV (heap-allocated to n_id) */
     int n_id;
     int power;                  /* the last one that the TV confirmed */
     uint64_t doubt_ms;          /* since when it may not hold any more, 0: it does */
@@ -157,8 +157,9 @@ static struct {
     uint64_t other_ms;          /* the last command for another TV */
     int dirty, empty;           /* something new to report; no device left: say so once */
     uint64_t reported_ms, hold_ms, hold_in_ms; /* hold: after a power command, after one for an input */
-} s_live = { .power = PW_UNKNOWN, .vol = -1, .muted = -1 };
-static inv_t s_inv = { .fd = -1 };
+} s_live; /* power/vol/muted set to unknown/-1 in main() so s_live stays out of .data */
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 typedef struct { char host[64]; hdev_t dev[MAX_DEVS]; int n; } new_list_t;
 static new_list_t *s_new; /* the device list being read */
 
@@ -1058,7 +1059,7 @@ static void inv_device(const char *dev, const char *cfg) {
     hdev_t *d = &s_new->dev[s_new->n++];
     snprintf(d->id, sizeof(d->id), "%s", id);
     const char *name, *cmd;
-    for (; d->n_in < MAX_INPUTS && (name = inv_input(&s_inv, d->n_in, &cmd)); d->n_in++) {
+    for (; d->n_in < MAX_INPUTS && (name = inv_input(s_inv, d->n_in, &cmd)); d->n_in++) {
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         d->in[d->n_in].by_name = !input_command(cmd);
         app_of_command(cmd, d->in[d->n_in].app, sizeof(d->in[0].app));
@@ -1069,14 +1070,18 @@ static void inv_device(const char *dev, const char *cfg) {
 static void inv_done(void) {
     if (!s_new) return;
     if (s_new->n == s_live.n_id && strcmp(s_new->host, s_live.host) == 0 &&
-        !memcmp(s_new->dev, s_live.dev, sizeof(s_live.dev))) {
+        (!s_live.n_id || !memcmp(s_new->dev, s_live.dev, (size_t)s_live.n_id * sizeof(*s_live.dev)))) {
         free(s_new); s_new = NULL;
         return;
     }
+    hdev_t *next = s_new->n ? malloc((size_t)s_new->n * sizeof(*s_live.dev)) : NULL;
+    if (s_new->n && !next) { free(s_new); s_new = NULL; return; }
+    if (next) memcpy(next, s_new->dev, (size_t)s_new->n * sizeof(*s_live.dev));
     if (strcmp(s_new->host, s_live.host) != 0) {
         try_stop();
         unsigned conn = s_live.conn;
         uint64_t reported = s_live.reported_ms;
+        free(s_live.dev);
         memset(&s_live, 0, sizeof(s_live));
         s_live.conn = conn;
         s_live.reported_ms = reported;
@@ -1087,10 +1092,12 @@ static void inv_done(void) {
         s_live.doubt_ms = plg_mono_ms(); /* not "unknown" at once: the TV is asked now */
         snprintf(s_live.host, sizeof(s_live.host), "%s", s_new->host);
         if (s_ws.fd >= 0 && s_tv.registered && live_is(s_tv.host)) live_subscribe();
+    } else {
+        free(s_live.dev);
     }
     s_live.empty = !s_new->n;
     s_live.n_id = s_new->n;
-    memcpy(s_live.dev, s_new->dev, sizeof(s_live.dev));
+    s_live.dev = next;
     free(s_new); s_new = NULL;
     s_live.dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_live.n_id);
@@ -1098,13 +1105,19 @@ static void inv_done(void) {
 }
 
 static void inv_read(void) {
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
     if (!s_new) s_new = calloc(1, sizeof(*s_new));
     else memset(s_new, 0, sizeof(*s_new));
-    if (!s_new) { s_inv.next = plg_mono_ms() + 5000; return; }
-    inv_start(&s_inv);
-    if (s_inv.fd < 0) { free(s_new); s_new = NULL; }
-    else if (plg_event_on("config_changed")) s_inv.next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+    if (!s_new || !s_inv) {
+        free(s_new); s_new = NULL;
+        free(s_inv); s_inv = NULL;
+        s_inv_next = plg_mono_ms() + 5000;
+        return;
+    }
+    inv_start(s_inv);
+    s_inv_next = s_inv->next + (plg_event_on("config_changed") ? 9 * INVENTORY_MS : 0); /* seldom: an event can get lost */
+    if (s_inv->fd < 0) { free(s_new); s_new = NULL; free(s_inv); s_inv = NULL; }
 }
 
 /* When the next report is due */
@@ -1269,7 +1282,7 @@ static void handle(int fd, const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) { /* first: an event is never a command */
         if (strcmp(event, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
-            s_inv.next = 0;
+            s_inv_next = 0;
         } else if (strcmp(event, "command_sent") == 0 && s_live.sub) {
             char pwr[16], inp[64];
             plg_json_str(buf, "power", pwr, sizeof(pwr));
@@ -1412,12 +1425,15 @@ int main(int argc, char **argv) {
     s_data = plg_data_dir(ID);
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     int reports = hub && hub[0];
+    s_live.power = PW_UNKNOWN;
+    s_live.vol = -1;
+    s_live.muted = -1;
     char buf[4096];
     while (plg_running) {
-        if (reports && plg_mono_ms() >= s_inv.next && (s_inv.fd < 0 || !s_inv.next)) inv_read();
+        if (reports && plg_mono_ms() >= s_inv_next && (!s_inv || s_inv->fd < 0 || !s_inv_next)) inv_read();
         struct pollfd pfd[4] = { { .fd = fd, .events = POLLIN }, { .fd = s_ws.fd, .events = POLLIN },
                                  { .fd = s_pws.fd, .events = POLLIN },
-                                 { .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT } };
+                                 { .fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT } };
         int pending = ws_pending(&s_ws) || ws_pending(&s_pws);
         int pr = pending ? 1 : poll(pfd, 4, live_wait(s_pair.host[0] || s_input.host[0] ? 100 : 1000));
         if (pr < 0 && errno != EINTR) break;
@@ -1427,12 +1443,18 @@ int main(int argc, char **argv) {
         if (pr > 0 && (pfd[0].revents & POLLIN) && plg_recv(fd, buf, sizeof(buf), 0) > 0) handle(fd, buf);
         input_step();
         register_step();
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pr > 0 ? pfd[3].revents : 0, inv_device)) {
+            inv_done();
+            free(s_inv);
+            s_inv = NULL;
+        }
         live_step();
         if (reports && plg_mono_ms() >= report_at()) report(fd);
     }
     try_stop();
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
+    free(s_live.dev);
     tv_close();
     close(fd);
     unlink(path);
