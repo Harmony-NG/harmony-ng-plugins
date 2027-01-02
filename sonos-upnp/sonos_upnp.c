@@ -612,7 +612,7 @@ static void state_report(int fd) {
 static inv_t *s_inv;
 static uint64_t s_inv_next;
 static state_t *s_found_st; /* the devices of the list being read */
-static int s_nfound_st;
+static int s_nfound_st, s_inv_oom;
 
 /* Browsing is on demand. Do not start polling speakers without state reporting. */
 typedef struct { char id[64], host[64]; int port; } player_t;
@@ -631,7 +631,10 @@ static void inv_device(const char *dev, const char *cfg) {
     if (nfound_players < MAX_STATES) found_players[nfound_players++] = player;
     plg_json_str(dev, "stateSource", v, sizeof(v));
     if (strcmp(v, "plugin") != 0 || s_nfound_st == MAX_STATES) return;
-    if (!s_found_st && !(s_found_st = tmp_alloc(MAX_STATES * sizeof(*s_found_st)))) return;
+    if (!s_found_st && !(s_found_st = tmp_alloc(MAX_STATES * sizeof(*s_found_st)))) {
+        s_inv_oom = 1;
+        return;
+    }
     state_t *d = &s_found_st[s_nfound_st];
     memset(d, 0, sizeof(*d));
     strcpy(d->id, player.id);
@@ -647,7 +650,20 @@ static void inv_device(const char *dev, const char *cfg) {
 static void inv_done(void) {
     nplayers = nfound_players;
     memcpy(players, found_players, sizeof players);
-    if (!s_found_st) return;
+    if (s_inv_oom) {
+        s_inv_oom = 0;
+        tmp_free(s_found_st, MAX_STATES * sizeof(*s_found_st));
+        s_found_st = NULL;
+        return;
+    }
+    if (!s_found_st) {
+        if (s_nst) {
+            s_nst = 0;
+            s_dirty = 1;
+            printf("[*] " ID ": reporting the state of 0 device(s)\n");
+        }
+        return;
+    }
     int changed = s_nfound_st != s_nst;
     for (int i = 0; i < s_nfound_st; i++) {
         state_t *f = &s_found_st[i], *old = state_find(f->id);
@@ -881,17 +897,17 @@ static void req_close(void) {
     s_out = NULL;
 }
 
-/* Starts a SOAP request to ip:port. -1 when it could not connect, -2 when it is too large (logged). */
+/* Starts a SOAP request to ip:port. -1 when it could not connect, -2 when it is too large (logged),
+ * -3 on out of memory. */
 static int request(const char *ip, int port, int svc, const char *action, const char *args) {
     struct sockaddr_in sin;
     memset(&sin, 0, sizeof(sin));
     sin.sin_family = AF_INET;
     sin.sin_port = htons((uint16_t)port);
     if (plg_parse_ipv4(ip, &sin.sin_addr) != 0) return -1;
-    if (!s_in) s_in = tmp_alloc(IN_CAP);
     char *body = tmp_alloc(BODY_CAP);
     char *out = tmp_alloc(OUT_CAP);
-    if (!s_in || !body || !out) { tmp_free(body, BODY_CAP); tmp_free(out, OUT_CAP); return -1; }
+    if (!body || !out) { tmp_free(body, BODY_CAP); tmp_free(out, OUT_CAP); return -3; }
     const char *sv = s_svc[svc].name;
     int b = snprintf(body, BODY_CAP,
                      "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope "
@@ -923,6 +939,12 @@ static int request(const char *ip, int port, int svc, const char *action, const 
         tmp_free(out, OUT_CAP);
         return -1;
     }
+    if (!s_in) s_in = tmp_alloc(IN_CAP);
+    if (!s_in) {
+        close(fd);
+        tmp_free(out, OUT_CAP);
+        return -3;
+    }
     tmp_free(s_out, OUT_CAP);
     s_out = out;
     s_req.fd = fd;
@@ -941,6 +963,8 @@ static void step(int code, const char *resp, const char *err);
 
 static void browser_failed(void);
 static void job_end(void) {
+    tmp_free(s_in, IN_CAP);
+    s_in = NULL;
     if (s_job.cmd == C_BROWSER) browser_failed();
     s_phase = PH_IDLE;
     if (is_state()) {
@@ -958,7 +982,12 @@ static void soap(int to_coord, int svc, const char *action, const char *fmt, ...
     __attribute__((format(printf, 4, 5)));
 static void soap(int to_coord, int svc, const char *action, const char *fmt, ...) {
     char *args = tmp_alloc(BODY_CAP);
-    if (!args) { job_end(); return; }
+    if (!args) {
+        printf("[-] " ID ": out of memory sending %s\n", action);
+        if (!is_state() && s_job.cmd != C_BROWSER) held_reply(s_job.host, 0);
+        job_end();
+        return;
+    }
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(args, BODY_CAP, fmt, ap);
@@ -969,7 +998,10 @@ static void soap(int to_coord, int svc, const char *action, const char *fmt, ...
     else printf("[-] " ID ": %s arguments too large, not sent\n", action);
     tmp_free(args, BODY_CAP);
     if (rc == 0) return;
-    if (rc == -1) { /* as when no answer comes */
+    if (rc == -3) {
+        printf("[-] " ID ": out of memory sending %s\n", action);
+        if (!is_state() && s_job.cmd != C_BROWSER) held_reply(s_job.host, 0);
+    } else if (rc == -1) { /* as when no answer comes */
         s_topo_at = 0;
         drop_for(&s_job);
     }
@@ -980,10 +1012,19 @@ static void topo_done(int ok, int no_answer);
 
 static void topo_fetch(const char *ip, int port) {
     s_phase = PH_TOPO;
-    if (request(ip, port, ZGT, "GetZoneGroupState", "") != 0) topo_done(0, 1);
+    int rc = request(ip, port, ZGT, "GetZoneGroupState", "");
+    if (rc == -3) {
+        printf("[-] " ID ": out of memory reading group layout\n");
+        if (!is_state() && s_job.cmd != C_BROWSER) held_reply(s_job.host, 0);
+        job_end();
+    } else if (rc != 0) {
+        topo_done(0, 1);
+    }
 }
 
 static void ssdp_start(void) {
+    tmp_free(s_in, IN_CAP);
+    s_in = NULL;
     static const char msg[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
                               "MX: 1\r\nST: urn:schemas-upnp-org:device:ZonePlayer:1\r\n\r\n";
     if (s_ssdp < 0) {
@@ -2024,7 +2065,7 @@ static int state_work(int fd) {
         if (s_media == 1) s_dirty = 1;
     }
     if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
-        nfound_players = s_nfound_st = 0;
+        nfound_players = s_nfound_st = s_inv_oom = 0;
         if (!s_found_st) s_found_st = tmp_alloc(MAX_STATES * sizeof(*s_found_st));
         if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
         if (s_found_st && s_inv) {
@@ -2084,6 +2125,10 @@ static void next(void) {
             }
         }
         begin(&j);
+    }
+    if (s_phase == PH_IDLE) {
+        tmp_free(s_in, IN_CAP);
+        s_in = NULL;
     }
 }
 
