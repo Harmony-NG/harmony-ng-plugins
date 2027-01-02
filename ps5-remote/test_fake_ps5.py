@@ -375,7 +375,9 @@ class FakePS5:
                 break
             if data.startswith(b'SRCH'):
                 if self.awake:
-                    reply = b'HTTP/1.1 200 Ok\nhost-name:FakePS5\n\x00'
+                    app = getattr(self, 'running_app', '')
+                    app_hdr = f'running-app-titleid:{app}\n' if app else ''
+                    reply = f'HTTP/1.1 200 Ok\nhost-name:FakePS5\n{app_hdr}\x00'.encode()
                 else:
                     reply = b'HTTP/1.1 620 Server Standby\nhost-name:FakePS5\n\x00'
                 self.udp_disc.sendto(reply, addr)
@@ -951,7 +953,70 @@ def main():
                       st and st.get('ok') and st.get('stage') == 'done' and
                       st.get('config', {}).get('regist_key') == ps5.regist_key)
 
-        print('[*] 8. SIGTERM stops the plugin')
+        print('[*] 8. Setup RPC & UDP 9302 state reporting')
+        import http.server
+        hub_devs = [{'id': '5', 'name': 'PS5', 'plugin': 'ps5-remote', 'stateSource': 'plugin',
+                     'config': {'host': '127.0.0.1'}}]
+
+        class HubPS5(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                out = json.dumps({'devices': hub_devs}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1', 18092), HubPS5).serve_forever,
+                         daemon=True).start()
+        ps5.awake = True
+        ps5.running_app = 'PPSA01234'
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(json.dumps({'event': 'config_changed', 'data': {'files': ['devices']}}).encode(), plg.sock)
+
+        def read_ps5_states(wait_s=2.5):
+            got, end = [], time.time() + wait_s
+            while time.time() < end:
+                hub_sock.settimeout(max(0.05, end - time.time()))
+                try:
+                    d = json.loads(hub_sock.recv(8192))
+                    if 'states' in d:
+                        got.append(d['states'])
+                except socket.timeout:
+                    break
+            return got
+
+        got_s = read_ps5_states(2.5)
+        fake_ws.check('state reports power=on and running app PPSA01234',
+                      bool(got_s) and got_s[-1][0]['power'] == 'on' and got_s[-1][0]['app'] == 'PPSA01234')
+        ps5.awake = False
+        got_s = read_ps5_states(2.5)
+        fake_ws.check('state reports power=off in standby',
+                      bool(got_s) and got_s[-1][0]['power'] == 'off' and got_s[-1][0]['app'] is None)
+
+        def setup_ps5(action, params):
+            rid = 'sp-' + action
+            msg = {'plugin_id': 'ps5-remote', 'command': 'setup', 'action': action, 'request_id': rid, 'params': params}
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(json.dumps(msg).encode(), plg.sock)
+            end = time.time() + 4.0
+            while time.time() < end:
+                hub_sock.settimeout(max(0.05, end - time.time()))
+                d = json.loads(hub_sock.recv(8192))
+                if d.get('id') == rid:
+                    return d
+            return None
+
+        sr = setup_ps5('probe', {'host': '127.0.0.1'})
+        fake_ws.check('setup probe reports FakePS5 standby',
+                      bool(sr) and sr.get('ok') and 'FakePS5' in sr['data']['message'] and 'standby' in sr['data']['message'])
+        sr = setup_ps5('apply_config', {'host': '127.0.0.1', 'account_id': 'CAcGBQQDAgE=', 'idle_timeout_s': 120})
+        fake_ws.check('setup apply_config validates account_id',
+                      bool(sr) and sr.get('ok') and sr['data']['device_config']['idle_timeout_s'] == 120)
+
+        print('[*] 9. SIGTERM stops the plugin')
         fake_ws.check('plugin exits cleanly on SIGTERM', plg.stop() == 0)
 
     finally:
