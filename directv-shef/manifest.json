@@ -1,0 +1,103 @@
+{
+  "id": "directv-shef",
+  "name": "DIRECTV IP Control (SHEF)",
+  "version": "1.0.1",
+  "author": "jes1417",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/directv-shef",
+  "description": "Control DIRECTV Genie servers (HS17, HR34/44/54), Genie Mini/Gemini clients (C31-C71KW), and standalone HD/DVR receivers (H21-H25, HR2x) over local IP via SHEF, with live program metadata and runtime.",
+  "min_harmony_version": "4.0.1",
+  "platform": "v4-time64",
+  "capabilities": ["media_source"],
+  "events": ["config_changed", "command_sent"],
+  "entrypoint": "bin/directv_shef",
+  "files": [
+    "manifest.json",
+    "bin/directv_shef"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 10,
+    "title": "Discover DIRECTV Receiver / Genie Clients",
+    "button_label": "Discover",
+    "host_label": "Receiver or Genie Server IP",
+    "description": "Tests SHEF connectivity on port 8080 and lists any Genie Mini / Gemini client addresses (clientAddr)."
+  },
+  "device_definition": {
+    "device_type": "directv",
+    "display_name": "DIRECTV Receiver / Genie Client",
+    "config_fields": [
+      {
+        "key": "host",
+        "label": "Receiver / Genie Server IP",
+        "type": "string",
+        "placeholder": "192.168.1.50"
+      },
+      {
+        "key": "port",
+        "label": "SHEF Port",
+        "type": "number",
+        "default": 8080
+      },
+      {
+        "key": "client_addr",
+        "label": "Client Address (blank/0 for standalone or server; 12-hex MAC for Genie Mini/Gemini)",
+        "type": "string",
+        "placeholder": "AC919B15F871"
+      },
+      {
+        "key": "poll_interval",
+        "label": "Metadata Poll Interval (seconds, 0 disables)",
+        "type": "number",
+        "default": 5
+      }
+    ],
+    "default_commands": [
+      { "name": "PowerOn", "keyCode": "PLUGIN:directv-shef:PowerOn" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:directv-shef:PowerOff" },
+      { "name": "PowerToggle", "keyCode": "PLUGIN:directv-shef:PowerToggle" },
+      { "name": "DirectionUp", "keyCode": "PLUGIN:directv-shef:DirectionUp" },
+      { "name": "DirectionDown", "keyCode": "PLUGIN:directv-shef:DirectionDown" },
+      { "name": "DirectionLeft", "keyCode": "PLUGIN:directv-shef:DirectionLeft" },
+      { "name": "DirectionRight", "keyCode": "PLUGIN:directv-shef:DirectionRight" },
+      { "name": "Select", "keyCode": "PLUGIN:directv-shef:Select" },
+      { "name": "Back", "keyCode": "PLUGIN:directv-shef:Back" },
+      { "name": "Exit", "keyCode": "PLUGIN:directv-shef:Exit" },
+      { "name": "Menu", "keyCode": "PLUGIN:directv-shef:Menu" },
+      { "name": "Guide", "keyCode": "PLUGIN:directv-shef:Guide" },
+      { "name": "Info", "keyCode": "PLUGIN:directv-shef:Info" },
+      { "name": "List", "keyCode": "PLUGIN:directv-shef:List" },
+      { "name": "Active", "keyCode": "PLUGIN:directv-shef:Active" },
+      { "name": "Format", "keyCode": "PLUGIN:directv-shef:Format" },
+      { "name": "ChannelUp", "keyCode": "PLUGIN:directv-shef:ChannelUp" },
+      { "name": "ChannelDown", "keyCode": "PLUGIN:directv-shef:ChannelDown" },
+      { "name": "ChannelPrev", "keyCode": "PLUGIN:directv-shef:ChannelPrev" },
+      { "name": "Play", "keyCode": "PLUGIN:directv-shef:Play" },
+      { "name": "Pause", "keyCode": "PLUGIN:directv-shef:Pause" },
+      { "name": "PlayPause", "keyCode": "PLUGIN:directv-shef:PlayPause" },
+      { "name": "Stop", "keyCode": "PLUGIN:directv-shef:Stop" },
+      { "name": "Rewind", "keyCode": "PLUGIN:directv-shef:Rewind" },
+      { "name": "FastForward", "keyCode": "PLUGIN:directv-shef:FastForward" },
+      { "name": "Record", "keyCode": "PLUGIN:directv-shef:Record" },
+      { "name": "Replay", "keyCode": "PLUGIN:directv-shef:Replay" },
+      { "name": "Advance", "keyCode": "PLUGIN:directv-shef:Advance" },
+      { "name": "Red", "keyCode": "PLUGIN:directv-shef:Red" },
+      { "name": "Green", "keyCode": "PLUGIN:directv-shef:Green" },
+      { "name": "Yellow", "keyCode": "PLUGIN:directv-shef:Yellow" },
+      { "name": "Blue", "keyCode": "PLUGIN:directv-shef:Blue" },
+      { "name": "Number0", "keyCode": "PLUGIN:directv-shef:Number0" },
+      { "name": "Number1", "keyCode": "PLUGIN:directv-shef:Number1" },
+      { "name": "Number2", "keyCode": "PLUGIN:directv-shef:Number2" },
+      { "name": "Number3", "keyCode": "PLUGIN:directv-shef:Number3" },
+      { "name": "Number4", "keyCode": "PLUGIN:directv-shef:Number4" },
+      { "name": "Number5", "keyCode": "PLUGIN:directv-shef:Number5" },
+      { "name": "Number6", "keyCode": "PLUGIN:directv-shef:Number6" },
+      { "name": "Number7", "keyCode": "PLUGIN:directv-shef:Number7" },
+      { "name": "Number8", "keyCode": "PLUGIN:directv-shef:Number8" },
+      { "name": "Number9", "keyCode": "PLUGIN:directv-shef:Number9" },
+      { "name": "Dash", "keyCode": "PLUGIN:directv-shef:Dash" },
+      { "name": "Enter", "keyCode": "PLUGIN:directv-shef:Enter" }
+    ]
+  }
+}
