@@ -12,6 +12,13 @@
  * What an app on a remote asks is in app.h. */
 #include "../common/plugin.h"
 #include "../common/hub_devices.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "lyrion"
 #define NET_TIMEOUT_MS 2000       /* connect, and any write */
@@ -112,7 +119,8 @@ static char s_head[2048];     /* the headers of an answer on the stream, or the 
 static size_t s_head_n;
 static int s_in_chunks;
 static long s_left;           /* bytes that still come of a chunk, 0: its line comes */
-static char s_in[131072];     /* what has come of a message */
+#define IN_CAP 131072
+static char *s_in;            /* what has come of a message */
 static size_t s_in_n;
 
 static int s_sock = -1;       /* the plugin's datagram socket, for the answers to commands */
@@ -304,6 +312,8 @@ static void disconnect(const char *why) {
     if (s_st != ST_OFF) printf("[-] " ID ": %s\n", why);
     if (s_fd >= 0) close(s_fd);
     s_fd = -1;
+    tmp_free(s_in, IN_CAP);
+    s_in = NULL;
     for (int i = 0; i < CALLS; i++) call_close(i);
     uint64_t now = plg_mono_ms();
     if (s_st == ST_READY) s_away_at = now + AWAY_MS;
@@ -336,6 +346,13 @@ static void do_connect(void) {
     s_head_n = s_in_n = 0;
     s_in_chunks = 0;
     s_left = 0;
+    if (!s_in) s_in = tmp_alloc(IN_CAP);
+    if (!s_in) {
+        if (!s_said_away) printf("[-] " ID ": Out of memory\n");
+        s_said_away = 1;
+        lost("Out of memory");
+        return;
+    }
     int found = plg_lookup(s_srv.host, s_ip, LOOKUP_MS) == 0;
     s_fd = found ? plg_tcp_connect(s_ip, s_srv.port, NET_TIMEOUT_MS) : -1;
     if (s_fd < 0 || post("[{\"channel\":\"/meta/handshake\",\"version\":\"1.0\",\"supportedConnectionTypes\":[\"streaming\"]}]") != 0) {
@@ -653,6 +670,7 @@ static void take_messages(void) {
             return;
         }
         for (const char *o = item(s_in, NULL); o && s_fd >= 0; o = item(s_in, o)) on_message(o);
+        if (s_fd < 0) return;
         s_in[n] = next;
         while (s_in[n] == '\r' || s_in[n] == '\n') n++;
         s_in_n -= n;
@@ -689,7 +707,7 @@ static void stream_byte(char c) {
     }
     if (s_left) s_left--;
     if (!s_in_n && (c == '\r' || c == '\n')) return;
-    if (s_in_n == sizeof(s_in) - 1) {
+    if (s_in_n == IN_CAP - 1) {
         lost("A message from Lyrion is too long");
         return;
     }
@@ -802,13 +820,14 @@ static int cfg_server(const char *buf, server_t *srv) {
 
 /* ---- The Hub's device list: the server to keep a connection to, the devices to report ---- */
 
-static inv_t s_inv = {.fd = -1};
-static dev_t_ s_found[MAX_DEVS]; /* the devices of the list being read */
+static inv_t *s_inv;
+static uint64_t s_inv_next;
+static dev_t_ *s_found; /* the devices of the list being read */
 static int s_nfound;
 
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
-    if (s_nfound == MAX_DEVS) return;
+    if (!s_found || s_nfound == MAX_DEVS) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
     dev_t_ *d = &s_found[s_nfound];
@@ -822,8 +841,11 @@ static void inv_device(const char *dev, const char *cfg) {
 }
 
 static void inv_done(void) {
+    if (!s_found) return;
     if (s_nfound != s_ndev || memcmp(s_dev, s_found, sizeof(dev_t_) * (size_t)s_ndev) != 0) s_dirty = 1;
     memcpy(s_dev, s_found, sizeof(s_dev));
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
+    s_found = NULL;
     s_act_stale = 1;
     s_ndev = s_nfound;
     /* the server in use stays while a device has it */
@@ -871,7 +893,7 @@ static const char *run_command(const char *buf, const plg_msg_t *m) {
     char want[128];
     plg_json_str(buf, "player", want, sizeof(want));
     if (cfg_server(buf, &srv) != 0 || !want[0]) return "the device needs a server address and a player";
-    if (!same_server(&srv, &s_srv)) s_inv.next = 0; /* the settings changed: the reports need them too */
+    if (!same_server(&srv, &s_srv)) s_inv_next = 0; /* the settings changed: the reports need them too */
     use_server(&srv);
     if (s_st == ST_OFF && plg_once(m)) { /* a key does not wait for the next try */
         uint64_t soon = plg_mono_ms() + 1000;
@@ -932,7 +954,7 @@ static void handle(const char *buf) {
     if (plg_streq(m.action, "start_pair")) { /* the Check button */
         s_pair_until = plg_mono_ms() + PAIR_MS;
         s_pair_check = 1; /* once the device list was read: the settings may be a moment old */
-        s_inv.next = 0;
+        s_inv_next = 0;
         return;
     }
     const char *why = run_command(buf, &m);
@@ -989,9 +1011,19 @@ static void sooner(int *timeout, uint64_t at, uint64_t now) {
 static int work(int fd) {
     uint64_t now = plg_mono_ms();
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
-    if (s_inv.fd < 0 && now >= s_inv.next) {
+    if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         s_nfound = 0;
-        inv_start(&s_inv);
+        if (!s_found) s_found = tmp_alloc(MAX_DEVS * sizeof(*s_found));
+        if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
+        if (s_found && s_inv) {
+            inv_start(s_inv);
+            s_inv_next = s_inv->next;
+            if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL; }
+        } else {
+            tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
+            s_inv_next = now + 5000;
+        }
     }
     if (s_pair_until && now >= s_pair_until) pair_end(0, "No answer from Lyrion");
     if ((s_st == ST_HELLO || s_st == ST_OPEN) && now - s_st_at > ANSWER_MS) lost("Lyrion does not answer");
@@ -1018,7 +1050,7 @@ static int work(int fd) {
 
     now = plg_mono_ms();
     int timeout = -1;
-    sooner(&timeout, s_inv.fd >= 0 ? s_inv.deadline : s_inv.next, now);
+    sooner(&timeout, s_inv && s_inv->fd >= 0 ? s_inv->deadline : s_inv_next, now);
     int reports = 0;
     for (int i = 0; i < s_ndev; i++) reports |= s_dev[i].report;
     static int reported_some; /* after the last device goes: one empty report */
@@ -1054,13 +1086,18 @@ int main(int argc, char **argv) {
     if (fd < 0) return 1;
     s_sock = fd;
     for (int i = 0; i < CALLS; i++) s_call[i].fd = -1;
-    static char buf[8192];
+    char *buf = tmp_alloc(8192);
+    if (!buf) {
+        close(fd);
+        unlink(path);
+        return 1;
+    }
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
         int timeout = work(fd);
         struct pollfd p[3 + CALLS] = {{.fd = fd, .events = POLLIN}, {.fd = s_fd, .events = POLLIN},
-                                      {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+                                      {.fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT}};
         for (int i = 0; i < CALLS; i++) p[3 + i] = (struct pollfd){.fd = s_call[i].fd, .events = POLLIN};
         if (poll(p, 3 + CALLS, timeout) < 0) {
             if (errno == EINTR) continue;
@@ -1072,16 +1109,27 @@ int main(int argc, char **argv) {
         if (p[1].fd >= 0 && s_fd == p[1].fd && p[1].revents) stream_read();
         if (p[0].revents & POLLIN) {
             ssize_t n;
-            while ((n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
+            while ((n = recv(fd, buf, 8192 - 1, MSG_DONTWAIT)) >= 0) {
                 buf[n] = '\0';
                 handle(buf);
             }
         }
-        if (p[2].fd >= 0 && s_inv.fd == p[2].fd && inv_step(&s_inv, p[2].revents, inv_device)) inv_done();
+        if (p[2].fd >= 0 && s_inv && s_inv->fd == p[2].fd) {
+            if (inv_step(s_inv, p[2].revents, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                if (s_inv_next) s_inv_next = s_inv->next;
+                tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            }
+        }
     }
     if (s_fd >= 0) close(s_fd);
     for (int i = 0; i < CALLS; i++) call_close(i);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    tmp_free(s_inv, sizeof(*s_inv));
+    tmp_free(buf, 8192);
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
+    tmp_free(s_in, IN_CAP);
     close(fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");
