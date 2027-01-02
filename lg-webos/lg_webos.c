@@ -90,7 +90,7 @@
 #define LG_PORT_WS 3000
 #endif
 
-static tls_conn_t s_tls, s_ptls;      /* main and pointer connections (TLS state) */
+static tls_conn_t *s_tls, *s_ptls;      /* main and pointer connections (TLS state) */
 static ws_t s_ws = { .fd = -1 }, s_pws = { .fd = -1 };
 static struct {
     char host[64];
@@ -159,7 +159,8 @@ static struct {
     uint64_t reported_ms, hold_ms, hold_in_ms; /* hold: after a power command, after one for an input */
 } s_live = { .power = PW_UNKNOWN, .vol = -1, .muted = -1 };
 static inv_t s_inv = { .fd = -1 };
-static struct { char host[64]; hdev_t dev[MAX_DEVS]; int n; } s_new; /* the device list being read */
+typedef struct { char host[64]; hdev_t dev[MAX_DEVS]; int n; } new_list_t;
+static new_list_t *s_new; /* the device list being read */
 
 static void live_lost(void);
 static void live_later(void);
@@ -184,7 +185,9 @@ static void tv_close(void) {
     else if (s_live.opened) live_later(); /* it did not take the registration: not again at once */
     s_live.opened = 0;
     ws_close(&s_pws);
+    free(s_ptls); s_ptls = NULL;
     ws_close(&s_ws);
+    free(s_tls); s_tls = NULL;
     s_tv.registered = s_tv.prompt = 0;
     s_tv.pointer_url[0] = '\0';
     s_tv.host[0] = '\0';
@@ -201,13 +204,16 @@ static int send_register(void) {
     key_path(s_tv.host, path, sizeof(path));
     plg_read_file(path, key, sizeof(key));
     plg_json_escape(key, esc, sizeof(esc));
-    static char msg[4096];
-    snprintf(msg, sizeof(msg),
+    char *msg = malloc(4096);
+    if (!msg) return -1;
+    snprintf(msg, 4096,
              "{\"type\":\"register\",\"id\":\"register_0\",\"payload\":{\"forcePairing\":false,"
              "\"pairingType\":\"PROMPT\",%s%s%s\"manifest\":%s}}",
              key[0] ? "\"client-key\":\"" : "", esc, key[0] ? "\"," : "",
              s_tv.signed_failed ? LG_MANIFEST_UNSIGNED : LG_MANIFEST_SIGNED);
-    return ws_send_text(&s_ws, msg);
+    int rc = ws_send_text(&s_ws, msg);
+    free(msg);
+    return rc;
 }
 
 /* ws://host:port/path or wss://... of the pointer socket: connected with TLS when wss */
@@ -223,7 +229,13 @@ static int pointer_connect(void) {
     const char *path = strchr(u, '/');
     char pin[200];
     snprintf(pin, sizeof(pin), "%s/tv-%s.pin", s_data, s_tv.host);
-    if (ws_connect(&s_pws, s_tv.host, port, path ? path : "/", secure ? &s_ptls : NULL, pin, CONNECT_MS) != 0) {
+    free(s_ptls); s_ptls = NULL;
+    if (secure) {
+        s_ptls = calloc(1, sizeof(*s_ptls));
+        if (!s_ptls) return -1;
+    }
+    if (ws_connect(&s_pws, s_tv.host, port, path ? path : "/", secure ? s_ptls : NULL, pin, CONNECT_MS) != 0) {
+        free(s_ptls); s_ptls = NULL;
         printf("[-] " ID ": the pointer socket of %s did not open\n", s_tv.host);
         return -1;
     }
@@ -304,27 +316,29 @@ static void on_msg(const char *msg) {
 }
 
 static void pump(ws_t *w, int wait_ms, int until_registered) {
-    static char msg[16384];
+    char *msg = malloc(16384);
+    if (!msg) return;
     uint64_t end = plg_mono_ms() + (uint64_t)wait_ms;
     do {
-        if (w->fd < 0) return;
+        if (w->fd < 0) break;
         struct pollfd pfd = { .fd = w->fd, .events = POLLIN };
         int left = (int)(end - plg_mono_ms());
         if (!ws_pending(w) && poll(&pfd, 1, left > 0 ? left : 0) <= 0) {
             if (wait_ms) continue;
-            return;
+            break;
         }
-        int n = ws_recv(w, msg, sizeof(msg));
+        int n = ws_recv(w, msg, 16384);
         if (n < 0) {
             if (w == &s_ws) {
                 printf("[*] " ID ": the TV closed the connection\n");
                 tv_close();
             }
-            return;
+            break;
         }
         if (w == &s_ws && n > 0) on_msg(msg);
     } while (wait_ms && plg_mono_ms() < end &&
              (until_registered ? !s_tv.registered : !s_tv.pointer_url[0]));
+    free(msg);
 }
 
 /* A new connection to host (wss, else ws; ports 1: only the one that prefer_ws says) with the registration sent.
@@ -337,8 +351,17 @@ static int tv_open(const char *host, int ports) {
     int ok = -1;
     for (int i = 0; i < ports && ok != 0; i++) {
         int wss = (i == 0) != (s_tv.prefer_ws != 0);
-        ok = ws_connect(&s_ws, host, wss ? LG_PORT_WSS : LG_PORT_WS, "/", wss ? &s_tls : NULL, pin, CONNECT_MS);
-        if (ok == 0) s_tv.prefer_ws = !wss;
+        if (wss && !s_tls) {
+            s_tls = calloc(1, sizeof(*s_tls));
+            if (!s_tls) continue;
+        }
+        ok = ws_connect(&s_ws, host, wss ? LG_PORT_WSS : LG_PORT_WS, "/", wss ? s_tls : NULL, pin, CONNECT_MS);
+        if (ok == 0) {
+            if (!wss) { free(s_tls); s_tls = NULL; }
+            s_tv.prefer_ws = !wss;
+        } else if (wss) {
+            free(s_tls); s_tls = NULL;
+        }
     }
     if (ok != 0 || send_register() != 0) {
         s_tv.host[0] = '\0';
@@ -382,14 +405,16 @@ static int tv_connect(const char *host) {
 }
 
 static int request(const char *host, const char *uri, const char *payload) {
-    static char msg[2048];
+    char *msg = malloc(2048);
+    if (!msg) return -1;
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (tv_connect(host) != 0) return -1;
-        snprintf(msg, sizeof(msg), "{\"type\":\"request\",\"id\":\"req_%u\",\"uri\":\"ssap://%s\"%s%s}",
+        if (tv_connect(host) != 0) { free(msg); return -1; }
+        snprintf(msg, 2048, "{\"type\":\"request\",\"id\":\"req_%u\",\"uri\":\"ssap://%s\"%s%s}",
                  ++s_req_id, uri, payload ? ",\"payload\":" : "", payload ? payload : "");
-        if (ws_send_text(&s_ws, msg) == 0) return 0;
+        if (ws_send_text(&s_ws, msg) == 0) { free(msg); return 0; }
         tv_close();
     }
+    free(msg);
     return -1;
 }
 
@@ -726,15 +751,17 @@ static int title_ask(const char *app) {
 }
 
 static void live_name(const char *msg, int ok, unsigned seq) {
-    static char own[4096];
     int k = 0;
     while (k < MAX_NAMES && !(s_live.name[k].st == NM_ASKED && s_live.name[k].seq == seq)) k++;
     if (k == MAX_NAMES) return;
+    char *own = malloc(4096);
+    if (!own) return;
     char v[256] = "", id[64];
     const char *info = ok ? json_at(msg, "appInfo", '{') : NULL;
     plg_json_str(msg, "returnValue", id, sizeof(id));
-    if (info && strcmp(id, "false") != 0 && json_own(info, own, sizeof(own)) && json_at(own, "title", '"'))
+    if (info && strcmp(id, "false") != 0 && json_own(info, own, 4096) && json_at(own, "title", '"'))
         plg_json_str(own, "title", v, sizeof(v));
+    free(own);
     plg_json_str(msg, "appId", id, sizeof(id));
     if (id[0] && strcmp(id, s_live.name[k].id) != 0) v[0] = '\0';
     hub_media_text(v, s_live.name[k].title, sizeof(s_live.name[k].title)); /* as the Hub takes text */
@@ -910,7 +937,9 @@ static void try_start(void) {
         close(fd);
         there = 1;
         ws_t w = { .fd = -1 };
-        if (ws_connect(&w, s_live.host, port, "/", ws ? NULL : &s_tls, pin, TRY_MS) == 0) _exit(ws);
+        tls_conn_t *t = ws ? NULL : calloc(1, sizeof(*t));
+        if (!ws && !t) _exit(-1);
+        if (ws_connect(&w, s_live.host, port, "/", t, pin, TRY_MS) == 0) _exit(ws);
     }
     _exit(there ? 3 : 2);
 }
@@ -1018,15 +1047,15 @@ static void inv_device(const char *dev, const char *cfg) {
     plg_json_str(dev, "id", id, sizeof(id));
     plg_json_str(cfg, "host", host, sizeof(host));
     if (!host[0]) plg_json_str(cfg, "ip_address", host, sizeof(host));
-    if (!id[0] || !host[0] || s_new.n == MAX_DEVS) return;
-    if (s_new.n && !plg_streq(s_new.host, host)) {
-        if (!said) printf("[-] " ID ": the state of one TV is reported, %s, not of %s\n", s_new.host, host);
+    if (!s_new || !id[0] || !host[0] || s_new->n == MAX_DEVS) return;
+    if (s_new->n && !plg_streq(s_new->host, host)) {
+        if (!said) printf("[-] " ID ": the state of one TV is reported, %s, not of %s\n", s_new->host, host);
         said = 1;
         return;
     }
-    for (int i = 0; i < s_new.n; i++) if (strcmp(s_new.dev[i].id, id) == 0) return; /* refused with the whole report */
-    snprintf(s_new.host, sizeof(s_new.host), "%s", host);
-    hdev_t *d = &s_new.dev[s_new.n++];
+    for (int i = 0; i < s_new->n; i++) if (strcmp(s_new->dev[i].id, id) == 0) return; /* refused with the whole report */
+    snprintf(s_new->host, sizeof(s_new->host), "%s", host);
+    hdev_t *d = &s_new->dev[s_new->n++];
     snprintf(d->id, sizeof(d->id), "%s", id);
     const char *name, *cmd;
     for (; d->n_in < MAX_INPUTS && (name = inv_input(&s_inv, d->n_in, &cmd)); d->n_in++) {
@@ -1038,8 +1067,13 @@ static void inv_device(const char *dev, const char *cfg) {
 
 /* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
-    if (s_new.n == s_live.n_id && strcmp(s_new.host, s_live.host) == 0 && !memcmp(s_new.dev, s_live.dev, sizeof(s_new.dev))) return;
-    if (strcmp(s_new.host, s_live.host) != 0) {
+    if (!s_new) return;
+    if (s_new->n == s_live.n_id && strcmp(s_new->host, s_live.host) == 0 &&
+        !memcmp(s_new->dev, s_live.dev, sizeof(s_live.dev))) {
+        free(s_new); s_new = NULL;
+        return;
+    }
+    if (strcmp(s_new->host, s_live.host) != 0) {
         try_stop();
         unsigned conn = s_live.conn;
         uint64_t reported = s_live.reported_ms;
@@ -1051,12 +1085,13 @@ static void inv_done(void) {
         s_live.muted = -1;
         s_live.sound_output[0] = '\0';
         s_live.doubt_ms = plg_mono_ms(); /* not "unknown" at once: the TV is asked now */
-        snprintf(s_live.host, sizeof(s_live.host), "%s", s_new.host);
+        snprintf(s_live.host, sizeof(s_live.host), "%s", s_new->host);
         if (s_ws.fd >= 0 && s_tv.registered && live_is(s_tv.host)) live_subscribe();
     }
-    s_live.empty = !s_new.n;
-    s_live.n_id = s_new.n;
-    memcpy(s_live.dev, s_new.dev, sizeof(s_live.dev));
+    s_live.empty = !s_new->n;
+    s_live.n_id = s_new->n;
+    memcpy(s_live.dev, s_new->dev, sizeof(s_live.dev));
+    free(s_new); s_new = NULL;
     s_live.dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_live.n_id);
     if (s_live.n_id && !has_key(s_live.host)) printf("[-] " ID ": %s is not paired, its state is not known\n", s_live.host);
@@ -1064,9 +1099,12 @@ static void inv_done(void) {
 
 static void inv_read(void) {
     if (s_inv.fd >= 0) close(s_inv.fd);
-    memset(&s_new, 0, sizeof(s_new));
+    if (!s_new) s_new = calloc(1, sizeof(*s_new));
+    else memset(s_new, 0, sizeof(*s_new));
+    if (!s_new) { s_inv.next = plg_mono_ms() + 5000; return; }
     inv_start(&s_inv);
-    if (s_inv.fd >= 0 && plg_event_on("config_changed")) s_inv.next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    if (s_inv.fd < 0) { free(s_new); s_new = NULL; }
+    else if (plg_event_on("config_changed")) s_inv.next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
 }
 
 /* When the next report is due */
