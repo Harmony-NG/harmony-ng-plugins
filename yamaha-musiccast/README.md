@@ -10,7 +10,12 @@ Two-way local network control, native UDP push events, Wake-on-LAN, and SSDP aut
 
 ## Features
 - **Native UDP push events:** Advertises an ephemeral UDP port via `X-AppName: MusicCast/1.0` and `X-AppPort` headers (renewed every 5 minutes) for instant `device_state` updates with zero aggressive polling; slow fallback poll covers networks blocking inbound UDP.
-- **Dynamic volume scaling:** Maps the `0–100%` `Volume` slider linearly onto `max_volume` read from `getStatus` (`161` on AVRs, `60` on soundbars) and normalizes reported volume to `0.0..1.0`.
+- **Dynamic volume scaling & configurable `volumeText`:** Maps the `0–100%` `Volume` slider linearly onto `max_volume` read from `getStatus` (`161`/`194` on AVRs, `60` on soundbars) and normalizes reported volume to `0.0..1.0`. Emits `volumeText` on screen remotes according to `volume_display`:
+  - `"auto"` (default; alias `"device"`): follows the receiver's own `actual_volume` readout from YXC `getStatus` (`"db"` → e.g. `"-25.5 dB"`, `"numeric"` → e.g. `"55"`, `"55.5"`), staying in sync across UDP volume events and falling back to numeric scale when `actual_volume` is absent.
+  - `"scale"` (alias `"numeric"`): forces numeric display (`0`–`97` on AVRs, `0`–`max_volume` on soundbars).
+  - `"db"`: forces dB display (`-80.5 dB` to `+16.5 dB` on AVRs).
+  - `"percent"`: omits `volumeText` so screen remotes fall back to `0–100%`.
+- **Sound mode reporting (`soundMode`):** Reports the active DSP program (`Straight`, `Surround Decoder`, `2ch Stereo`, `7ch Stereo`, `Sci-Fi`, etc.) or `Pure Direct` / `Direct` from YXC `getStatus`.
 - **NetUSB playback state:** Reports `"playing": "playing"|"paused"|"idle"` (`stop` maps to `"idle"` per Hub `device_state.c`) on `spotify`, `airplay`, `net_radio`, `server`, `usb`, `tidal`, `deezer`, `qobuz`, `pandora`, and `bluetooth`.
 - **Two-way `device_state` hardening:** Streams loopback `GET /api/inventory` (`HTTP/1.0`, no total response size cap, string-aware `inputs` parsing), reports **only** devices with `"stateSource": "plugin"`, backs off on offline receivers (`15 s` → `30 s` → `60 s`), re-resolves hostnames to match UDP push source IPs, and strictly obeys the Hub's ≥1.1 s rate limit.
 - **Multi-zone:** Supports `main`, `zone2`, `zone3`, `zone4` (also accepts `1`..`4`).
