@@ -1,9 +1,12 @@
 /* Sony Bravia TV (2013 and later) over its IP control API: plain HTTP with the TV's
  * pre-shared key (TV: Settings > Network > Home network > IP control: Authentication
- * "Normal and Pre-Shared Key", and a key). Remote keys as IRCC codes (SOAP), power, inputs and
- * text as JSON-RPC (/sony/system, /sony/avContent, /sony/appControl). Wake-on-LAN for
- * PowerOn while the TV is off the network. One request per key, no connection kept. */
+ * "Normal and Pre-Shared Key", and a key). Remote keys as IRCC codes (SOAP), power, volume,
+ * inputs, tuner info, apps and text as JSON-RPC (/sony/system, /sony/audio, /sony/avContent,
+ * /sony/appControl). Wake-on-LAN for PowerOn while the TV is off the network. */
+static int is_input_cmd(const char *cmd);
+#define HUB_INPUTS is_input_cmd
 #include "hub_devices.h"
+#include "events.h"
 #include "wol.h"
 
 #define ID "sony-bravia"
@@ -13,32 +16,42 @@
 #endif
 
 static const char *s_data;
+static int s_media = -1;
 
-/* The devices whose power is reported: those of the Hub's list with "stateSource": "plugin".
- * The Hub rejects, and logs, each report of any other device. */
 #define BRAVIA_MAX_DEVS 8
 #ifndef BRAVIA_STATE_INTERVAL_MS
 #define BRAVIA_STATE_INTERVAL_MS 15000
 #endif
-/* A TV that does not answer costs up to HTTP_MS while keys wait: it is polled less often, the
- * gap doubling from 2 intervals up to this, until it answers or takes a key again */
 #ifndef BRAVIA_OFFLINE_MAX_MS
 #define BRAVIA_OFFLINE_MAX_MS 120000
 #endif
+#define BURST_MS 15000
+#define BURST_STEP_MS 500
+#define STILL_REPORT_MS 2500
+
 typedef struct {
     char device_id[64];
     char host[64];
     char psk[96];
+    char mac[32];
+    int n_in;
+    struct { char name[64], cmd[64]; } in[16];
 } bravia_dev_t;
-static bravia_dev_t s_devs[BRAVIA_MAX_DEVS], s_listed[BRAVIA_MAX_DEVS]; /* s_listed: the list being read */
+
+static bravia_dev_t s_devs[BRAVIA_MAX_DEVS], s_listed[BRAVIA_MAX_DEVS];
 static int s_ndevs, s_nlisted;
-static int s_misses[BRAVIA_MAX_DEVS];        /* polls in a row the TV did not answer */
-static uint64_t s_skip_until[BRAVIA_MAX_DEVS]; /* not polled before this: it was not answering */
+static int s_misses[BRAVIA_MAX_DEVS];
+static uint64_t s_skip_until[BRAVIA_MAX_DEVS];
+static uint64_t s_burst_end[BRAVIA_MAX_DEVS];
+static uint64_t s_burst_still[BRAVIA_MAX_DEVS];
 static inv_t s_inv = {.fd = -1};
-static int s_quiet; /* a state poll: a TV that is off the network is no news every 15 s */
-static uint64_t s_session;
-static uint64_t s_seq;
+static int s_quiet;
 static uint64_t s_last_state_ms;
+
+static int is_input_cmd(const char *cmd) {
+    return plg_prefix(cmd, "HDMI") || plg_streq(cmd, "TV") || plg_streq(cmd, "InputTV") ||
+           plg_streq(cmd, "Tuner") || plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:");
+}
 
 static void inv_device(const char *dev, const char *cfg) {
     char plugin[64], source[16];
@@ -50,10 +63,19 @@ static void inv_device(const char *dev, const char *cfg) {
     plg_json_str(dev, "id", d->device_id, sizeof(d->device_id));
     plg_json_str(from, "host", d->host, sizeof(d->host));
     plg_json_str(from, "psk", d->psk, sizeof(d->psk));
+    plg_json_str(from, "mac", d->mac, sizeof(d->mac));
+    d->n_in = 0;
+    for (int i = 0; i < 16; i++) {
+        const char *cmd = NULL;
+        const char *name = inv_input(&s_inv, i, &cmd);
+        if (!name) break;
+        snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
+        snprintf(d->in[d->n_in].cmd, sizeof(d->in[0].cmd), "%s", cmd ? cmd : "");
+        d->n_in++;
+    }
     if (d->device_id[0] && d->host[0]) s_nlisted++;
 }
 
-/* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
     if (s_nlisted != s_ndevs || memcmp(s_listed, s_devs, sizeof(s_devs)) != 0) {
         s_last_state_ms = 0;
@@ -64,8 +86,6 @@ static void inv_done(void) {
     s_ndevs = s_nlisted;
 }
 
-/* An IRCC code is the base64 of 13 bytes: 00 00 00 <kind> 00 00 00 <system> 00 00 00 <cmd> 03
- * (kind 1 for the 12-bit TV codes of system 1, 2 for the 15-bit codes of other systems) */
 typedef struct { const char *name; unsigned char sys, cmd; } ircc_t;
 static const ircc_t s_ircc[] = {
     {"1", 1, 0x00}, {"2", 1, 0x01}, {"3", 1, 0x02}, {"4", 1, 0x03}, {"5", 1, 0x04}, {"6", 1, 0x05},
@@ -81,7 +101,7 @@ static const ircc_t s_ircc[] = {
     {"Rev", 0x97, 0x1B}, {"Next", 0x97, 0x3D}, {"Previous", 0x97, 0x3C}, {"Prev", 0x97, 0x3C},
     {"Record", 0x97, 0x20}, {"Options", 0x97, 0x36}, {"Red", 0x97, 0x25}, {"Green", 0x97, 0x26},
     {"Yellow", 0x97, 0x27}, {"Blue", 0x97, 0x24}, {"Captions", 0x97, 0x28}, {"Subtitles", 0x97, 0x28},
-    {"TV", 1, 0x24}, {"InputTV", 1, 0x24}, {"Tuner", 1, 0x24}, /* the built-in tuner (SIRC 1, 36) */
+    {"TV", 1, 0x24}, {"InputTV", 1, 0x24}, {"Tuner", 1, 0x24},
     {"Netflix", 0x1A, 0x7C}, {"Guide", 0xA4, 0x5B}, {"ActionMenu", 0xC4, 0x4B},
     {NULL, 0, 0}
 };
@@ -99,12 +119,13 @@ static void ircc_code(const ircc_t *k, char *out, size_t sz) {
 static int post(const char *host, const char *psk, const char *path, const char *extra_headers,
                 const char *body, char *resp, size_t resp_sz) {
     char hdr[512], esc[128];
-    /* the key goes in a header line: no CR or LF from the config */
     size_t i = 0;
     for (; psk[i] && psk[i] != '\r' && psk[i] != '\n' && i + 1 < sizeof(esc); i++) esc[i] = psk[i];
     esc[i] = '\0';
     snprintf(hdr, sizeof(hdr), "X-Auth-PSK: %s\r\n%s", esc, extra_headers);
-    int code = plg_http(host, BRAVIA_PORT, "POST", path, hdr, body, resp, resp_sz, HTTP_MS);
+    int code = resp && resp_sz > 4096
+        ? plg_http_buf(host, BRAVIA_PORT, "POST", path, hdr, body, resp, resp_sz, 2500)
+        : plg_http(host, BRAVIA_PORT, "POST", path, hdr, body, resp, resp_sz, HTTP_MS);
     if (code == 403) printf("[-] " ID ": %s refused the pre-shared key (set the same key on the TV)\n", host);
     else if (code < 0 && s_quiet) return -1;
     else if (code < 0) printf("[-] " ID ": %s does not answer\n", host);
@@ -124,7 +145,6 @@ static int send_ircc(const char *host, const char *psk, const char *code) {
                 "SOAPACTION: \"urn:schemas-sony-com:service:IRCC:1#X_SendIRCC\"\r\n", body, NULL, 0);
 }
 
-/* JSON-RPC call; the answer in resp. 0 when the TV answered without an "error". */
 static int rpc(const char *host, const char *psk, const char *service, const char *method, const char *version,
                const char *params, char *resp, size_t resp_sz) {
     char body[700], path[64];
@@ -138,13 +158,12 @@ static int rpc(const char *host, const char *psk, const char *service, const cha
     }
     if (post(host, psk, path, "Content-Type: application/json\r\n", body, resp, resp_sz) != 0) return -1;
     if (strstr(resp, "\"error\"")) {
-        printf("[-] " ID ": %s %s: %s\n", service, method, resp);
+        if (!s_quiet) printf("[-] " ID ": %s %s: %s\n", service, method, resp);
         return -1;
     }
     return 0;
 }
 
-/* "active", "standby", or "" when the TV does not answer */
 static void power_status(const char *host, const char *psk, char *out, size_t sz) {
     char resp[512];
     out[0] = '\0';
@@ -163,7 +182,7 @@ static int do_power(const char *host, const char *psk, const char *cmd, const ch
         return rpc(host, psk, "system", "setPowerStatus", "1.0", "{\"status\":false}", NULL, 0);
     }
     if (on) return 0;
-    if (st[0]) { /* standby with the network on ("Remote start"): the TV turns itself on */
+    if (st[0]) {
         return rpc(host, psk, "system", "setPowerStatus", "1.0", "{\"status\":true}", NULL, 0);
     }
     if (wol_wake(s_data, host, mac, "", 0) != 0) {
@@ -174,7 +193,6 @@ static int do_power(const char *host, const char *psk, const char *cmd, const ch
     return 0;
 }
 
-/* The TV at host answered a key: poll it again at the next report */
 static void answered(const char *host) {
     for (int i = 0; i < s_ndevs; i++) {
         if (strcmp(s_devs[i].host, host) == 0) {
@@ -184,18 +202,108 @@ static void answered(const char *host) {
     }
 }
 
+static void kick_burst(const char *device_id, const char *host, int with_still) {
+    uint64_t now = plg_mono_ms();
+    for (int i = 0; i < s_ndevs; i++) {
+        if ((device_id && device_id[0] && strcmp(s_devs[i].device_id, device_id) == 0) ||
+            (host && host[0] && strcmp(s_devs[i].host, host) == 0)) {
+            s_misses[i] = 0;
+            s_skip_until[i] = 0;
+            s_burst_end[i] = now + BURST_MS;
+            if (with_still) s_burst_still[i] = now + STILL_REPORT_MS;
+        }
+    }
+}
+
+static const char *match_bravia_input(const bravia_dev_t *d, const char *uri, const char *title) {
+    char cmd_guess[32] = "", dflt[32] = "";
+    if (plg_prefix(uri, "extInput:hdmi?port=")) {
+        char port = uri[19];
+        if (port >= '1' && port <= '9') {
+            snprintf(cmd_guess, sizeof(cmd_guess), "HDMI %c", port);
+            snprintf(dflt, sizeof(dflt), "HDMI %c", port);
+        }
+    } else if (plg_prefix(uri, "tv:")) {
+        strcpy(cmd_guess, "TV");
+        strcpy(dflt, "TV");
+    } else if (plg_prefix(uri, "extInput:composite")) {
+        strcpy(dflt, "Composite");
+    } else if (plg_prefix(uri, "extInput:component")) {
+        strcpy(dflt, "Component");
+    }
+    if (d->n_in == 0) return dflt[0] ? dflt : (title[0] ? title : NULL);
+    for (int i = 0; i < d->n_in; i++) {
+        if (cmd_guess[0] && (plg_streq(d->in[i].cmd, cmd_guess) || plg_streq(d->in[i].name, cmd_guess)))
+            return d->in[i].name;
+        if (dflt[0] && plg_streq(d->in[i].name, dflt)) return d->in[i].name;
+        if (title[0] && plg_streq(d->in[i].name, title)) return d->in[i].name;
+    }
+    return NULL;
+}
+
+static void poll_volume(const char *host, const char *psk, int *vol_out, int *muted_out) {
+    char resp[1536];
+    *vol_out = -1;
+    *muted_out = -1;
+    if (rpc(host, psk, "audio", "getVolumeInformation", "1.0", "", resp, sizeof(resp)) != 0) return;
+    /* Prefer target "speaker" object; fallback to first object in result array */
+    const char *obj = strstr(resp, "\"target\":\"speaker\"");
+    if (!obj) obj = strstr(resp, "\"target\": \"speaker\"");
+    if (obj) {
+        const char *open = obj;
+        while (open > resp && *open != '{') open--;
+        obj = open;
+    } else {
+        obj = strstr(resp, "\"volume\":");
+    }
+    if (!obj) return;
+    char vbuf[16] = "", mbuf[16] = "";
+    plg_json_str(obj, "volume", vbuf, sizeof(vbuf));
+    if (vbuf[0] && (vbuf[0] >= '0' && vbuf[0] <= '9')) {
+        int v = atoi(vbuf);
+        if (v >= 0 && v <= 100) *vol_out = v;
+    }
+    plg_json_str(obj, "mute", mbuf, sizeof(mbuf));
+    if (plg_streq(mbuf, "true")) *muted_out = 1;
+    else if (plg_streq(mbuf, "false")) *muted_out = 0;
+}
+
+static void poll_content(const bravia_dev_t *d, char *input_out, size_t in_sz,
+                         char *title_out, size_t title_sz, long *dur_out) {
+    char resp[2048];
+    input_out[0] = title_out[0] = '\0';
+    *dur_out = -1;
+    if (rpc(d->host, d->psk, "avContent", "getPlayingContentInfo", "1.0", "", resp, sizeof(resp)) != 0) return;
+    char uri[128] = "", title[128] = "", prog[128] = "";
+    plg_json_str(resp, "uri", uri, sizeof(uri));
+    plg_json_str(resp, "title", title, sizeof(title));
+    plg_json_str(resp, "programTitle", prog, sizeof(prog));
+    if (uri[0]) {
+        const char *m = match_bravia_input(d, uri, title);
+        if (m) snprintf(input_out, in_sz, "%.63s", m);
+    }
+    const char *show = prog[0] ? prog : (plg_prefix(uri, "tv:") ? title : "");
+    if (show[0]) hub_media_text(show, title_out, title_sz);
+    long dur = plg_json_int(resp, "durationSec", -1);
+    if (dur >= 0) *dur_out = dur;
+}
+
 static void report_states(int fd) {
     if (s_ndevs <= 0) return;
     uint64_t now = plg_mono_ms();
     if (s_last_state_ms && now - s_last_state_ms < 1100) return;
-    char states[2048];
-    size_t pos = 0;
-    states[pos++] = '[';
-    for (int i = 0; i < s_ndevs && pos + 160 < sizeof(states); i++) {
-        char st[16] = "";
+    if (s_media < 0) s_media = hub_capability("device_state_media");
+    for (int i = 0; i < s_ndevs; i++) {
+        char st[16] = "", input[64] = "", title[HUB_MEDIA_TEXT + 1] = "";
+        int vol = -1, muted = -1;
+        long dur = -1;
         if (now >= s_skip_until[i]) {
             s_quiet = 1;
             power_status(s_devs[i].host, s_devs[i].psk, st, sizeof(st));
+            if (strcmp(st, "active") == 0) {
+                poll_volume(s_devs[i].host, s_devs[i].psk, &vol, &muted);
+                poll_content(&s_devs[i], input, sizeof(input), title, sizeof(title), &dur);
+            }
             s_quiet = 0;
             if (st[0]) {
                 s_misses[i] = 0;
@@ -208,19 +316,27 @@ static void report_states(int fd) {
         }
         const char *pwr = strcmp(st, "active") == 0 ? "on" : strcmp(st, "standby") == 0 ? "off" : "unknown";
         int avail = st[0] ? 1 : 0;
-        char id_esc[96];
-        plg_json_escape(s_devs[i].device_id, id_esc, sizeof(id_esc));
-        pos += (size_t)snprintf(states + pos, sizeof(states) - pos,
-                                "%s{\"device\":\"%s\",\"available\":%s,\"power\":\"%s\"}",
-                                i > 0 ? "," : "", id_esc, avail ? "true" : "false", pwr);
+        hub_state_t hs = {
+            .id = s_devs[i].device_id,
+            .available = avail,
+            .power = pwr,
+            .volume = vol,
+            .muted = muted,
+            .input = input[0] ? input : NULL,
+        };
+        size_t reserve = (size_t)(s_ndevs - 1 - i) * 560;
+        if (s_media == 1 && (title[0] || dur >= 0)) {
+            hub_media_t md = {.title = title[0] ? title : NULL, .elapsed = -1, .duration = dur};
+            hub_state_add_media(&hs, &md, reserve);
+        } else {
+            hub_state_add(&hs);
+        }
+        if (s_burst_still[i] && now >= s_burst_still[i]) s_burst_still[i] = 0;
     }
-    states[pos++] = ']';
-    states[pos] = '\0';
-    plg_state_send(fd, ID, s_session, ++s_seq, states);
-    s_last_state_ms = now; /* also when the Hub did not take it: the TV is not polled in a tight loop */
+    hub_state_send(fd, ID);
+    s_last_state_ms = now;
 }
 
-/* Held keys the TV should repeat: sent again on each repeat. Others act once. */
 static int repeats(const ircc_t *k) {
     static const char *const r[] = {"VolumeUp", "VolumeDown", "ChannelUp", "ChannelDown", "Up", "Down",
                                     "Left", "Right", "DirectionUp", "DirectionDown", "DirectionLeft",
@@ -229,9 +345,145 @@ static int repeats(const ircc_t *k) {
     return 0;
 }
 
+static void handle_setup(int fd, const char *buf) {
+    char req_id[64], action[64];
+    plg_json_str(buf, "request_id", req_id, sizeof(req_id));
+    plg_json_str(buf, "action", action, sizeof(action));
+    const char *params = plg_setup_params(buf);
+    if (plg_streq(action, "get_config")) {
+        plg_setup_reply(fd, req_id, 1, NULL,
+                        "{\"message\":\"Enter TV address and Pre-Shared Key, then click Test & Apply.\"}");
+        return;
+    }
+    char host[64] = "", psk[96] = "", mac_cfg[32] = "";
+    if (params) {
+        plg_json_str(params, "host", host, sizeof(host));
+        plg_json_str(params, "psk", psk, sizeof(psk));
+        plg_json_str(params, "mac", mac_cfg, sizeof(mac_cfg));
+    }
+    if (!host[0]) {
+        plg_setup_reply(fd, req_id, 0, "Enter a hostname or IP address first", NULL);
+        return;
+    }
+    if (plg_streq(action, "test_connection")) {
+        char resp[2048], pwr[16] = "", model[64] = "", name[64] = "", mac[32] = "";
+        s_quiet = 1;
+        power_status(host, psk, pwr, sizeof(pwr));
+        int sys_ok = rpc(host, psk, "system", "getSystemInformation", "1.0", "", resp, sizeof(resp)) == 0;
+        s_quiet = 0;
+        if (!pwr[0] && !sys_ok) {
+            plg_setup_reply(fd, req_id, 0, "Could not reach TV or Pre-Shared Key was refused", NULL);
+            return;
+        }
+        if (sys_ok) {
+            plg_json_str(resp, "model", model, sizeof(model));
+            plg_json_str(resp, "name", name, sizeof(name));
+            plg_json_str(resp, "macAddr", mac, sizeof(mac));
+        }
+        if (!mac[0]) snprintf(mac, sizeof(mac), "%s", mac_cfg);
+        char msg[448], msg_esc[900], h_esc[128], p_esc[192], m_esc[64], data[2048];
+        snprintf(msg, sizeof(msg), "Connected: %s%s%s, power: %s%s%s",
+                 name[0] ? name : (model[0] ? model : "Sony Bravia"),
+                 model[0] && name[0] ? " (" : "", model[0] && name[0] ? model : "",
+                 pwr[0] ? pwr : "unknown",
+                 mac[0] ? ", MAC " : "", mac[0] ? mac : "");
+        if (model[0] && name[0]) {
+            snprintf(msg, sizeof(msg), "Connected: %s (%s), power: %s%s%s",
+                     name, model, pwr[0] ? pwr : "unknown", mac[0] ? ", MAC " : "", mac[0] ? mac : "");
+        }
+        plg_json_escape(msg, msg_esc, sizeof(msg_esc));
+        plg_json_escape(host, h_esc, sizeof(h_esc));
+        plg_json_escape(psk, p_esc, sizeof(p_esc));
+        plg_json_escape(mac, m_esc, sizeof(m_esc));
+        snprintf(data, sizeof(data),
+                 "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"psk\":\"%s\",\"mac\":\"%s\"},"
+                 "\"device_config\":{\"host\":\"%s\",\"psk\":\"%s\"%s%s%s}}",
+                 msg_esc, h_esc, p_esc, m_esc, h_esc, p_esc,
+                 m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
+        plg_setup_reply(fd, req_id, 1, NULL, data);
+        return;
+    }
+    if (plg_streq(action, "list_inputs") || plg_streq(action, "list_apps")) {
+        static char resp[16384];
+        int is_apps = plg_streq(action, "list_apps");
+        s_quiet = 1;
+        int ok = is_apps
+            ? rpc(host, psk, "appControl", "getApplicationList", "1.0", "", resp, sizeof(resp)) == 0
+            : rpc(host, psk, "avContent", "getCurrentExternalInputsStatus", "1.1", "", resp, sizeof(resp)) == 0;
+        s_quiet = 0;
+        if (!ok) {
+            plg_setup_reply(fd, req_id, 0, is_apps ? "Failed to read installed apps (TV must be on)" : "Failed to read external inputs", NULL);
+            return;
+        }
+        char list[4096];
+        size_t pos = 0;
+        int count = 0;
+        const char *p = strstr(resp, "\"result\"");
+        if (p) {
+            while ((p = strchr(p, '{')) != NULL && pos + 120 < sizeof(list)) {
+                const char *end = strchr(p, '}');
+                if (!end) break;
+                char obj[512], title[96] = "", label[96] = "", uri[160] = "", conn[16] = "";
+                size_t n = (size_t)(end - p + 1);
+                if (n >= sizeof(obj)) n = sizeof(obj) - 1;
+                memcpy(obj, p, n);
+                obj[n] = '\0';
+                plg_json_str(obj, "title", title, sizeof(title));
+                plg_json_str(obj, "label", label, sizeof(label));
+                plg_json_str(obj, "uri", uri, sizeof(uri));
+                plg_json_str(obj, "connection", conn, sizeof(conn));
+                if (uri[0]) {
+                    if (is_apps) {
+                        pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s: app:%s",
+                                                count ? "; " : "", title[0] ? title : uri, uri);
+                    } else {
+                        pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%s%s%s%s%s (%s%s)",
+                                                count ? "; " : "", title[0] ? title : uri,
+                                                label[0] ? " [" : "", label[0] ? label : "", label[0] ? "]" : "",
+                                                uri, plg_streq(conn, "true") ? ", connected" : "");
+                    }
+                    count++;
+                }
+                p = end + 1;
+            }
+        }
+        char summary[4400], esc[7600], data[7900];
+        snprintf(summary, sizeof(summary), count ? "%s (%d): %s" : "%s: none returned.",
+                 is_apps ? "Apps" : "Inputs", count, list);
+        plg_json_escape(summary, esc, sizeof(esc));
+        snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
+        plg_setup_reply(fd, req_id, 1, NULL, data);
+        return;
+    }
+    plg_setup_reply(fd, req_id, 0, "unknown setup action", NULL);
+}
+
+static void on_event(const char *name, const char *buf) {
+    if (strcmp(name, "config_changed") == 0) {
+        if (plg_json_has(buf, "files", "devices")) s_inv.next = plg_mono_ms();
+        return;
+    }
+    if (strcmp(name, "command_sent") == 0) {
+        char dev[64], pwr[16], inp[64];
+        plg_json_str(buf, "device", dev, sizeof(dev));
+        plg_json_str(buf, "power", pwr, sizeof(pwr));
+        plg_json_str(buf, "input", inp, sizeof(inp));
+        if (pwr[0] || inp[0]) kick_burst(dev, NULL, 1);
+    }
+}
+
 static void handle(int fd, const char *buf) {
+    char event[32];
+    if (plg_event(buf, event, sizeof(event))) {
+        on_event(event, buf);
+        return;
+    }
     plg_msg_t m;
     plg_parse(buf, &m);
+    if (plg_streq(m.command, "setup")) {
+        handle_setup(fd, buf);
+        return;
+    }
     if (m.stale || !m.command[0] || !m.host[0]) {
         if (m.id[0] && !m.host[0]) plg_reply(fd, &m, 0, "no host configured");
         return;
@@ -249,11 +501,13 @@ static void handle(int fd, const char *buf) {
         if (rc == 0) {
             wol_learn(s_data, m.host);
             answered(m.host);
+            if (plg_streq(cmd, "VolumeUp") || plg_streq(cmd, "VolumeDown") || plg_streq(cmd, "VolumeMute") || plg_streq(cmd, "Mute"))
+                kick_burst(m.device_id, m.host, 0);
         }
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : "TV did not accept IRCC command");
         return;
     }
-    if (!plg_once(&m)) return; /* everything below acts once per button */
+    if (!plg_once(&m)) return;
 
     int rc = -1;
     const char *err = "TV command failed";
@@ -269,32 +523,38 @@ static void handle(int fd, const char *buf) {
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : err);
         if (rc == 0) {
             answered(m.host);
+            kick_burst(m.device_id, m.host, 0);
             report_states(fd);
         }
     } else if (plg_prefix(cmd, "ircc:")) {
         plg_json_escape(cmd + 5, esc, sizeof(esc));
         rc = send_ircc(m.host, psk, esc);
+        if (rc == 0) { wol_learn(s_data, m.host); answered(m.host); }
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : err);
     } else if (plg_prefix(cmd, "HDMI")) {
         const char *n = cmd + 4;
         while (*n == ' ' || *n == '_') n++;
         snprintf(params, sizeof(params), "{\"uri\":\"extInput:hdmi?port=%c\"}", *n >= '1' && *n <= '9' ? *n : '1');
         rc = rpc(m.host, psk, "avContent", "setPlayContent", "1.0", params, NULL, 0);
+        if (rc == 0) { wol_learn(s_data, m.host); answered(m.host); kick_burst(m.device_id, m.host, 0); }
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : err);
     } else if (plg_prefix(cmd, "app:") || plg_prefix(cmd, "launch:")) {
         plg_json_escape(strchr(cmd, ':') + 1, esc, sizeof(esc));
         snprintf(params, sizeof(params), "{\"uri\":\"%s\"}", esc);
         rc = rpc(m.host, psk, "appControl", "setActiveApp", "1.0", params, NULL, 0);
+        if (rc == 0) { wol_learn(s_data, m.host); answered(m.host); kick_burst(m.device_id, m.host, 0); }
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : err);
     } else if (plg_prefix(cmd, "text:")) {
         plg_json_escape(cmd + 5, esc, sizeof(esc));
         snprintf(params, sizeof(params), "{\"text\":\"%s\"}", esc);
         rc = rpc(m.host, psk, "appControl", "setTextForm", "1.0", params, NULL, 0);
+        if (rc == 0) { wol_learn(s_data, m.host); answered(m.host); }
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : err);
     } else if (plg_streq(cmd, "Volume")) {
         snprintf(params, sizeof(params), "{\"target\":\"speaker\",\"volume\":\"%ld\"}",
                  m.value < 0 ? 0 : m.value > 100 ? 100 : m.value);
         rc = rpc(m.host, psk, "audio", "setAudioVolume", "1.0", params, NULL, 0);
+        if (rc == 0) { wol_learn(s_data, m.host); answered(m.host); kick_burst(m.device_id, m.host, 0); }
         plg_reply(fd, &m, rc == 0, rc == 0 ? NULL : err);
     } else {
         printf("[-] " ID ": unknown command '%s'\n", cmd);
@@ -307,17 +567,28 @@ int main(int argc, char **argv) {
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
     s_data = plg_data_dir(ID);
-    s_session = (uint64_t)time(NULL) * 1000ULL + (plg_mono_ms() % 1000ULL);
+    int has_cfg_ev = plg_event_on("config_changed");
     char buf[4096];
     while (plg_running) {
-        if (s_inv.fd < 0 && plg_mono_ms() >= s_inv.next) {
+        uint64_t now = plg_mono_ms();
+        if (s_inv.fd < 0 && now >= s_inv.next) {
             s_nlisted = 0;
             memset(s_listed, 0, sizeof(s_listed));
             inv_start(&s_inv);
+            if (has_cfg_ev) s_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+        }
+        int wait = 1000;
+        if (s_ndevs > 0 && s_last_state_ms) {
+            uint64_t next = s_last_state_ms + BRAVIA_STATE_INTERVAL_MS;
+            if (next <= now) wait = 0;
+            else if (next - now < (uint64_t)wait) wait = (int)(next - now);
+        }
+        for (int i = 0; i < s_ndevs; i++) {
+            if (s_burst_end[i] > now && wait > BURST_STEP_MS) wait = BURST_STEP_MS;
         }
         struct pollfd p[2] = {{.fd = fd, .events = POLLIN},
-                              {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}}; /* fd -1: ignored */
-        int r = poll(p, 2, 1000);
+                              {.fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT}};
+        int r = poll(p, 2, wait);
         if (r < 0 && errno != EINTR) break;
         if (r > 0 && p[0].revents) {
             int got = plg_recv(fd, buf, sizeof(buf), 0);
@@ -325,7 +596,14 @@ int main(int argc, char **argv) {
             if (got > 0) handle(fd, buf);
         }
         if (s_inv.fd >= 0 && inv_step(&s_inv, r > 0 ? p[1].revents : 0, inv_device)) inv_done();
-        if (s_ndevs > 0 && (!s_last_state_ms || plg_mono_ms() - s_last_state_ms >= BRAVIA_STATE_INTERVAL_MS)) {
+        now = plg_mono_ms();
+        int burst_due = 0;
+        for (int i = 0; i < s_ndevs; i++) {
+            if (s_burst_end[i] && now >= s_burst_end[i]) s_burst_end[i] = 0;
+            if (s_burst_end[i] && now - s_last_state_ms >= 1100) burst_due = 1;
+            if (s_burst_still[i] && now >= s_burst_still[i]) burst_due = 1;
+        }
+        if (s_ndevs > 0 && (burst_due || !s_last_state_ms || now - s_last_state_ms >= BRAVIA_STATE_INTERVAL_MS)) {
             report_states(fd);
         }
     }

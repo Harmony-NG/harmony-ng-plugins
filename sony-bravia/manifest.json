@@ -1,16 +1,46 @@
 {
   "id": "sony-bravia",
   "name": "Sony Bravia TV",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "platform": "v4-time64",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
-  "description": "Control Sony Bravia TVs (2013 and later) with their IP control API and a pre-shared key: every remote key, power on and off, HDMI inputs, text, and Wake-on-LAN.",
+  "description": "Control Sony Bravia TVs (2013 and later) with their IP control API and a pre-shared key: remote keys, live power/input/volume/mute state, apps, text, and Wake-on-LAN.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/sony-bravia",
   "entrypoint": "bin/sony_bravia",
   "files": [
     "manifest.json",
     "bin/sony_bravia"
   ],
+  "events": [
+    "config_changed",
+    "command_sent"
+  ],
+  "setup": {
+    "mode": "schema",
+    "title": "Sony Bravia Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure Sony Bravia TV",
+      "description": "Verify IP control and Pre-Shared Key (TV: Settings > Network > Home network > IP control: Authentication \"Normal and Pre-Shared Key\"), and inspect external inputs and installed apps.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "TV Connection",
+          "fields": [
+            { "key": "host", "label": "Hostname / IP Address", "type": "text", "placeholder": "192.168.1.90" },
+            { "key": "psk", "label": "Pre-Shared Key", "type": "password", "placeholder": "0000" },
+            { "key": "mac", "label": "MAC Address (optional, for Wake-on-LAN)", "type": "text", "placeholder": "learned while the TV is on" }
+          ],
+          "actions": [
+            { "id": "test_connection", "label": "Test & Apply", "primary": true },
+            { "id": "list_inputs", "label": "List External Inputs" },
+            { "id": "list_apps", "label": "List Installed Apps" }
+          ]
+        }
+      ]
+    }
+  },
   "device_definition": {
     "device_type": "sonybravia",
     "display_name": "Sony Bravia TV",

@@ -17,6 +17,11 @@ KNOWN = {'Home': 'AAAAAQAAAAEAAABgAw==', 'Back': 'AAAAAgAAAJcAAAAjAw==', 'Up': '
 class TV:
     power = 'active'
     offline = False  # answers nothing but 503
+    volume = 22
+    mute = False
+    uri = 'extInput:hdmi?port=2'
+    program = ''
+    duration = -1
     polls = 0        # getPowerStatus requests
     ircc = queue.Queue()
     rpc = queue.Queue()
@@ -51,6 +56,21 @@ class H(http.server.BaseHTTPRequestHandler):
             if m['method'] == 'getPowerStatus':
                 TV.polls += 1
                 out = json.dumps({'result': [{'status': TV.power}], 'id': 1}).encode()
+            elif m['method'] == 'getVolumeInformation':
+                out = json.dumps({'result': [[{'target': 'speaker', 'volume': TV.volume, 'mute': TV.mute}]], 'id': 1}).encode()
+            elif m['method'] == 'getPlayingContentInfo':
+                item = {'uri': TV.uri, 'title': TV.program or 'HDMI 2'}
+                if TV.program:
+                    item['programTitle'] = TV.program
+                if TV.duration >= 0:
+                    item['durationSec'] = TV.duration
+                out = json.dumps({'result': [item], 'id': 1}).encode()
+            elif m['method'] == 'getSystemInformation':
+                out = json.dumps({'result': [{'model': 'XR-65A80L', 'name': 'Living Bravia', 'macAddr': 'AA:BB:CC:DD:EE:01'}], 'id': 1}).encode()
+            elif m['method'] == 'getCurrentExternalInputsStatus':
+                out = json.dumps({'result': [[{'uri': 'extInput:hdmi?port=1', 'title': 'HDMI 1', 'label': 'PS5', 'connection': True}]]}).encode()
+            elif m['method'] == 'getApplicationList':
+                out = json.dumps({'result': [[{'title': 'YouTube', 'uri': 'com.sony.dtv.com.google.android.youtube.tv'}]]}).encode()
             else:
                 TV.rpc.put((self.path, m['method'], m['params'][0] if m['params'] else None))
                 if m['method'] == 'setPowerStatus':
@@ -74,7 +94,10 @@ hub_devices = [{'id': '1', 'name': 'TV', 'plugin': 'sony-bravia', 'config': cfg}
 
 class Hub(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        out = json.dumps({'devices': hub_devices}).encode()
+        if self.path == '/api/status':
+            out = json.dumps({'ok': True, 'capabilities': ['device_state', 'device_state_media']}).encode()
+        else:
+            out = json.dumps({'devices': hub_devices}).encode()
         self.send_response(200)
         self.send_header('Content-Length', str(len(out)))
         self.end_headers()
@@ -152,17 +175,70 @@ try:
     check('a device whose state is assumed is never reported', reports(3) == [])
     TV.power = 'standby'
     hub_devices[0]['stateSource'] = 'plugin'
+    hub_devices[0]['inputs'] = [{'name': 'Apple TV', 'command': 'HDMI 2'}, {'name': 'Antenna', 'command': 'TV'}]
+    hub_devices[0]['commands'] = [{'name': 'HDMI 2', 'keyCode': 'PLUGIN:sony-bravia:HDMI 2'},
+                                  {'name': 'TV', 'keyCode': 'PLUGIN:sony-bravia:TV'}]
+    off_entry = {'device': '1', 'available': True, 'power': 'off', 'input': None,
+                 'volume': None, 'muted': None, 'playing': None, 'app': None}
     got = reports(4)
     check('state source plugin: power reported, repeated, for that device only',
-          len(got) >= 2 and all(s == [{'device': '1', 'available': True, 'power': 'off'}] for s in got))
+          len(got) >= 2 and all(s == [off_entry] for s in got))
+
+    TV.power = 'active'
+    TV.volume = 22
+    TV.mute = True
+    TV.uri = 'extInput:hdmi?port=2'
+    got = reports(2.5)
+    check('active TV reports input, volume, and muted',
+          got and got[-1][0]['power'] == 'on' and got[-1][0]['input'] == 'Apple TV'
+          and got[-1][0]['volume'] == 0.22 and got[-1][0]['muted'] is True)
+
+    TV.uri = 'tv:dvbt'
+    TV.program = 'News at Ten'
+    TV.duration = 1800
+    got = reports(2.5)
+    check('tuner reports mapped input and media title/duration',
+          got and got[-1][0]['input'] == 'Antenna' and got[-1][0]['title'] == 'News at Ten'
+          and got[-1][0]['duration'] == 1800)
+
+    # Setup RPC
+    def setup(action):
+        rid = 's-' + action
+        msg = {'plugin_id': 'sony-bravia', 'command': 'setup', 'action': action, 'request_id': rid,
+               'params': {'host': '127.0.0.1', 'psk': PSK}}
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        sock.sendto(json.dumps(msg).encode(), os.path.join(WORK, 'sony-bravia.sock'))
+        sock.close()
+        end = time.time() + 3.0
+        while time.time() < end:
+            hub.settimeout(max(0.05, end - time.time()))
+            d = json.loads(hub.recv(8192))
+            if d.get('id') == rid:
+                return d
+        return None
+
+    sr = setup('test_connection')
+    check('setup test_connection returns model and MAC',
+          sr and sr['ok'] and sr['data']['values']['mac'] == 'AA:BB:CC:DD:EE:01')
+    sr = setup('list_inputs')
+    check('setup list_inputs returns HDMI 1', sr and sr['ok'] and 'PS5' in sr['data']['message'])
+    sr = setup('list_apps')
+    check('setup list_apps returns YouTube', sr and sr['ok'] and 'YouTube' in sr['data']['message'])
+
+    TV.power = 'standby'
+    TV.uri = 'extInput:hdmi?port=2'
+    TV.program = ''
+    TV.duration = -1
 
     # a TV that does not answer is polled less often (each poll can cost HTTP_MS while keys wait)
     TV.offline = True
     reports(1.5)
     TV.polls = 0
     got = reports(7)
+    unk_entry = {'device': '1', 'available': False, 'power': 'unknown', 'input': None,
+                 'volume': None, 'muted': None, 'playing': None, 'app': None}
     check('a TV that does not answer: reported unavailable',
-          got and all(s == [{'device': '1', 'available': False, 'power': 'unknown'}] for s in got))
+          got and all(s == [unk_entry] for s in got))
     check('and polled less often than each report (%d polls, %d reports)' % (TV.polls, len(got)),
           len(got) >= 4 and TV.polls <= 3)
     TV.offline = False
@@ -171,7 +247,7 @@ try:
     TV.get(TV.ircc)
     got = reports(2)
     check('a key it takes: polled again at once',
-          TV.polls >= 1 and got and got[-1] == [{'device': '1', 'available': True, 'power': 'off'}])
+          TV.polls >= 1 and got and got[-1] == [off_entry])
     del hub_devices[0]['stateSource']
     reports(2)
     check('back to assumed: no more reports', reports(3) == [])
