@@ -48,7 +48,7 @@ This repository contains official reference plugins, curated device templates, p
 | **[Weather](weather/README.md)** | `weather` | The weather of a town from [Open-Meteo](https://open-meteo.com) (no account), as device state: now, the next 6 hours, the next 5 days. For the Weather app on the touchscreen remotes. | `weather` | [@mase1981](https://github.com/mase1981) |
 | **[WLED](wled/README.md)** | `wled` | WLED lights over their own WebSocket, without Home Assistant: power, brightness (slider and steps), white and colour, presets, effects, and live state. | `wled` | [@aurelmarius](https://github.com/aurelmarius) |
 | **[OPPO / Magnetar Blu-ray IP Control](oppo-bluray/README.md)** | `oppo-bluray` | Control OPPO Digital (UDP-20X, BDP-10X, BDP-9X, BDP-83) and Magnetar (UDP800/UDP900) Blu-ray players over TCP/IP with Wake-on-LAN support. | `bluray` | [@residualimages](https://github.com/residualimages) |
-| **[JBL MA AV Receivers](jblav/README.md)** | `jblav` | JBL MA510, MA710, MA7100HP and MA9100HP: power, volume, inputs, surround modes, tone, menu keys and settings over the local network | `jblav` | [@](https://github.com/) |
+| **[JBL MA AV Receivers](jblav/README.md)** | `jblav` | JBL MA510, MA710, MA7100HP and MA9100HP: power, volume, inputs, surround modes, tone, menu keys and settings over the local network | `jblav` | [@mase1981](https://github.com/mase1981) |
 
 ---
 

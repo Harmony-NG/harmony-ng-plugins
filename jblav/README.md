@@ -32,6 +32,10 @@ JBL MA510, MA710, MA7100HP and MA9100HP (JBL IP control protocol 1.7). HDMI 5 an
 
 If you find this plugin useful, consider supporting development:
 
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-pink?style=for-the-badge&logo=github)](https://github.com/sponsors/mase1981)
+[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://www.buymeacoffee.com/meirmiyara)
+[![PayPal](https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/mmiyara)
+
 Your support helps maintain this plugin. Thank you!
 ---
 
@@ -46,11 +50,8 @@ Binary frames over TCP port 50000, one request at a time, polled every 10 second
 
 ## Installation
 
-1. In the Hub's web app open **Settings -> Plugins -> Repositories**, paste `https://raw.githubusercontent.com/mase1981/hng-intg-list/main/repository.json` and add it.
-2. Open the **Marketplace** tab and install **JBL MA AV Receivers**.
-3. Add a device with the plugin **JBL MA AV Receivers** (device type `jblav`).
-
-Without the repository, download `jblav-v<version>-plugin-v4-time64.tar.gz` from the [**Releases**](https://github.com/mase1981/hng-intg-jblav/releases) page and upload it under **Settings -> Plugins -> Install another way**, with the SHA-256 from the `jblav.hash` file of the same release.
+1. In the Hub's web app go to **Settings -> Plugins** and install **JBL MA AV Receivers** from the Marketplace.
+2. Add a device with the plugin **JBL MA AV Receivers** (device type `jblav`).
 
 ## Configuration
 
