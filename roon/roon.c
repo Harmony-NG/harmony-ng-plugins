@@ -14,6 +14,13 @@
 #include "../common/plugin.h"
 #include "../common/ws.h"
 #include "../common/hub_devices.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 
 #define ID "roon"
 #define VERSION "0.3.4"
@@ -220,7 +227,7 @@ static void asks_drop(const char *why);
 static void disconnect(const char *why) {
     if (s_st != ST_OFF) printf("[-] " ID ": %s\n", why);
     ws_close(&s_ws);
-    free(s_in);
+    tmp_free(s_in, IN_CAP);
     s_in = NULL;
     uint64_t now = plg_mono_ms();
     s_ping_at = 0;
@@ -268,7 +275,7 @@ static void do_connect(void) {
     /* Connect to the address found here: ws_connect() given the name would look it up again in
      * this process, and that lookup can block (plain ws, so no TLS name to check) */
     char ip[16];
-    if (!s_in) s_in = malloc(IN_CAP);
+    if (!s_in) s_in = tmp_alloc(IN_CAP);
     int found = s_in && plg_lookup(s_srv.host, ip, LOOKUP_MS) == 0;
     if (!found || ws_connect(&s_ws, ip, s_srv.port, "/api", NULL, NULL, NET_TIMEOUT_MS) != 0) {
         char m[200];
@@ -749,7 +756,7 @@ static void inv_done(void) {
     if (!s_found) return;
     if (s_nfound != s_ndev || memcmp(s_dev, s_found, sizeof(dev_t_) * (size_t)s_ndev) != 0) s_dirty = 1;
     memcpy(s_dev, s_found, sizeof(s_dev));
-    free(s_found);
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
     s_found = NULL;
     act_stale();
     s_ndev = s_nfound;
@@ -912,15 +919,15 @@ static int work(int fd) {
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
     if ((!s_inv || s_inv->fd < 0) && now >= s_inv_next) {
         s_nfound = 0;
-        if (!s_found) s_found = calloc(MAX_DEVS, sizeof(*s_found));
-        if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+        if (!s_found) s_found = tmp_alloc(MAX_DEVS * sizeof(*s_found));
+        if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
         if (s_found && s_inv) {
             inv_start(s_inv);
             s_inv_next = s_inv->next;
-            if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_found); s_found = NULL; }
+            if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL; }
         } else {
-            free(s_inv); s_inv = NULL;
-            free(s_found); s_found = NULL;
+            tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+            tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
             s_inv_next = now + 5000;
         }
     }
@@ -985,7 +992,7 @@ int main(int argc, char **argv) {
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
     s_sock = fd;
-    char *buf = malloc(8192);
+    char *buf = tmp_alloc(8192);
     if (!buf) return 1;
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
@@ -1010,8 +1017,8 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, p[2].revents, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 if (s_inv_next) s_inv_next = s_inv->next;
-                free(s_found); s_found = NULL;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_found, MAX_DEVS * sizeof(*s_found)); s_found = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
         if (p[1].fd >= 0 && s_ws.fd == p[1].fd && p[1].revents && s_in) { /* handle() may have closed it */
@@ -1022,11 +1029,11 @@ int main(int argc, char **argv) {
         }
     }
     ws_close(&s_ws);
-    free(s_in);
-    free(buf);
-    free(s_found);
+    tmp_free(s_in, IN_CAP);
+    tmp_free(buf, 8192);
+    tmp_free(s_found, MAX_DEVS * sizeof(*s_found));
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
     close(fd);
     unlink(path);
     printf("[*] " ID ": stopped\n");
