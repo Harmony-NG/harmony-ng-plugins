@@ -764,7 +764,8 @@ static void list_read(void) {
         return;
     }
     inv_start(s_inv);
-    s_inv_next = s_inv->next + (plg_event_on("config_changed") ? 9 * INVENTORY_MS : 0); /* seldom: an event can get lost */
+    if (plg_event_on("config_changed")) s_inv->next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    s_inv_next = s_inv->next;
     if (s_inv->fd < 0) { free(s_new); s_new = NULL; free(s_inv); s_inv = NULL; }
 }
 
@@ -1339,21 +1340,26 @@ int main(int argc, char **argv) {
             if (pfd[6 + i].revents) watch_event(&s_watch[i]);
             if (s_watch[i].host[0]) watch_step(&s_watch[i], plg_mono_ms());
         }
-        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pfd[2].revents, inv_device)) {
-            memcpy(s_set, s_set_new, sizeof(s_set));
-            s_nset = s_nset_new;
-            for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) if (s_tvs[i].host[0]) tv_setting(&s_tvs[i]);
-            if (reports) inv_done();
-            free(s_new);
-            s_new = NULL;
-            free(s_inv);
-            s_inv = NULL;
+        if (s_inv && s_inv->fd >= 0) {
+            if (inv_step(s_inv, pfd[2].revents, inv_device)) {
+                memcpy(s_set, s_set_new, sizeof(s_set));
+                s_nset = s_nset_new;
+                for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) if (s_tvs[i].host[0]) tv_setting(&s_tvs[i]);
+                if (reports) inv_done();
+            }
+            if (s_inv->fd < 0) {
+                if (s_inv_next) s_inv_next = s_inv->next;
+                free(s_new); s_new = NULL;
+                free(s_inv); s_inv = NULL;
+            }
         }
         if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) list_read();
-        if (s_states_of && s_states_of->fd >= 0 && inv_step(s_states_of, pfd[6 + MAX_WATCH + N_NAMES].revents, linked_state)) {
-            linked_done();
-            free(s_states_of);
-            s_states_of = NULL;
+        if (s_states_of && s_states_of->fd >= 0) {
+            if (inv_step(s_states_of, pfd[6 + MAX_WATCH + N_NAMES].revents, linked_state)) linked_done();
+            if (s_states_of->fd < 0) {
+                if (s_states_next) s_states_next = s_states_of->next;
+                free(s_states_of); s_states_of = NULL;
+            }
         }
         if (reports && plg_mono_ms() >= linked_due()) linked_read();
         /* a report only when no command waits: it could be a power command, and the report older */
