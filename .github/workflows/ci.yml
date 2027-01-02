@@ -28,16 +28,6 @@ env:
   GIT_CONFIG_COUNT: 1
   GIT_CONFIG_KEY_0: safe.directory
   GIT_CONFIG_VALUE_0: '*'
-  # Same toolchain as the Hub firmware build (platform v4-time64)
-  TOOLCHAIN_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/mips32/tarballs/mips32--uclibc--stable-2026.08-1.tar.xz
-  TOOLCHAIN_SHA256: bc4529aec62251d2dc59215944354b571dd8a66c4cfb17a552663f50a6d9e290
-  # harmony-matter (Rust): the linker and C library of its static Hub binary, and the nightly that
-  # builds the standard library for the Hub's CPU (harmony-matter/build.sh)
-  MATTER_TC_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/mips32/tarballs/mips32--musl--stable-2025.08-1.tar.xz
-  MATTER_TC_SHA256: 35b434d3ae1a46065d9e37de56b71bcf0e72bcda652f96d185e51dbea7ef045c
-  MATTER_NIGHTLY: nightly-2026-12-01
-  BEARSSL_GIT: https://bearssl.org/git/BearSSL
-  BEARSSL_COMMIT: 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
 
 jobs:
   # Which plugins the change needs: scripts/changed_plugins.py. Only Markdown files: nothing runs.
@@ -111,14 +101,12 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Cache BearSSL sources
-        id: cache-bearssl
         uses: actions/cache@v5
         with:
           path: ~/bearssl
-          key: bearssl-${{ runner.environment }}-${{ env.BEARSSL_COMMIT }}
+          key: bearssl-${{ runner.environment }}-${{ hashFiles('scripts/pins.txt') }}
 
       - name: Fetch BearSSL
-        if: steps.cache-bearssl.outputs.cache-hit != 'true'
         run: sh scripts/get_bearssl.sh ~/bearssl
 
       - name: Host tests (group ${{ matrix.group }} of ${{ strategy.job-total }})
@@ -139,52 +127,40 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Cache Bootlin MIPS Toolchain
-        id: cache-toolchain
+      - name: Cache the toolchain
         uses: actions/cache@v5
         with:
           path: ~/toolchains
-          key: ${{ runner.environment }}-bootlin-mips32-uclibc-2026.08-1-bc4529aec622
+          key: ${{ runner.environment }}-toolchain-v4-time64-${{ hashFiles('scripts/pins.txt') }}
 
-      - name: Install Bootlin MIPS uClibc Toolchain
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      # Pinned by SHA-256 as well as by name (the cache keeps whatever was fetched once)
+      - name: Fetch the toolchain
         run: |
-          mkdir -p ~/toolchains
-          # Pinned by SHA-256 as well as by name (the cache keeps whatever was fetched once)
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/toolchain.tar.xz" "$TOOLCHAIN_URL"
-          echo "$TOOLCHAIN_SHA256  $RUNNER_TEMP/toolchain.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/toolchain.tar.xz" -C ~/toolchains/
+          bin=$(sh scripts/get_toolchain.sh v4-time64 ~/toolchains)
+          echo "TOOLCHAIN_BIN=$bin" >> "$GITHUB_ENV"
 
       - name: Cache BearSSL sources
-        id: cache-bearssl
         uses: actions/cache@v5
         with:
           path: ~/bearssl
-          key: bearssl-${{ runner.environment }}-${{ env.BEARSSL_COMMIT }}
+          key: bearssl-${{ runner.environment }}-${{ hashFiles('scripts/pins.txt') }}
 
       - name: Fetch BearSSL
-        if: steps.cache-bearssl.outputs.cache-hit != 'true'
         run: sh scripts/get_bearssl.sh ~/bearssl
 
       - name: Cache the harmony-matter toolchain
-        id: cache-matter
         if: needs.changes.outputs.rust == 'true'
         uses: actions/cache@v5
         with:
           path: ~/toolchains-matter
-          key: ${{ runner.environment }}-bootlin-mips32-musl-2025.08-1-35b434d3ae1a
+          key: ${{ runner.environment }}-toolchain-harmony-matter-${{ hashFiles('scripts/pins.txt') }}
 
-      - name: Install the harmony-matter toolchain
-        if: needs.changes.outputs.rust == 'true' && steps.cache-matter.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p ~/toolchains-matter
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/matter.tar.xz" "$MATTER_TC_URL"
-          echo "$MATTER_TC_SHA256  $RUNNER_TEMP/matter.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/matter.tar.xz" -C ~/toolchains-matter/
-
-      - name: Install Rust for harmony-matter
+      - name: Fetch the harmony-matter toolchain and Rust
         if: needs.changes.outputs.rust == 'true'
-        run: rustup toolchain install "$MATTER_NIGHTLY" --profile minimal --component rust-src
+        run: |
+          bin=$(sh scripts/get_toolchain.sh harmony-matter ~/toolchains-matter)
+          echo "MATTER_TOOLCHAIN_BIN=$bin" >> "$GITHUB_ENV"
+          rustup toolchain install "$(sh scripts/pin.sh harmony-matter-rust)" --profile minimal --component rust-src
 
       - name: Restore the harmony-matter build
         id: cache-matter-build
@@ -194,13 +170,10 @@ jobs:
           path: |
             ~/.cargo/registry
             build/harmony-matter
-          key: ${{ runner.environment }}-harmony-matter-${{ env.MATTER_NIGHTLY }}-${{ hashFiles('harmony-matter/Cargo.lock') }}
+          key: ${{ runner.environment }}-harmony-matter-${{ hashFiles('scripts/pins.txt', 'harmony-matter/Cargo.lock') }}
 
       - name: Set build paths
-        run: |
-          echo "TOOLCHAIN_BIN=$(ls -d "$HOME"/toolchains/mips32--uclibc--stable-2026.08-1*/bin | head -n1)" >> "$GITHUB_ENV"
-          echo "BEARSSL_DIR=$HOME/bearssl" >> "$GITHUB_ENV"
-          echo "MATTER_TOOLCHAIN_BIN=$HOME/toolchains-matter/mips32--musl--stable-2025.08-1/bin" >> "$GITHUB_ENV"
+        run: echo "BEARSSL_DIR=$HOME/bearssl" >> "$GITHUB_ENV"
 
       - name: Check the BearSSL export list matches the firmware
         run: |
@@ -269,19 +242,13 @@ jobs:
       matrix:
         include:
           - platform: linux-arm64
-            tc_arch: aarch64
             rust_target: aarch64-unknown-linux-musl
-            tc_sha256: b388c480a48e8e9f9b99e3d14e69219c4d61e5a2424a82faecb88a015b781a60
             expect_file: ARM aarch64
           - platform: linux-armhf
-            tc_arch: armv7-eabihf
             rust_target: armv7-unknown-linux-musleabihf
-            tc_sha256: 9147bafae4aa272321a3c6440d04d83b7e23411b2d344f875541d84c4444ba9b
             expect_file: ARM, EABI5
           - platform: linux-x86_64
-            tc_arch: x86-64
             rust_target: x86_64-unknown-linux-musl
-            tc_sha256: 78d3a4683d6ac47b5ee73bd5bce210b55eb93dff1b137c61298af97eb0d2b5a6
             expect_file: x86-64
     needs: changes
     if: needs.changes.outputs.build == 'true'
@@ -292,31 +259,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Cache Bootlin musl Toolchain (${{ matrix.platform }})
-        id: cache-toolchain
+      - name: Cache the toolchain (${{ matrix.platform }})
         uses: actions/cache@v5
         with:
-          path: ~/toolchains/${{ matrix.tc_arch }}-musl
-          key: ${{ runner.environment }}-bootlin-${{ matrix.tc_arch }}-musl-2026.08-1-${{ matrix.tc_sha256 }}
+          path: ~/toolchains/${{ matrix.platform }}
+          key: ${{ runner.environment }}-toolchain-${{ matrix.platform }}-${{ hashFiles('scripts/pins.txt') }}
 
-      - name: Install Bootlin musl Toolchain (${{ matrix.platform }})
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      - name: Fetch the toolchain (${{ matrix.platform }})
         run: |
-          mkdir -p ~/toolchains/${{ matrix.tc_arch }}-musl
-          url="https://toolchains.bootlin.com/downloads/releases/toolchains/${{ matrix.tc_arch }}/tarballs/${{ matrix.tc_arch }}--musl--stable-2026.08-1.tar.xz"
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/tc.tar.xz" "$url"
-          echo "${{ matrix.tc_sha256 }}  $RUNNER_TEMP/tc.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/tc.tar.xz" -C ~/toolchains/${{ matrix.tc_arch }}-musl/
+          bin=$(sh scripts/get_toolchain.sh ${{ matrix.platform }} ~/toolchains/${{ matrix.platform }})
+          echo "TOOLCHAIN_BIN=$bin" >> "$GITHUB_ENV"
 
       - name: Cache BearSSL sources
-        id: cache-bearssl
         uses: actions/cache@v5
         with:
           path: ~/bearssl
-          key: bearssl-${{ runner.environment }}-${{ env.BEARSSL_COMMIT }}
+          key: bearssl-${{ runner.environment }}-${{ hashFiles('scripts/pins.txt') }}
 
       - name: Fetch BearSSL
-        if: steps.cache-bearssl.outputs.cache-hit != 'true'
         run: sh scripts/get_bearssl.sh ~/bearssl
 
       - name: Install the Rust target for harmony-matter
@@ -324,9 +284,7 @@ jobs:
         run: rustup target add ${{ matrix.rust_target }}
 
       - name: Build plugins (${{ matrix.platform }})
-        run: |
-          TC_BIN=$(ls -d "$HOME"/toolchains/${{ matrix.tc_arch }}-musl/${{ matrix.tc_arch }}--musl--stable-2026.08-1*/bin | head -n1)
-          PLATFORM=${{ matrix.platform }} TOOLCHAIN_BIN="$TC_BIN" BEARSSL_DIR="$HOME/bearssl" bash build_plugins.sh
+        run: PLATFORM=${{ matrix.platform }} BEARSSL_DIR="$HOME/bearssl" bash build_plugins.sh
 
       - name: Check binaries are static and manifest matches platform
         run: |
@@ -352,6 +310,21 @@ jobs:
           path: dist/*-plugin-${{ matrix.platform }}.tar.gz
           # not every plugin has an archive for every platform (hdmi-cec, ps3, the template)
           if-no-files-found: ${{ env.PLUGINS == 'all' && 'error' || 'ignore' }}
+
+  # What a plugin author runs, in the container that a Mac uses
+  author:
+    name: build_and_test.sh in its container
+    needs: changes
+    if: needs.changes.outputs.plugins == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and test one plugin
+        run: |
+          CONTAINER=1 ./build_and_test.sh wol
+          git diff --exit-code -- wol/bin
 
   # Only after everything above passed, with the archives of this run. A push that builds no plugin
   # skips it.

@@ -952,7 +952,10 @@ static void dtv_report_states(int sock_fd) {
             .elapsed = cur_elapsed,
             .duration = d->duration > 0 ? d->duration : -1
         };
-        size_t tail = (size_t)(s_ndevs - 1 - i) * (s_cap_np == 1 ? 235 : 155) + (s_cap_np == 1 ? 98 : 0);
+        size_t tail = (s_cap_np == 1 ? 98 : 0);
+        for (int j = i + 1; j < s_ndevs; j++) {
+            tail += 132 + strlen(s_devs[j].device_id) + strlen(s_devs[j].app) + (s_cap_np == 1 ? 96 : 0);
+        }
         size_t before = s_states_len;
         if (s_cap_media == 0) {
             hub_state_add(&st);
@@ -1695,6 +1698,7 @@ static void dtv_handle_msg(int sock_fd, const char *buf) {
     plg_json_str(buf, "ts", ts_s, sizeof(ts_s));
     uint64_t ts_ms = strtoull(ts_s, NULL, 10);
     if (!m.is_release && ts_ms > 0 && plg_mono_ms() > ts_ms + DTV_STALE_CMD_MS) {
+        if (plg_once(&m)) dtv_reply(sock_fd, &m, 0, "command expired");
         return;
     }
 
@@ -1783,7 +1787,7 @@ static void dtv_handle_msg(int sock_fd, const char *buf) {
         if (strcmp(shef_key, "poweron") == 0) dtv_start_pwr_watch(tracked, "on");
         else if (strcmp(shef_key, "poweroff") == 0) dtv_start_pwr_watch(tracked, "off");
         else if (strcmp(shef_key, "power") == 0) dtv_start_pwr_watch(tracked, "");
-        else if (rc == 0 && tracked->poll_interval_s > 0 && dtv_should_quick_repoll(shef_key, 0)) {
+        else if (tracked->poll_interval_s > 0 && dtv_should_quick_repoll(shef_key, 0)) {
             tracked->next_poll_ms = plg_mono_ms() + DTV_QUICK_MS;
         }
     }

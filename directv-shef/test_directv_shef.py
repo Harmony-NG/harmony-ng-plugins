@@ -1503,13 +1503,16 @@ def main():
                   ev_host is not None and ev_host[0] == "guide" and rep_host is not None and rep_host.get("ok") is True,
                   f"ev={ev_host}, rep={rep_host}")
 
-            # Smaller Point 1: stale tap (>1.5s) dropped silently
+            # Smaller Point 1: stale tap (>1.5s) sends no HTTP request and replies ok=false ('command expired')
             shef.drain()
             stale_tap_ts = int(time.clock_gettime(time.CLOCK_MONOTONIC) * 1000) - 2500
             plugin3.send("Menu", action="tap", id="stale_tap", ts=stale_tap_ts,
                          config={"host": "127.0.0.1", "port": shef.port})
-            check("Stale tap (>1500 ms) dropped with no HTTP request or reply",
-                  shef.pop_key(timeout=0.3) is None and hub3.get_reply("stale_tap", timeout=0.2) is None)
+            r_st = hub3.get_reply("stale_tap", timeout=1.0)
+            st_txt = (r_st or {}).get("reason") or (r_st or {}).get("error") or ""
+            check("Stale tap (>1500 ms) sends no HTTP request and replies ok=false ('command expired')",
+                  shef.pop_key(timeout=0.3) is None and r_st is not None and r_st.get("ok") is False and "expired" in st_txt,
+                  str(r_st))
 
             # Smaller Point 2: slow receiver (0.35s/key) release cancels queued repeats
             shef.drain()
