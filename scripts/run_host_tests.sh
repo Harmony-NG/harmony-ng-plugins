@@ -406,6 +406,20 @@ EPSON=(-DHUB_API_PORT=18089 -DINVENTORY_MS=300 -DPOLL_MS=600 -DBURST_POLL_MS=250
 build_tv epson-projector epson_projector.c test_fake_epson.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
 build_tv epson-projector epson_projector.c test_fake_epson_web.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
 build_tv epson-projector epson_projector.c test_fake_epson_rules.py "${EPSON[@]}" -DADHOC_IDLE_MS=1500
+if mine madvr; then
+    echo "[*] madvr against a fake device"
+    mkdir -p /tmp/plugins
+    gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/madvr/src" -DHUB_API_PORT=21500 -DCONNECT_RETRY_MS=300 -DIDLE_CLOSE_MS=1500 -DCMD_WAIT_MS=2500 -DPAIR_WAIT_MS=1500 -DREPORT_GAP_MS=120 -DREPORT_SETTLE_MS=40 -DPOLL_MS=400 -DSEND_GAP_MS=100 -DCONNECT_GAP_MS=300 -DHEALTHY_MS=3000 -DHNG_TEST_WAKE_PORT=21502 "$ROOT/madvr/src/madvr.c" -o "$WORK/madvr"
+    gcc -Wall -Werror -I"$ROOT/common" -I"$ROOT/madvr/src" -DHUB_API_PORT=21501 -DHNG_TEST_WAKE_PORT=21502 "$ROOT/madvr/src/madvr.c" -o "$WORK/madvr_real"
+    for t in test_madvr.py; do
+        for m in "whole 0" "bytes 50"; do
+            rm -rf "$WORK/madvr_e2e" "$WORK/madvr_e2e"_*
+            FAKE_CHUNK="${m% *}" FAKE_TERMINATOR_DELAY_MS="${m#* }" PLUGINS_ROOT="$ROOT" PYTHONDONTWRITEBYTECODE=1 HNG_REAL_BIN="$WORK/madvr_real" \
+                timeout 600 python3 "$ROOT/madvr/tests/$t" "$WORK/madvr" "$WORK/madvr_e2e" || { echo "[!] madvr: $t failed ($m)"; exit 1; }
+        done
+    done
+fi
+
 if mine epson-projector:review; then
     echo "[*] epson-projector review points against a fake device"
     gcc -Wall -Werror -I"$ROOT/common" -I"$BEARSSL_DIR/inc" "${EPSON[@]}" -DADHOC_IDLE_MS=20000 "$ROOT/epson-projector/epson_projector.c" "$LIB" -o "$WORK/epson-projector_long"
