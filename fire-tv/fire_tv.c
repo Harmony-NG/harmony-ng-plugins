@@ -71,7 +71,8 @@ static const struct { const char *name, *pkg; } apps[] = {
     {"Max", "com.wbd.stream"},
 };
 
-static tls_conn_t conn;
+static tls_conn_t *s_conn;
+static char s_last_key[65];
 static const char *data_dir;
 typedef struct {
     char device_id[64];
@@ -107,7 +108,7 @@ static int service_connect(const char *host, int wake) {
 
 static int read_line(char *s, size_t size) {
     for (size_t i = 0; i + 1 < size; i++) {
-        if (tls_read(&conn, s + i, 1) || !s[i]) return -1;
+        if (tls_read(s_conn, s + i, 1) || !s[i]) return -1;
         if (i && s[i - 1] == '\r' && s[i] == '\n') {
             s[i - 1] = 0;
             return 0;
@@ -143,7 +144,7 @@ static int read_response(char *body, size_t cap) {
             if (end == s || (*end && *end != ';')) return ERR_NET;
             if (!length) break;
         }
-        if (length >= cap - used || (length && tls_read(&conn, body + used, length))) return ERR_NET;
+        if (length >= cap - used || (length && tls_read(s_conn, body + used, length))) return ERR_NET;
         used += length;
         if (chunked && (read_line(s, sizeof(s)) || *s)) return ERR_NET;
     } while (chunked);
@@ -156,9 +157,20 @@ static int read_response(char *body, size_t cap) {
 static int http_req(const char *method, const char *host, const char *path, const char *body, const char *token,
                     const char *expected, int wake, char *result, size_t cap) {
     int fd = service_connect(host, wake);
-    if (fd < 0 || tls_open(&conn, fd, NULL)) return ERR_NET;
+    if (fd < 0) return ERR_NET;
+    s_conn = calloc(1, sizeof(*s_conn));
+    if (!s_conn) {
+        close(fd);
+        return ERR_NET;
+    }
+    if (tls_open(s_conn, fd, NULL)) {
+        free(s_conn);
+        s_conn = NULL;
+        return ERR_NET;
+    }
+    snprintf(s_last_key, sizeof(s_last_key), "%s", s_conn->x.got);
     int rc = ERR_KEY;
-    if (strlen(conn.x.got) == 64 && (!expected || !strcmp(expected, conn.x.got))) {
+    if (strlen(s_conn->x.got) == 64 && (!expected || !strcmp(expected, s_conn->x.got))) {
         char wire[4096];
         size_t blen = body ? strlen(body) : 0;
         int n = snprintf(wire, sizeof(wire),
@@ -168,10 +180,12 @@ static int http_req(const char *method, const char *host, const char *path, cons
             token ? "X-Client-Token: " : "", token ? token : "", token ? "\r\n" : "",
             (unsigned)blen, body ? body : "");
         rc = ERR_NET;
-        if (n > 0 && (size_t)n < sizeof(wire) && !tls_write(&conn, wire, (size_t)n)) rc = read_response(result, cap);
+        if (n > 0 && (size_t)n < sizeof(wire) && !tls_write(s_conn, wire, (size_t)n)) rc = read_response(result, cap);
         wol_learn(data_dir, host);
     }
-    tls_close(&conn);
+    tls_close(s_conn);
+    free(s_conn);
+    s_conn = NULL;
     return rc;
 }
 
@@ -231,7 +245,7 @@ static void pair_start(const char *host) {
         return;
     }
     snprintf(s_pair.host, sizeof(s_pair.host), "%s", host);
-    snprintf(s_pair.key, sizeof(s_pair.key), "%s", conn.x.got);
+    snprintf(s_pair.key, sizeof(s_pair.key), "%s", s_last_key);
     s_pair.until_ms = plg_mono_ms() + PIN_MS;
     plg_status(ID, 1, "start_pair", "pin", "Enter the 4-digit PIN shown on the Fire TV", "");
 }
@@ -439,9 +453,14 @@ static void handle_setup(int sock, const char *buf) {
         return;
     }
     if (plg_streq(action, "list_apps")) {
-        static char body[16384];
-        int rc = command_get(host, TV "/appsV2", body, sizeof(body));
+        char *body = malloc(16384);
+        if (!body) {
+            plg_setup_reply(sock, req_id, 0, "Out of memory", NULL);
+            return;
+        }
+        int rc = command_get(host, TV "/appsV2", body, 16384);
         if (!ok2xx(rc)) {
+            free(body);
             plg_setup_reply(sock, req_id, 0, rc == ERR_UNPAIRED ? "Not paired yet — run Pair with Fire TV first"
                                                                 : "Could not read /v1/FireTV/appsV2", NULL);
             return;
@@ -469,6 +488,7 @@ static void handle_setup(int sock, const char *buf) {
             }
             p = end + 1;
         }
+        free(body);
         char summary[4400], esc[7600], data[7900];
         snprintf(summary, sizeof(summary), count ? "Apps (%d): %s" : "No installed apps returned.", count, list);
         plg_json_escape(summary, esc, sizeof(esc));
