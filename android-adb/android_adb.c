@@ -33,7 +33,6 @@ static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 #define ADB_OFFLINE_MAX_MS 120000
 #endif
 #define ADB_BURST_MS 15000
-#define ADB_BURST_STEP_MS 500
 #define ADB_STILL_MS 2500
 #define ADB_DEFAULT_PORT 5555
 /* Connect, and the device's answer that it took a command */
@@ -557,11 +556,30 @@ static int s_misses[ADB_MAX_DEVS];
 static uint64_t s_skip_until[ADB_MAX_DEVS];
 static uint64_t s_burst_end[ADB_MAX_DEVS];
 static uint64_t s_burst_still[ADB_MAX_DEVS];
+static uint64_t s_next_poll_ms[ADB_MAX_DEVS];
+static unsigned char s_has_pr[ADB_MAX_DEVS];
 static char s_last_sig[ADB_MAX_DEVS][512];
 static inv_t *s_inv;
 static uint64_t s_inv_next;
 static uint64_t s_last_state_ms;
+static uint64_t s_last_probe_ms;
 static int s_media = -1;
+static uint64_t s_media_next;
+typedef struct {
+    int avail;
+    const char *power;
+    int volume;
+    int muted;
+    const char *playing;
+    char app[40];
+    char input[64];
+    char title[HUB_MEDIA_TEXT + 1];
+    char artist[HUB_MEDIA_TEXT + 1];
+    char album[HUB_MEDIA_TEXT + 1];
+    long elapsed;
+    long duration;
+} adb_probe_t;
+static adb_probe_t *s_last_pr;
 
 static void inv_device(const char *dev, const char *cfg) {
     char plugin[64], source[16];
@@ -570,10 +588,12 @@ static void inv_device(const char *dev, const char *cfg) {
     if (strcmp(plugin, ID) != 0 || strcmp(source, "plugin") != 0 || s_nlisted >= ADB_MAX_DEVS) return;
     const char *from = cfg[0] ? cfg : dev;
     adb_dev_t *d = &s_listed[s_nlisted];
+    memset(d, 0, sizeof(*d));
     plg_json_str(dev, "id", d->device_id, sizeof(d->device_id));
     plg_json_str(from, "host", d->host, sizeof(d->host));
     d->port = (int)plg_json_num(from, "port", ADB_DEFAULT_PORT, 1, 65535);
     d->poll_s = (int)plg_json_num(from, "state_poll_s", ADB_STATE_INTERVAL_MS / 1000, 0, 300);
+    if (d->poll_s == 0) return; /* 0 = state polling disabled */
     d->n_in = 0;
     for (int i = 0; i < 16; i++) {
         const char *cmd = NULL;
@@ -589,16 +609,27 @@ static void inv_device(const char *dev, const char *cfg) {
 static void inv_done(void) {
     if (s_nlisted != s_ndevs || (s_ndevs && memcmp(s_listed, s_devs, (size_t)s_ndevs * sizeof(*s_devs)) != 0)) {
         s_last_state_ms = 0;
+        s_last_probe_ms = 0;
         memset(s_misses, 0, sizeof(s_misses));
         memset(s_skip_until, 0, sizeof(s_skip_until));
+        memset(s_burst_end, 0, sizeof(s_burst_end));
+        memset(s_burst_still, 0, sizeof(s_burst_still));
+        memset(s_next_poll_ms, 0, sizeof(s_next_poll_ms));
+        memset(s_has_pr, 0, sizeof(s_has_pr));
         memset(s_last_sig, 0, sizeof(s_last_sig));
     }
     adb_dev_t *next = s_nlisted ? malloc((size_t)s_nlisted * sizeof(*s_devs)) : NULL;
-    if (!s_nlisted || next) {
+    adb_probe_t *next_pr = s_nlisted ? calloc((size_t)s_nlisted, sizeof(*s_last_pr)) : NULL;
+    if (!s_nlisted || (next && next_pr)) {
         if (next) memcpy(next, s_listed, (size_t)s_nlisted * sizeof(*s_devs));
         free(s_devs);
+        free(s_last_pr);
         s_devs = next;
+        s_last_pr = next_pr;
         s_ndevs = s_nlisted;
+    } else {
+        free(next);
+        free(next_pr);
     }
     tmp_free(s_listed, ADB_MAX_DEVS * sizeof(*s_listed));
     s_listed = NULL;
@@ -645,45 +676,46 @@ static void friendly_pkg(const char *pkg, char *out, size_t out_sz) {
     snprintf(out, out_sz, "%.32s", dot && dot[1] ? dot + 1 : pkg);
 }
 
+static int has_hw_token(const char *s, const char *tok) {
+    size_t n = strlen(tok);
+    for (const char *p = s; (p = strstr(p, tok)) != NULL; p += n) {
+        char after = p[n];
+        if (!(after >= '0' && after <= '9')) return 1;
+    }
+    return 0;
+}
+
 static const char *match_adb_input(const adb_dev_t *d, const char *pkg, const char *app_name, const char *tif_line) {
+    int hw = 0;
+    if (tif_line && tif_line[0]) {
+        if (has_hw_token(tif_line, "HW1") || has_hw_token(tif_line, "hdmi1")) hw = 1;
+        else if (has_hw_token(tif_line, "HW2") || has_hw_token(tif_line, "hdmi2")) hw = 2;
+        else if (has_hw_token(tif_line, "HW3") || has_hw_token(tif_line, "hdmi3")) hw = 3;
+        else if (has_hw_token(tif_line, "HW4") || has_hw_token(tif_line, "hdmi4")) hw = 4;
+    }
     if (d->n_in == 0) {
-        if (tif_line && tif_line[0]) {
-            if (strstr(tif_line, "HW1") || strstr(tif_line, "hdmi1")) return "HDMI 1";
-            if (strstr(tif_line, "HW2") || strstr(tif_line, "hdmi2")) return "HDMI 2";
-            if (strstr(tif_line, "HW3") || strstr(tif_line, "hdmi3")) return "HDMI 3";
-            if (strstr(tif_line, "HW4") || strstr(tif_line, "hdmi4")) return "HDMI 4";
-        }
+        if (hw == 1) return "HDMI 1";
+        if (hw == 2) return "HDMI 2";
+        if (hw == 3) return "HDMI 3";
+        if (hw == 4) return "HDMI 4";
         return NULL;
     }
+    /* Prefer active foreground app over static/ambiguous tv_input lines unless matched by app first */
     for (int i = 0; i < d->n_in; i++) {
         const char *c = d->in[i].cmd;
-        if (tif_line && tif_line[0]) {
-            if ((strstr(tif_line, "HW1") || strstr(tif_line, "hdmi1")) && (plg_streq(c, "HDMI 1") || plg_streq(d->in[i].name, "HDMI 1"))) return d->in[i].name;
-            if ((strstr(tif_line, "HW2") || strstr(tif_line, "hdmi2")) && (plg_streq(c, "HDMI 2") || plg_streq(d->in[i].name, "HDMI 2"))) return d->in[i].name;
-            if ((strstr(tif_line, "HW3") || strstr(tif_line, "hdmi3")) && (plg_streq(c, "HDMI 3") || plg_streq(d->in[i].name, "HDMI 3"))) return d->in[i].name;
-            if ((strstr(tif_line, "HW4") || strstr(tif_line, "hdmi4")) && (plg_streq(c, "HDMI 4") || plg_streq(d->in[i].name, "HDMI 4"))) return d->in[i].name;
-        }
         if (pkg && pkg[0] && ((plg_prefix(c, "app:") && plg_streq(c + 4, pkg)) ||
                               (plg_prefix(c, "launch:") && plg_streq(c + 7, pkg)))) return d->in[i].name;
         if (app_name && app_name[0] && plg_streq(d->in[i].name, app_name)) return d->in[i].name;
     }
+    if (hw) {
+        char hname[16];
+        snprintf(hname, sizeof(hname), "HDMI %d", hw);
+        for (int i = 0; i < d->n_in; i++) {
+            if (plg_streq(d->in[i].cmd, hname) || plg_streq(d->in[i].name, hname)) return d->in[i].name;
+        }
+    }
     return NULL;
 }
-
-typedef struct {
-    int avail;
-    const char *power;
-    int volume;
-    int muted;
-    const char *playing;
-    char app[40];
-    char input[64];
-    char title[HUB_MEDIA_TEXT + 1];
-    char artist[HUB_MEDIA_TEXT + 1];
-    char album[HUB_MEDIA_TEXT + 1];
-    long elapsed;
-    long duration;
-} adb_probe_t;
 
 static void parse_kv_after(const char *s, const char *key, char *out, size_t out_sz) {
     out[0] = '\0';
@@ -700,10 +732,10 @@ static void parse_kv_after(const char *s, const char *key, char *out, size_t out
 static int probe_adb_state(const adb_dev_t *d, adb_probe_t *pr) {
     static const char cmd[] =
         "shell:echo ===PWR===;dumpsys power 2>/dev/null|grep -m2 -E 'mWakefulness=|Display Power:';"
-        "echo ===AUD===;dumpsys audio 2>/dev/null|awk '/^- STREAM_MUSIC:/{f=1}f{print;if(++n>=7)exit}';"
+        "echo ===AUD===;dumpsys audio 2>/dev/null|awk '/^- STREAM_MUSIC:/{f=1}f{print;if(++n>=8)exit}';"
         "echo ===APP===;dumpsys window 2>/dev/null|grep -m2 -E 'mCurrentFocus=|mFocusedApp=';"
         "echo ===MED===;dumpsys media_session 2>/dev/null|grep -m8 -E 'state=PlaybackState|description=';"
-        "echo ===INP===;dumpsys tv_input 2>/dev/null|grep -m4 -iE 'current|hdmi|tuner|HW[1-4]'";
+        "echo ===INP===;dumpsys tv_input 2>/dev/null|grep -m4 -iE 'currentInput|mCurrentInput|session.*(hdmi|HW[1-4])|active.*input'";
     char *out = tmp_alloc(8192);
     memset(pr, 0, sizeof(*pr));
     pr->power = "unknown";
@@ -718,92 +750,122 @@ static int probe_adb_state(const adb_dev_t *d, adb_probe_t *pr) {
     }
     pr->avail = 1;
 
-    const char *pwr = strstr(out, "===PWR===");
-    const char *aud = strstr(out, "===AUD===");
-    const char *app = strstr(out, "===APP===");
-    const char *med = strstr(out, "===MED===");
-    const char *inp = strstr(out, "===INP===");
+    char *pwr = strstr(out, "===PWR===");
+    char *aud = strstr(out, "===AUD===");
+    char *app = strstr(out, "===APP===");
+    char *med = strstr(out, "===MED===");
+    char *inp = strstr(out, "===INP===");
+    /* NUL-terminate each section marker so parsers cannot scan across section boundaries. */
+    if (inp) { *inp = '\0'; inp += 9; }
+    if (med) { *med = '\0'; med += 9; }
+    if (app) { *app = '\0'; app += 9; }
+    if (aud) { *aud = '\0'; aud += 9; }
+    if (pwr) pwr += 9;
 
     if (pwr) {
         if (strstr(pwr, "mWakefulness=Awake") || strstr(pwr, "state=ON")) pr->power = "on";
         else if (strstr(pwr, "mWakefulness=Asleep") || strstr(pwr, "mWakefulness=Dozing") ||
                  strstr(pwr, "state=OFF")) pr->power = "off";
     }
-    if (aud && (!app || aud < app)) {
+    if (aud) {
         const char *m = strstr(aud, "Muted: ");
-        if (m && (!app || m < app)) {
+        if (m) {
             if (plg_prefix(m + 7, "true")) pr->muted = 1;
             else if (plg_prefix(m + 7, "false")) pr->muted = 0;
         }
         const char *mn = strstr(aud, "Min: "), *mx = strstr(aud, "Max: ");
         long lo = mn ? strtol(mn + 5, NULL, 10) : 0;
         long hi = mx ? strtol(mx + 5, NULL, 10) : 15;
-        const char *cur = strstr(aud, "Current:");
-        if (cur && hi > lo && (!app || cur < app)) {
-            const char *dig = cur + 8;
-            while (*dig && (*dig < '0' || *dig > '9')) dig++;
-            if (*dig) {
-                long v = strtol(dig, NULL, 10);
-                long pct = ((v - lo) * 100) / (hi - lo);
-                if (pct < 0) pct = 0;
-                if (pct > 100) pct = 100;
-                pr->volume = (int)pct;
+        long v = -1;
+        const char *svol = strstr(aud, "streamVolume:");
+        if (svol) {
+            char *end = NULL;
+            long tmp_v = strtol(svol + 13, &end, 10);
+            if (end && end != svol + 13) v = tmp_v;
+        }
+        if (v < 0) {
+            const char *cur = strstr(aud, "Current:");
+            if (cur) {
+                /* Skip device bitmask/name (e.g. "2 (speaker): 10" or "40000000 (default): 10") */
+                const char *eol = strpbrk(cur, "\r\n");
+                const char *valp = strstr(cur + 8, "): ");
+                if (valp && (!eol || valp < eol)) {
+                    char *end = NULL;
+                    long tmp_v = strtol(valp + 3, &end, 10);
+                    if (end && end != valp + 3) v = tmp_v;
+                }
             }
+        }
+        if (v >= 0 && hi > lo) {
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            long long pct = ((long long)(v - lo) * 100LL) / (long long)(hi - lo);
+            pr->volume = (int)pct;
         }
     }
     char pkg[96] = "";
-    if (app && (!med || app < med)) {
-        const char *sl = strchr(app, '/');
-        if (sl && (!med || sl < med)) {
-            const char *s = sl;
-            while (s > app && s[-1] != ' ' && s[-1] != '{' && s[-1] != '=') s--;
-            size_t len = (size_t)(sl - s);
-            if (len > 0 && len < sizeof(pkg) && memchr(s, '.', len)) {
-                memcpy(pkg, s, len);
-                pkg[len] = '\0';
-                friendly_pkg(pkg, pr->app, sizeof(pr->app));
-            }
-        }
-    }
-    if (med && (!inp || med < inp)) {
-        const char *st = strstr(med, "state=PlaybackState");
-        if (st && (!inp || st < inp)) {
-            const char *sv = strstr(st, "state=");
-            char sval[32] = "";
-            if (sv) {
-                sv += 6;
-                if (plg_prefix(sv, "PLAYING") || plg_prefix(sv, "3")) pr->playing = "playing";
-                else if (plg_prefix(sv, "PAUSED") || plg_prefix(sv, "2")) pr->playing = "paused";
-                else if (plg_prefix(sv, "STOPPED") || plg_prefix(sv, "NONE") ||
-                         plg_prefix(sv, "1") || plg_prefix(sv, "0")) pr->playing = "idle";
-                parse_kv_after(st, "position=", sval, sizeof(sval));
-                if (sval[0]) {
-                    long ms = strtol(sval, NULL, 10);
-                    if (ms >= 0) pr->elapsed = ms / 1000;
+    if (strcmp(pr->power, "off") != 0) {
+        if (app) {
+            const char *sl = strchr(app, '/');
+            if (sl) {
+                const char *s = sl;
+                while (s > app && s[-1] != ' ' && s[-1] != '{' && s[-1] != '=') s--;
+                size_t len = (size_t)(sl - s);
+                if (len > 0 && len < sizeof(pkg) && memchr(s, '.', len)) {
+                    memcpy(pkg, s, len);
+                    pkg[len] = '\0';
+                    friendly_pkg(pkg, pr->app, sizeof(pr->app));
                 }
             }
         }
-        const char *desc = strstr(med, "description=");
-        if (desc && (!inp || desc < inp)) {
-            desc += 12;
-            char line[384] = "";
-            size_t i = 0;
-            while (desc[i] && desc[i] != '\n' && desc[i] != '\r' && i + 1 < sizeof(line)) {
-                line[i] = desc[i];
-                i++;
-            }
-            line[i] = '\0';
-            char *c1 = strstr(line, ", ");
-            if (c1) {
-                *c1 = '\0';
-                char *c2 = strstr(c1 + 2, ", ");
-                if (c2) {
-                    *c2 = '\0';
-                    if (strcmp(c2 + 2, "null") != 0) hub_media_text(c2 + 2, pr->album, sizeof(pr->album));
+        if (med) {
+            const char *st = strstr(med, "state=PlaybackState");
+            const char *desc = strstr(med, "description=");
+            if (st) {
+                const char *brace = strchr(st, '}');
+                const char *st_end = brace ? brace : strpbrk(st, "\r\n");
+                /* Advance past outer "state=PlaybackState" prefix */
+                const char *sv = strstr(st + 6, "state=");
+                if (sv && (!st_end || sv < st_end)) {
+                    sv += 6;
+                    if (plg_prefix(sv, "PLAYING") || plg_prefix(sv, "3")) pr->playing = "playing";
+                    else if (plg_prefix(sv, "PAUSED") || plg_prefix(sv, "2")) pr->playing = "paused";
+                    else if (plg_prefix(sv, "STOPPED") || plg_prefix(sv, "NONE") ||
+                             plg_prefix(sv, "1") || plg_prefix(sv, "0")) pr->playing = "idle";
+                    char sval[32] = "";
+                    const char *posp = strstr(st, "position=");
+                    if (posp && (!st_end || posp < st_end)) {
+                        parse_kv_after(posp, "position=", sval, sizeof(sval));
+                        char *end = NULL;
+                        errno = 0;
+                        long ms = strtol(sval, &end, 10);
+                        if (end && end != sval && errno != ERANGE && ms >= 0) pr->elapsed = ms / 1000;
+                    }
                 }
-                if (strcmp(c1 + 2, "null") != 0) hub_media_text(c1 + 2, pr->artist, sizeof(pr->artist));
+                /* Only attach description= when it follows the matched state line (same session) */
+                if (desc && desc < st) desc = NULL;
             }
-            if (line[0] && strcmp(line, "null") != 0) hub_media_text(line, pr->title, sizeof(pr->title));
+            if (desc) {
+                desc += 12;
+                char line[384] = "";
+                size_t i = 0;
+                while (desc[i] && desc[i] != '\n' && desc[i] != '\r' && i + 1 < sizeof(line)) {
+                    line[i] = desc[i];
+                    i++;
+                }
+                line[i] = '\0';
+                char *c1 = strstr(line, ", ");
+                if (c1) {
+                    *c1 = '\0';
+                    char *c2 = strstr(c1 + 2, ", ");
+                    if (c2) {
+                        *c2 = '\0';
+                        if (strcmp(c2 + 2, "null") != 0) hub_media_text(c2 + 2, pr->album, sizeof(pr->album));
+                    }
+                    if (strcmp(c1 + 2, "null") != 0) hub_media_text(c1 + 2, pr->artist, sizeof(pr->artist));
+                }
+                if (line[0] && strcmp(line, "null") != 0) hub_media_text(line, pr->title, sizeof(pr->title));
+            }
         }
     }
     const char *in_mapped = match_adb_input(d, pkg, pr->app, inp ? inp : "");
@@ -815,8 +877,11 @@ static int probe_adb_state(const adb_dev_t *d, adb_probe_t *pr) {
 static void report_states(int sock) {
     if (s_ndevs <= 0 || g_hid.down) return;
     uint64_t now = plg_mono_ms();
-    if (s_last_state_ms && now - s_last_state_ms < 1100) return;
-    if (s_media < 0) s_media = hub_capability("device_state_media");
+    if (s_last_probe_ms && now - s_last_probe_ms < 1100) return;
+    if (s_media < 0 && now >= s_media_next) {
+        s_media = hub_capability("device_state_media");
+        if (s_media < 0) s_media_next = plg_mono_ms() + 10000;
+    }
     int changed = 0;
     for (int i = 0; i < s_ndevs; i++) {
         adb_probe_t pr;
@@ -824,16 +889,22 @@ static void report_states(int sock) {
         pr.power = "unknown";
         pr.volume = pr.muted = -1;
         pr.elapsed = pr.duration = -1;
-        if (s_devs[i].poll_s > 0 && now >= s_skip_until[i]) {
+        if (s_devs[i].poll_s > 0 && now >= s_skip_until[i] &&
+            (s_burst_end[i] || now >= s_next_poll_ms[i])) {
             if (probe_adb_state(&s_devs[i], &pr)) {
                 s_misses[i] = 0;
                 s_skip_until[i] = 0;
+                s_next_poll_ms[i] = plg_mono_ms() + (uint64_t)s_devs[i].poll_s * 1000ULL;
+                if (s_last_pr) { s_last_pr[i] = pr; s_has_pr[i] = 1; }
             } else {
                 uint64_t base = (uint64_t)s_devs[i].poll_s * 1000ULL;
                 uint64_t gap = base << (s_misses[i] < 6 ? s_misses[i] + 1 : 7);
                 if (s_misses[i] < 100) s_misses[i]++;
                 s_skip_until[i] = plg_mono_ms() + (gap < ADB_OFFLINE_MAX_MS ? gap : ADB_OFFLINE_MAX_MS);
+                s_has_pr[i] = 0;
             }
+        } else if (now >= s_skip_until[i] && s_has_pr[i] && s_last_pr) {
+            pr = s_last_pr[i];
         }
         char sig[512];
         snprintf(sig, sizeof(sig), "%d|%s|%s|%d|%d|%s|%s|%s|%s|%s",
@@ -857,7 +928,7 @@ static void report_states(int sock) {
             .app = pr.app[0] ? pr.app : NULL,
             .input = pr.input[0] ? pr.input : NULL,
         };
-        size_t reserve = (size_t)(s_ndevs - 1 - i) * 560;
+        size_t reserve = (size_t)(s_ndevs - 1 - i) * 320;
         if (s_media == 1) {
             hub_media_t md = {
                 .title = pr.title[0] ? pr.title : NULL,
@@ -871,47 +942,82 @@ static void report_states(int sock) {
             hub_state_add(&hs);
         }
     }
-    if (changed || !s_last_state_ms || now - s_last_state_ms >= ADB_STATE_INTERVAL_MS) {
+    s_last_probe_ms = plg_mono_ms();
+    if (changed || !s_last_state_ms || s_last_probe_ms - s_last_state_ms >= ADB_STATE_INTERVAL_MS) {
         hub_state_send(sock, ID);
-        s_last_state_ms = now;
+        s_last_state_ms = s_last_probe_ms;
     } else {
         s_states_len = 0;
     }
 }
 
+static void setup_reply_checked(int sock, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(sock, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(sock, req_id, 0, "Setup reply too large", NULL);
+}
+
 static void handle_setup(int sock, const char *buf) {
-    char req_id[64], action[64];
+    char req_id[64], action[64], pobj[1024];
     plg_json_str(buf, "request_id", req_id, sizeof(req_id));
     plg_json_str(buf, "action", action, sizeof(action));
-    const char *params = plg_setup_params(buf);
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
     if (plg_streq(action, "get_config")) {
-        plg_setup_reply(sock, req_id, 1, NULL,
-                        "{\"message\":\"Enter ADB host/port (5555) to verify connection, preview live state, reset virtual remote, or list installed apps.\"}");
+        setup_reply_checked(sock, req_id, 1, NULL,
+                            "{\"message\":\"Enter ADB host/port (5555) to verify connection, preview live state, reset virtual remote, or list installed apps.\"}");
         return;
     }
-    char host[64] = "", mac[32] = "";
+    char host[64] = "", mac[32] = "", port_s[32] = "", poll_str[32] = "";
     int port = ADB_DEFAULT_PORT;
     long poll_s = ADB_STATE_INTERVAL_MS / 1000;
-    if (params) {
-        plg_json_str(params, "host", host, sizeof(host));
-        plg_json_str(params, "mac", mac, sizeof(mac));
-        port = (int)plg_json_num(params, "port", ADB_DEFAULT_PORT, 1, 65535);
-        poll_s = plg_json_num(params, "state_poll_s", ADB_STATE_INTERVAL_MS / 1000, 0, 300);
+    if (has_params) {
+        plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "mac", mac, sizeof(mac));
+        plg_json_str(pobj, "port", port_s, sizeof(port_s));
+        plg_json_str(pobj, "state_poll_s", poll_str, sizeof(poll_str));
+    }
+    if (port_s[0]) {
+        char *end = NULL;
+        long pv = strtol(port_s, &end, 10);
+        if (!end || end == port_s || *end != '\0' || pv < 1 || pv > 65535) {
+            setup_reply_checked(sock, req_id, 0, "Invalid port (must be 1-65535)", NULL);
+            return;
+        }
+        port = (int)pv;
+    }
+    if (poll_str[0]) {
+        char *end = NULL;
+        long sv = strtol(poll_str, &end, 10);
+        if (!end || end == poll_str || *end != '\0' || sv < 0 || sv > 300) {
+            setup_reply_checked(sock, req_id, 0, "Invalid state_poll_s (must be 0-300)", NULL);
+            return;
+        }
+        poll_s = sv;
     }
     if (!plg_host_name_ok(host)) {
-        plg_setup_reply(sock, req_id, 0, "Enter a valid hostname or IPv4 address", NULL);
+        setup_reply_checked(sock, req_id, 0, "Enter a valid hostname or IPv4 address", NULL);
         return;
+    }
+    char mac_norm[32] = "";
+    if (mac[0]) {
+        unsigned char mraw[6];
+        char mfmt[18];
+        if (wol_parse_mac(mac, mraw) != 0) {
+            setup_reply_checked(sock, req_id, 0, "Invalid MAC address", NULL);
+            return;
+        }
+        wol_format_mac(mraw, mfmt);
+        snprintf(mac_norm, sizeof(mac_norm), "%s", mfmt);
     }
     if (plg_streq(action, "reset_hid")) {
         uint64_t *retry = hid_retry_at(host, port, 0);
         if (retry) *retry = 0;
-        plg_setup_reply(sock, req_id, 1, NULL, "{\"message\":\"Virtual remote backoff cleared; next key will retry hid.\"}");
+        setup_reply_checked(sock, req_id, 1, NULL, "{\"message\":\"Virtual remote backoff cleared; next key will retry hid.\"}");
         return;
     }
     if (plg_streq(action, "probe_device")) {
         char out[512];
         if (adb_run_capture(host, port, "shell:getprop ro.product.model; getprop ro.build.version.release", out, sizeof(out)) != 0) {
-            plg_setup_reply(sock, req_id, 0, g_err, NULL);
+            setup_reply_checked(sock, req_id, 0, g_err, NULL);
             return;
         }
         for (char *p = out; *p; p++) if (*p == '\n' || *p == '\r') *p = ' ';
@@ -919,13 +1025,13 @@ static void handle_setup(int sock, const char *buf) {
         snprintf(msg, sizeof(msg), "Connected (paired): %s", out[0] ? out : "Android device");
         plg_json_escape(msg, msg_esc, sizeof(msg_esc));
         plg_json_escape(host, h_esc, sizeof(h_esc));
-        plg_json_escape(mac, m_esc, sizeof(m_esc));
+        plg_json_escape(mac_norm, m_esc, sizeof(m_esc));
         snprintf(data, sizeof(data),
                  "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"port\":%d,\"mac\":\"%s\",\"state_poll_s\":%ld},"
                  "\"device_config\":{\"host\":\"%s\",\"port\":%d,\"state_poll_s\":%ld%s%s%s}}",
                  msg_esc, h_esc, port, m_esc, poll_s, h_esc, port, poll_s,
                  m_esc[0] ? ",\"mac\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
-        plg_setup_reply(sock, req_id, 1, NULL, data);
+        setup_reply_checked(sock, req_id, 1, NULL, data);
         return;
     }
     if (plg_streq(action, "probe_state")) {
@@ -935,7 +1041,7 @@ static void handle_setup(int sock, const char *buf) {
         tmp.port = port;
         adb_probe_t pr;
         if (!probe_adb_state(&tmp, &pr)) {
-            plg_setup_reply(sock, req_id, 0, g_err, NULL);
+            setup_reply_checked(sock, req_id, 0, g_err, NULL);
             return;
         }
         char msg[768], esc[1536], data[1700];
@@ -946,43 +1052,58 @@ static void handle_setup(int sock, const char *buf) {
                  pr.title[0] ? pr.title : "-");
         plg_json_escape(msg, esc, sizeof(esc));
         snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
-        plg_setup_reply(sock, req_id, 1, NULL, data);
+        setup_reply_checked(sock, req_id, 1, NULL, data);
         return;
     }
     if (plg_streq(action, "list_apps")) {
         char *out = tmp_alloc(16384);
-        if (!out) {
-            plg_setup_reply(sock, req_id, 0, "Out of memory", NULL);
+        char *list = tmp_alloc(4096);
+        char *summary = tmp_alloc(4400);
+        char *esc = tmp_alloc(7600);
+        char *data = tmp_alloc(7900);
+        if (!out || !list || !summary || !esc || !data) {
+            tmp_free(out, 16384); tmp_free(list, 4096); tmp_free(summary, 4400); tmp_free(esc, 7600); tmp_free(data, 7900);
+            setup_reply_checked(sock, req_id, 0, "Out of memory", NULL);
             return;
         }
         if (adb_run_capture(host, port, "shell:pm list packages -3", out, 16384) != 0) {
-            tmp_free(out, 16384);
-            plg_setup_reply(sock, req_id, 0, g_err, NULL);
+            tmp_free(out, 16384); tmp_free(list, 4096); tmp_free(summary, 4400); tmp_free(esc, 7600); tmp_free(data, 7900);
+            setup_reply_checked(sock, req_id, 0, g_err, NULL);
             return;
         }
-        char list[4096];
+        list[0] = '\0';
         size_t pos = 0;
-        int count = 0;
+        int count = 0, truncated = 0;
         char *line = out;
-        while (line && *line && pos + 80 < sizeof(list)) {
+        while (line && *line) {
             char *nl = strpbrk(line, "\r\n");
             if (nl) *nl++ = '\0';
             if (plg_prefix(line, "package:") && line[8]) {
-                pos += (size_t)snprintf(list + pos, sizeof(list) - pos, "%sapp:%s", count ? "; " : "", line + 8);
+                int w = snprintf(list + pos, 4096 - pos, "%sapp:%s", count ? "; " : "", line + 8);
+                if (w < 0 || (size_t)w >= 4096 - pos) {
+                    list[pos] = '\0';
+                    truncated = 1;
+                    break;
+                }
+                pos += (size_t)w;
                 count++;
             }
             line = nl;
             while (line && (*line == '\r' || *line == '\n')) line++;
         }
         tmp_free(out, 16384);
-        char summary[4400], esc[7600], data[7900];
-        snprintf(summary, sizeof(summary), count ? "Packages (%d): %s" : "No third-party packages returned.", count, list);
-        plg_json_escape(summary, esc, sizeof(esc));
-        snprintf(data, sizeof(data), "{\"message\":\"%s\"}", esc);
-        plg_setup_reply(sock, req_id, 1, NULL, data);
+        snprintf(summary, 4400, count ? "Packages (%d%s): %s" : "No third-party packages returned.",
+                 count, truncated ? ", truncated" : "", list);
+        tmp_free(list, 4096);
+        plg_json_escape(summary, esc, 7600);
+        tmp_free(summary, 4400);
+        snprintf(data, 7900, "{\"message\":\"%s\"}", esc);
+        tmp_free(esc, 7600);
+        setup_reply_checked(sock, req_id, 1, NULL, data);
+        tmp_free(data, 7900);
         return;
     }
-    plg_setup_reply(sock, req_id, 0, "unknown setup action", NULL);
+    setup_reply_checked(sock, req_id, 0, "unknown setup action", NULL);
 }
 
 static void adb_pair(const plg_msg_t *m, int port) {
@@ -1049,7 +1170,8 @@ static void handle(int sock, const char *buf) {
     char event[32];
     if (plg_event(buf, event, sizeof(event))) {
         if (strcmp(event, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
-            s_inv_next = plg_mono_ms();
+            if (s_inv) s_inv->next = 0;
+            s_inv_next = 0;
         } else if (strcmp(event, "command_sent") == 0) {
             char dev[64], pwr[16], inp[64];
             plg_json_str(buf, "device", dev, sizeof(dev));
@@ -1096,6 +1218,9 @@ static void handle(int sock, const char *buf) {
              plg_streq(m.command, "PowerToggle") || plg_streq(m.command, "Wake") ||
              plg_streq(m.command, "Sleep") || plg_streq(m.command, "VolumeUp") ||
              plg_streq(m.command, "VolumeDown") || plg_streq(m.command, "Mute") ||
+             plg_streq(m.command, "Play") || plg_streq(m.command, "Pause") ||
+             plg_streq(m.command, "PlayPause") || plg_streq(m.command, "Stop") ||
+             plg_streq(m.command, "Next") || plg_streq(m.command, "Previous") ||
              plg_prefix(m.command, "app:") || plg_prefix(m.command, "launch:")) {
         kick_burst(m.device_id, m.host, port, 0);
     }
@@ -1118,7 +1243,8 @@ int main(int argc, char **argv) {
             if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
             if (s_listed && s_inv) {
                 inv_start(s_inv);
-                if (has_cfg_ev) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                if (has_cfg_ev && s_inv->fd >= 0) s_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                if (s_inv->fd < 0) s_inv->next = now + 5000;
                 s_inv_next = s_inv->next;
                 if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_listed, ADB_MAX_DEVS * sizeof(*s_listed)); s_listed = NULL; }
             } else {
@@ -1154,8 +1280,9 @@ int main(int argc, char **argv) {
         int burst_due = 0;
         for (int i = 0; i < s_ndevs; i++) {
             if (s_burst_end[i] && now >= s_burst_end[i]) s_burst_end[i] = 0;
-            if (s_burst_end[i] && now - s_last_state_ms >= 1100) burst_due = 1;
-            if (s_burst_still[i] && now >= s_burst_still[i]) burst_due = 1;
+            if (s_burst_end[i] && now - s_last_probe_ms >= 1100) burst_due = 1;
+            if (s_burst_still[i] && now >= s_burst_still[i] && now - s_last_probe_ms >= 1100) burst_due = 1;
+            if (now >= s_skip_until[i] && now >= s_next_poll_ms[i] && now - s_last_probe_ms >= 1100) burst_due = 1;
         }
         if (s_ndevs > 0 && !g_hid.down &&
             (burst_due || !s_last_state_ms || now - s_last_state_ms >= ADB_STATE_INTERVAL_MS)) {
@@ -1166,6 +1293,7 @@ int main(int argc, char **argv) {
     tmp_free(s_inv, sizeof(*s_inv));
     tmp_free(s_listed, ADB_MAX_DEVS * sizeof(*s_listed));
     free(s_devs);
+    free(s_last_pr);
     adb_close_conn();
     close(sock);
     unlink(path);
