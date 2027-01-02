@@ -384,7 +384,7 @@ def test_power():
         check('paired: connects without a command, and reports the first state', now('on', 12))
         m = reports[-1][1]
         check('the format of a report', m['reporter'] == 'lg-webos' and m['session'] > 1.7e12 and m['states'][0] == {
-            'device': '1', 'available': True, 'power': 'on', 'input': 'HDMI 2', 'volume': 0.12, 'muted': None, 'playing': None, 'app': None})
+            'device': '1', 'available': True, 'power': 'on', 'input': 'HDMI 2', 'volume': 0.12, 'muted': False, 'playing': None, 'app': None})
         check('both devices with this TV, not another TV', [s['device'] for s in m['states']] == ['1', '2'] and p.logged('not of 127.0.0.9'))
         check('one subscription', len(tv.subs) == 1)
         check('the app: one subscription for each connection', len(tv.asubs) == len(tv.subs) and len(tv.listed) == len(tv.subs))
@@ -619,7 +619,7 @@ def test_volume():
         check('volume down', vol_now(0.11))
         tv.say_volume(vol(11, muteStatus=True))
         time.sleep(1.3)
-        check('mute: the volume stays, mute is not reported', vol_now(0.11) and reports[-1][1]['states'][0]['muted'] is None)
+        check('mute: the volume stays and mute is reported', vol_now(0.11) and reports[-1][1]['states'][0]['muted'] is True)
         t = time.monotonic()
         for v in range(10, -1, -1):
             tv.say_volume(vol(v, cause='volumeDown'))
@@ -761,7 +761,7 @@ def test_input():
     try:
         # ---- the inputs
         check('first report: the input with power and volume', wait_for(lambda: reports, 8) and reports[0][1]['states'][0] == {
-            'device': '1', 'available': True, 'power': 'on', 'input': 'Soundbar', 'volume': 0.12, 'muted': None, 'playing': None, 'app': None})
+            'device': '1', 'available': True, 'power': 'on', 'input': 'Soundbar', 'volume': 0.12, 'muted': False, 'playing': None, 'app': None})
         check('the other device has no list: HDMI 2', shows('HDMI 2', None, dev='2'))
         time.sleep(1.5)
         check('one subscription, the input list read once', len(tv.asubs) == 1 and len(tv.listed) == 1)
