@@ -104,7 +104,7 @@ static int s_req;             /* last request id */
 static int s_info_req, s_reg_req, s_sub_req, s_get_req;
 static char s_core[80], s_core_name[80], s_core_version[64];
 static char s_names[300];     /* the zones Roon has, for the Check button */
-static char s_in[131072];     /* one message; a longer one is cut, and what was cut is not used */
+#define IN_CAP 131072 /* one message; a longer one is cut, and what was cut is not used */
 
 static int s_sock = -1;       /* the plugin's datagram socket, for the answers to commands */
 static int s_state_on, s_dirty;
@@ -721,12 +721,12 @@ static int cfg_server(const char *buf, server_t *srv) {
 /* ---- The Hub's device list: the server to keep a connection to, the devices to report ---- */
 
 static inv_t s_inv = {.fd = -1};
-static dev_t_ s_found[MAX_DEVS]; /* the devices of the list being read */
+static dev_t_ *s_found; /* the devices of the list being read */
 static int s_nfound;
 
 static void inv_device(const char *dev, const char *cfg) {
     char v[64];
-    if (s_nfound == MAX_DEVS) return;
+    if (!s_found || s_nfound == MAX_DEVS) return;
     plg_json_str(dev, "plugin", v, sizeof(v));
     if (strcmp(v, ID) != 0) return;
     dev_t_ *d = &s_found[s_nfound];
@@ -740,8 +740,11 @@ static void inv_device(const char *dev, const char *cfg) {
 }
 
 static void inv_done(void) {
+    if (!s_found) return;
     if (s_nfound != s_ndev || memcmp(s_dev, s_found, sizeof(dev_t_) * (size_t)s_ndev) != 0) s_dirty = 1;
     memcpy(s_dev, s_found, sizeof(s_dev));
+    free(s_found);
+    s_found = NULL;
     act_stale();
     s_ndev = s_nfound;
     /* the server in use stays while a device has it */
@@ -903,7 +906,13 @@ static int work(int fd) {
     if (s_scan.active && now - s_scan.last > SCAN_DEADLINE_MS) scan_end();
     if (s_inv.fd < 0 && now >= s_inv.next) {
         s_nfound = 0;
-        inv_start(&s_inv);
+        if (!s_found) s_found = calloc(MAX_DEVS, sizeof(*s_found));
+        if (s_found) {
+            inv_start(&s_inv);
+            if (s_inv.fd < 0) { free(s_found); s_found = NULL; }
+        } else {
+            s_inv.next = now + 5000;
+        }
     }
     if (s_pair_until && now >= s_pair_until)
         pair_end(0, s_st == ST_WAIT ? "Roon has not allowed this Hub yet: " ENABLE ", then check again" : "No answer from Roon");
@@ -966,7 +975,8 @@ int main(int argc, char **argv) {
     int fd = plg_open(argc, argv, ID, path, sizeof(path));
     if (fd < 0) return 1;
     s_sock = fd;
-    static char buf[8192];
+    char *buf = malloc(8192);
+    if (!buf) return 1;
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports */
     s_state_on = hub && hub[0];
     while (plg_running) {
@@ -981,17 +991,21 @@ int main(int argc, char **argv) {
         }
         if (p[0].revents & POLLIN) {
             ssize_t n;
-            while ((n = recv(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT)) >= 0) {
+            while ((n = recv(fd, buf, 8192 - 1, MSG_DONTWAIT)) >= 0) {
                 buf[n] = '\0';
                 handle(buf);
             }
         }
         if (p[2].fd >= 0 && s_inv.fd == p[2].fd && inv_step(&s_inv, p[2].revents, inv_device)) inv_done();
         if (p[1].fd >= 0 && s_ws.fd == p[1].fd && p[1].revents) { /* handle() may have closed it */
-            int n = ws_recv(&s_ws, s_in, sizeof(s_in));
-            if (n < 0) lost("Roon closed the connection");
-            else if (n >= (int)sizeof(s_in) - 1) printf("[-] " ID ": a message from Roon is too long, not used\n");
-            else if (n > 0) on_message(s_in, (size_t)n);
+            char *in = malloc(IN_CAP);
+            if (in) {
+                int n = ws_recv(&s_ws, in, IN_CAP);
+                if (n < 0) lost("Roon closed the connection");
+                else if (n >= IN_CAP - 1) printf("[-] " ID ": a message from Roon is too long, not used\n");
+                else if (n > 0) on_message(in, (size_t)n);
+                free(in);
+            }
         }
     }
     ws_close(&s_ws);
