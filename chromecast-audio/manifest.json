@@ -1,0 +1,62 @@
+{
+  "id": "chromecast-audio",
+  "name": "Chromecast Audio",
+  "version": "0.1.0",
+  "platform": "v4-time64",
+  "min_harmony_version": "4.2.0",
+  "author": "Harmony-NG Community",
+  "description": "Control Google Cast / Chromecast Audio devices over the local CASTV2 protocol (TLS port 8009): volume that steps while held, slider SetVolume with optional relative delta, mute, play/pause/stop, stop active app, next/previous, seek/rewind/fast-forward, and live playback state with title, artist, album and time.",
+  "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/chromecast-audio",
+  "events": [
+    "config_changed"
+  ],
+  "requires_libs": [
+    "libbearssl.so.0"
+  ],
+  "entrypoint": "bin/chromecast_audio",
+  "files": [
+    "manifest.json",
+    "bin/chromecast_audio"
+  ],
+  "pairing": {
+    "supported": true,
+    "type": "listen",
+    "requires_host": true,
+    "timeout_s": 8,
+    "title": "Check Chromecast Audio",
+    "button_label": "Check",
+    "host_label": "Cast Device IP Address",
+    "instructions": "Enter the Chromecast Audio IP address or hostname, then press Check to verify CASTV2 connectivity on port 8009."
+  },
+  "device_definition": {
+    "device_type": "chromecast_audio",
+    "display_name": "Chromecast Audio",
+    "config_fields": [
+      { "key": "host", "label": "IP Address or Hostname", "type": "string", "placeholder": "192.168.1.50" },
+      { "key": "port", "label": "Port", "type": "number", "default": 8009 },
+      { "key": "volume_step", "label": "Volume step per press/repeat (%)", "type": "number", "default": 5 },
+      { "key": "seek_step", "label": "Seek step per press/repeat (seconds)", "type": "number", "default": 10 },
+      { "key": "max_volume", "label": "Maximum volume (100: no limit)", "type": "number", "default": 100 }
+    ],
+    "default_commands": [
+      { "name": "VolumeUp", "keyCode": "PLUGIN:chromecast-audio:VolumeUp" },
+      { "name": "VolumeDown", "keyCode": "PLUGIN:chromecast-audio:VolumeDown" },
+      { "name": "SetVolume", "keyCode": "PLUGIN:chromecast-audio:SetVolume", "kind": "slider", "stateField": "volume", "range": [0, 100], "by": true },
+      { "name": "MuteToggle", "keyCode": "PLUGIN:chromecast-audio:MuteToggle" },
+      { "name": "MuteOn", "keyCode": "PLUGIN:chromecast-audio:MuteOn" },
+      { "name": "MuteOff", "keyCode": "PLUGIN:chromecast-audio:MuteOff" },
+      { "name": "PlayPause", "keyCode": "PLUGIN:chromecast-audio:PlayPause" },
+      { "name": "Play", "keyCode": "PLUGIN:chromecast-audio:Play" },
+      { "name": "Pause", "keyCode": "PLUGIN:chromecast-audio:Pause" },
+      { "name": "Stop", "keyCode": "PLUGIN:chromecast-audio:Stop" },
+      { "name": "StopApp", "keyCode": "PLUGIN:chromecast-audio:StopApp" },
+      { "name": "PowerOff", "keyCode": "PLUGIN:chromecast-audio:PowerOff" },
+      { "name": "Next", "keyCode": "PLUGIN:chromecast-audio:Next" },
+      { "name": "Previous", "keyCode": "PLUGIN:chromecast-audio:Previous" },
+      { "name": "SeekForward", "keyCode": "PLUGIN:chromecast-audio:SeekForward" },
+      { "name": "SeekBack", "keyCode": "PLUGIN:chromecast-audio:SeekBack" },
+      { "name": "Rewind", "keyCode": "PLUGIN:chromecast-audio:Rewind" },
+      { "name": "FastForward", "keyCode": "PLUGIN:chromecast-audio:FastForward" }
+    ]
+  }
+}
