@@ -429,9 +429,10 @@ static set_t s_set[16], s_set_new[16];
 static int s_nset, s_nset_new;
 #define MAX_WATCH (MAX_DEVS + 2)
 static watch_t s_watch[MAX_WATCH]; /* one per host: two devices may be the same TV */
-static hdev_t s_dev[MAX_DEVS], *s_new; /* s_new: the list being read */
+static hdev_t *s_dev, *s_new; /* s_new: the list being read */
 static int s_ndev, s_nnew;
-static inv_t s_inv = {.fd = -1};
+static inv_t *s_inv;
+static uint64_t s_inv_next;
 static int s_dirty; /* there is something new to report */
 static uint64_t s_reported;
 
@@ -657,10 +658,10 @@ static void inv_device(const char *dev, const char *cfg) {
     if (strcmp(v, "plugin") != 0) return;
     plg_json_str(dev, "id", d->id, sizeof(d->id));
     snprintf(d->host, sizeof(d->host), "%s", host);
-    snprintf(d->links, sizeof(d->links), "%s", s_inv.links);
+    snprintf(d->links, sizeof(d->links), "%s", s_inv->links);
     for (int i = 0; i < s_nnew; i++) if (strcmp(s_new[i].id, d->id) == 0) return; /* refused with the whole report */
     const char *name, *cmd, *value;
-    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(&s_inv, i, &cmd)); i++) {
+    for (int i = 0; d->n_in < (int)(sizeof(d->in) / sizeof(d->in[0])) && (name = inv_input(s_inv, i, &cmd)); i++) {
         value = input_value(cmd);
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in++].value, sizeof(d->in[0].value), "%.31s", value ? value : "");
@@ -688,7 +689,11 @@ static void inv_done(void) {
     int same = s_nnew == s_ndev;
     for (int i = 0; same && i < s_ndev; i++) same = !memcmp(&s_new[i], &s_dev[i], sizeof(s_new[i]));
     if (same) return;
-    memcpy(s_dev, s_new, sizeof(s_dev));
+    hdev_t *next = s_nnew ? malloc((size_t)s_nnew * sizeof(*s_dev)) : NULL;
+    if (s_nnew && !next) return;
+    if (next) memcpy(next, s_new, (size_t)s_nnew * sizeof(*s_dev));
+    free(s_dev);
+    s_dev = next;
     s_ndev = s_nnew;
     s_dirty = 1;
     linked_again();
@@ -747,14 +752,20 @@ static void report(int fd) {
 }
 
 static void list_read(void) {
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
     s_nnew = s_nset_new = 0;
     if (!s_new) s_new = calloc(MAX_DEVS, sizeof(*s_new));
     else memset(s_new, 0, MAX_DEVS * sizeof(*s_new));
-    if (!s_new) { s_inv.next = plg_mono_ms() + 5000; return; }
-    inv_start(&s_inv);
-    if (s_inv.fd < 0) { free(s_new); s_new = NULL; }
-    else if (plg_event_on("config_changed")) s_inv.next += 9 * INVENTORY_MS; /* seldom: an event can get lost */
+    if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+    if (!s_new || !s_inv) {
+        free(s_new); s_new = NULL;
+        free(s_inv); s_inv = NULL;
+        s_inv_next = plg_mono_ms() + 5000;
+        return;
+    }
+    inv_start(s_inv);
+    s_inv_next = s_inv->next + (plg_event_on("config_changed") ? 9 * INVENTORY_MS : 0); /* seldom: an event can get lost */
+    if (s_inv->fd < 0) { free(s_new); s_new = NULL; free(s_inv); s_inv = NULL; }
 }
 
 /* ---- Pairing ---- */
@@ -879,7 +890,7 @@ static void pair_step(void) {
         pair_end(1, msg);
         return;
     }
-    if (s_pair.stage != PAIR_LIST || s_inv.fd >= 0 || ipc_busy(&s_ipc) || s_njobs) return;
+    if (s_pair.stage != PAIR_LIST || (s_inv && s_inv->fd >= 0) || ipc_busy(&s_ipc) || s_njobs) return;
     s_pair.ports[0] = 1516; /* 2020 and later */
     s_pair.ports[1] = 1515;
     s_pair.port = 0;
@@ -926,7 +937,7 @@ static void pair_start(const char *host, int port, long timeout_s) {
 /* What happened on the Hub without this plugin. Only reads follow, never a command. */
 static void on_event(const char *name, const char *buf) {
     char id[64], cmd[64], power[8], input[64], action[12];
-    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv.next = 0; /* also after a read that is under way */
+    if (strcmp(name, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) s_inv_next = 0; /* also after a read that is under way */
     if (strcmp(name, "device_state") == 0) linked_event(buf);
     if (strcmp(name, "command_sent") != 0) return;
     plg_json_str(buf, "device", id, sizeof(id));
@@ -1273,16 +1284,16 @@ int main(int argc, char **argv) {
     while (plg_running) {
         if (s_probe && probe_step(argv[2], out)) return 0;
         struct pollfd pfd[7 + MAX_WATCH + N_NAMES] = { { .fd = fd, .events = POLLIN }, { .fd = s_ws.fd, .events = POLLIN },
-                                            { .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT },
+                                            { .fd = s_inv ? s_inv->fd : -1, .events = s_inv && s_inv->sent ? POLLIN : POLLOUT },
                                             { .fd = s_ipc.fd, .events = s_ipc.events },
                                             { .fd = s_upnp.fd, .events = s_upnp.events },
                                             { .fd = s_http.fd, .events = s_http.events } };
         int busy = s_held.key[0] || s_pair.host[0];
         uint64_t now = plg_mono_ms(), wake = ws_pending(&s_ws) ? now : now + (busy ? 100 : 1000);
         if (reports && report_at() < wake) wake = report_at();
-        if (reports && s_inv.fd < 0 && s_inv.next < wake) wake = s_inv.next;
+        if (reports && (!s_inv || s_inv->fd < 0) && s_inv_next < wake) wake = s_inv_next;
         if (reports && linked_due() < wake) wake = linked_due();
-        pfd[6 + MAX_WATCH + N_NAMES] = (struct pollfd){ .fd = s_states_of.fd, .events = s_states_of.sent ? POLLIN : POLLOUT };
+        pfd[6 + MAX_WATCH + N_NAMES] = (struct pollfd){ .fd = s_states_of ? s_states_of->fd : -1, .events = s_states_of && s_states_of->sent ? POLLIN : POLLOUT };
         if (ipc_due(&s_ipc) < wake) wake = ipc_due(&s_ipc);
         if (upnp_due(&s_upnp) < wake) wake = upnp_due(&s_upnp);
         if (upnp_due(&s_http) < wake) wake = upnp_due(&s_http);
@@ -1328,16 +1339,22 @@ int main(int argc, char **argv) {
             if (pfd[6 + i].revents) watch_event(&s_watch[i]);
             if (s_watch[i].host[0]) watch_step(&s_watch[i], plg_mono_ms());
         }
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[2].revents, inv_device)) {
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pfd[2].revents, inv_device)) {
             memcpy(s_set, s_set_new, sizeof(s_set));
             s_nset = s_nset_new;
             for (size_t i = 0; i < sizeof(s_tvs) / sizeof(s_tvs[0]); i++) if (s_tvs[i].host[0]) tv_setting(&s_tvs[i]);
             if (reports) inv_done();
             free(s_new);
             s_new = NULL;
+            free(s_inv);
+            s_inv = NULL;
         }
-        if (reports && s_inv.fd < 0 && plg_mono_ms() >= s_inv.next) list_read();
-        if (s_states_of.fd >= 0 && inv_step(&s_states_of, pfd[6 + MAX_WATCH + N_NAMES].revents, linked_state)) linked_done();
+        if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) list_read();
+        if (s_states_of && s_states_of->fd >= 0 && inv_step(s_states_of, pfd[6 + MAX_WATCH + N_NAMES].revents, linked_state)) {
+            linked_done();
+            free(s_states_of);
+            s_states_of = NULL;
+        }
         if (reports && plg_mono_ms() >= linked_due()) linked_read();
         /* a report only when no command waits: it could be a power command, and the report older */
         if (pr > 0 && (pfd[0].revents & POLLIN)) {
@@ -1354,9 +1371,12 @@ int main(int argc, char **argv) {
     }
     for (int i = 0; i < MAX_WATCH; i++) watch_close(&s_watch[i]);
     for (int i = 0; i < N_NAMES; i++) lookup_stop(&s_name[i]);
-    if (s_inv.fd >= 0) close(s_inv.fd);
-    if (s_states_of.fd >= 0) close(s_states_of.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    if (s_states_of && s_states_of->fd >= 0) close(s_states_of->fd);
+    free(s_inv);
+    free(s_states_of);
     free(s_new);
+    free(s_dev);
     free(s_wait);
     ipc_stop(&s_ipc);
     upnp_stop(&s_upnp);
