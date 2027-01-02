@@ -237,7 +237,7 @@ build_c wiim wiim.c wiim "$BEARSSL_LINK"
 build_c eversolo eversolo.c eversolo
 build_c weather weather.c weather
 build_c wled wled.c wled "$BEARSSL_LINK"
-build_c zigbee2mqtt zigbee2mqtt.c zigbee2mqtt "$BEARSSL_LINK"
+build_c zigbee2mqtt zigbee2mqtt.c zigbee2mqtt
 build_c music-assistant music_assistant.c music_assistant "$BEARSSL_LINK"
 build_c roon roon.c roon "$BEARSSL_LINK"
 build_c lyrion lyrion.c lyrion

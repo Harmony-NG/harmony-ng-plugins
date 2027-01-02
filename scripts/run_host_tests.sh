@@ -307,7 +307,7 @@ PART=outages build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 PART=waiting build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 PART=firmware build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
 PART=rules build_tv wled wled.c test_fake_wled.py "${WLED[@]}"
-build_tv zigbee2mqtt zigbee2mqtt.c test_fake_zigbee2mqtt.py -DHUB_API_PORT=18183 -DINVENTORY_MS=400 -DHEARTBEAT_MS=1500 -DREPORT_GAP_MS=250 -DGATHER_MS=50 -DPING_MS=1500 -DPING_WAIT_MS=1500 -DRETRY_MS=200 -DRETRY_MAX_MS=800 -DSOON_MS=100 -DJOB_TTL_MS=2500 -DPAIR_MS=3000 -include "$ROOT/scripts/slow_resolve.h" -DPLG_RESOLVE=slow_resolve
+build_tv zigbee2mqtt zigbee2mqtt.c test_fake_zigbee2mqtt.py -g -fsanitize=address,undefined -fno-sanitize-recover=all -Wextra -DHUB_API_PORT=18183 -DINVENTORY_MS=400 -DSTATUS_POLL_MS=600 -DSTATUS_TIMEOUT_MS=500 -DSTATUS_SYNC_MS=300 -DREPORT_GAP_MS=200 -DHEARTBEAT_MS=5000 -DPAIR_TIMEOUT_MS=1500
 if mine weather; then
     echo "[*] weather against a fake Open-Meteo"
     "$ROOT/weather/run_tests.sh" "$WORK/weather_e2e"

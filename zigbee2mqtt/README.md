@@ -1,68 +1,58 @@
-# Zigbee2MQTT Plugin
+# Zigbee2MQTT Plugin for Harmony-NG
 
-Controls Zigbee2MQTT lights, switches, plugs and covers directly over MQTT 3.1.1 (plain TCP or TLS)
-without Home Assistant. One plugin manages up to 32 Hub devices across up to 8 MQTT brokers; devices
-on the same broker share a single connection.
+Control Zigbee2MQTT lights, switches, plugs, and covers by **reusing the Hub's built-in MQTT connection** via the Hub's `mqtt_publish` datagram IPC (`HARMONY_HUB_SOCKET`). This plugin does not open its own broker connection, store credentials, or require BearSSL.
 
-## Setup
+Requires **Harmony-NG 4.9.0+** with MQTT enabled and connected in **Hub Settings**.
 
-1. Device Studio > Add Device > **Zigbee2MQTT Device**.
-2. Enter the MQTT broker `host` (and `port`, `username`, `password`, or `use_tls` if needed), plus the
-   Zigbee2MQTT `base_topic` and the device/group `friendly_name`.
-3. Optionally press **Test Connection** to verify broker reachability and credentials.
-4. Set **State source** to the plugin (`"stateSource": "plugin"`) to track `available` and `power`
-   from MQTT state messages and `<base_topic>/bridge/state`.
+## Setup & Check
 
-| Field | Default | Description |
-|---|---|---|
-| `host` | | MQTT broker IP address or hostname |
-| `port` | `1883` | MQTT broker port (`8883` automatically enables TLS) |
-| `use_tls` | `false` | Connect over TLS (auto-enabled when `port` is `8883`) |
-| `username` | | Optional MQTT username |
-| `password` | | Optional MQTT password (never logged or written to status files) |
-| `base_topic` | `"zigbee2mqtt"` | Zigbee2MQTT MQTT base topic |
-| `friendly_name` | | Zigbee2MQTT device or group friendly name (e.g. `"Living Room Lamp"`) |
-| `brightness_step` | `10` | Percent step (1–100) for `BrightnessUp` / `BrightnessDown` |
-| `transition` | `0` | Transition duration in seconds (`0` omits `"transition"`) |
+1. Configure and connect MQTT in **Hub Settings** (pointing at the same broker Zigbee2MQTT uses).
+2. Add a **Zigbee2MQTT Device** and optionally press **Check MQTT** — the plugin verifies via the Hub's local `/api/status` that `mqtt.v2` is enabled and `mqtt.connected` is `true`.
+3. Set `base_topic` (default `zigbee2mqtt`) and `friendly_name` (the Zigbee2MQTT device or group name).
+
+## Configuration Fields
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `base_topic` | `zigbee2mqtt` | Leading/trailing `/` are stripped. Wildcards (`+`, `#`), control chars, and `//` are rejected. |
+| `friendly_name` | _(required)_ | Zigbee2MQTT device or group friendly name. Wildcards (`+`, `#`), control chars, leading/trailing `/`, and `//` are rejected. |
+| `brightness_step` | `10` | Percent per press/repeat for `BrightnessUp` / `BrightnessDown` (`1`–`100`). |
+| `transition` | `0` | Transition time in seconds for power/brightness/color commands (`0`–`3600`; `0` omits it). |
+| `qos` | `0` | MQTT QoS for published commands (`0` or `1`). |
+| `retain` | `false` | Whether to set the MQTT retain flag on published commands. |
+
+## Topic Layout
+
+All commands publish JSON payloads to:
+
+```text
+<base_topic>/<friendly_name>/set
+```
+
+Topics exceeding 255 bytes, payloads exceeding 2048 bytes, or topics colliding with the Hub's own MQTT base topic are refused.
 
 ## Commands
 
-### Default commands
+- **Default:**
+  - `PowerOn` (`{"state":"ON"}`), `PowerOff` (`{"state":"OFF"}`), `PowerToggle` (`{"state":"TOGGLE"}`)
+  - `Brightness` (slider `0`–`100`, `stateField: "level"`, supports `by` delta via native `brightness_step`)
+  - `BrightnessUp`, `BrightnessDown` (repeatable while held; sends `{"brightness_step": ±delta}`)
+  - `White` (slider `2000`–`6500` K, `stateField: "color_temp"`, supports `by` delta when last value is known)
+  - `Color` (slider `0`–`360`, `stateField: "hue"`; sends `{"state":"ON","color":{"hue":deg,"saturation":100}}`)
+- **Optional:**
+  - `BrightnessMin` (`brightness: 1`), `BrightnessMax` (`brightness: 254`)
+  - `ColorTempWarm` (`2700 K` / `370 mireds`), `ColorTempNeutral` (`4000 K` / `250 mireds`), `ColorTempCool` (`6500 K` / `154 mireds`)
+  - `Blink` (`{"effect":"blink"}`), `Breathe` (`{"effect":"breathe"}`)
+  - `Open` (`{"state":"OPEN"}`), `Close` (`{"state":"CLOSE"}`), `StopCover` (`{"state":"STOP"}`)
 
-| Command | Payload published to `<base_topic>/<friendly_name>/set` |
-|---|---|
-| `PowerOn` | `{"state":"ON"}` |
-| `PowerOff` | `{"state":"OFF"}` |
-| `PowerToggle` | `{"state":"TOGGLE"}` |
-| `Brightness` | Slider 0–100 % (supports `"by"` delta). `0` sends `{"state":"OFF"}`; >0 sends `{"state":"ON","brightness":1..254}` |
-| `BrightnessUp` / `BrightnessDown` | Repeatable while held; sends `{"brightness_step":±round(step*254/100)}` |
-| `White` | Slider 2000–6500 K (supports `"by"` delta); sends `{"state":"ON","color_temp":153..500}` |
-| `Color` | Slider 0–360°; sends `{"state":"ON","color":{"hue":deg,"saturation":100}}` |
+`transition` is omitted for `Blink`, `Breathe`, `Open`, `Close`, and `StopCover`.
 
-When `transition > 0`, `"transition":<seconds>` is included on power, brightness, white, and color payloads.
+## State Reporting & Limits
 
-### Optional commands
+The Hub's MQTT IPC is currently **publish-only** (it does not forward incoming subscribed topics back to plugins). Because device state changes made outside Harmony-NG cannot be confirmed, this plugin reports up to **32** devices with:
 
-`BrightnessMin`, `BrightnessMax`, `ColorTempWarm` (370 mireds), `ColorTempNeutral` (250 mireds),
-`ColorTempCool` (153 mireds), `Blink` (`{"effect":"blink"}`), `Breathe` (`{"effect":"breathe"}`),
-`Open` (`{"state":"OPEN"}`), `Close` (`{"state":"CLOSE"}`), `StopCover` (`{"state":"STOP"}`).
-
-## Topic layout
-
-- **Subscribe**: `<base_topic>/<friendly_name>` and `<base_topic>/bridge/state` (QoS 0).
-- **Publish**: `<base_topic>/<friendly_name>/set` (QoS 0).
-- Both plain (`online`/`offline`) and JSON (`{"state":"online"}`) bridge state payloads are accepted.
-- Incoming QoS 1 `PUBLISH` messages are acknowledged with `PUBACK`.
-
-## TLS and key pinning
-
-TLS uses the Hub's shared `libbearssl.so.0` with trust-on-first-use (TOFU) public key pinning.
-Each broker's pinned SHA-256 key fingerprint is stored in `HARMONY_PLUGIN_DATA/pin-<host>-<port>`
-(`/data/harmony/plugin-data/zigbee2mqtt/` on the Hub). If a broker presents a different key later, the
-connection is refused; remove its pin file to trust a rotated certificate.
-
-## Testing
-
-```sh
-BEARSSL_DIR=/path/to/bearssl WORK=/tmp/hnp_test_z2m PLUGINS=zigbee2mqtt ./scripts/run_host_tests.sh
-```
+- `available`: `true` when the Hub reports `mqtt.connected: true` and `mqtt.v2: true`, else `false`.
+- `assumed`: `true`
+- `power`: `"unknown"` (so the activity engine never relies on unconfirmed power state)
+- `level` / `color_temp` / `hue`: last-sent values normalized to `0.0`–`1.0` (`color_temp` and `hue` are mutually exclusive; `null` when unknown or unavailable).
+- `White` with a `by` delta makes no change and replies with an error when no previous color temperature has been sent.
