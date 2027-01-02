@@ -115,6 +115,7 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 ├── common/                      # Shared headers: plugin.h, events.h, wol.h, tls.h (Hub BearSSL), ws.h, hub_devices.h, net_up.h,
 │                                #   samsung_ipc.h, upnp_volume.h
 ├── template/                    # A plugin to copy (built and tested by CI, never released)
+├── build_and_test.sh            # Builds and tests one plugin, and fetches what that needs
 ├── build_plugins.sh             # Builds every plugin for the Hub and packages dist/*.tar.gz
 ├── scripts/
 │   ├── gen_repository.py        # repository.json from the manifests + archive SHA-256s
@@ -126,6 +127,9 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 │   ├── publish_releases.py      # Releases new plugin versions (release.yml)
 │   ├── publish_index.sh         # Pushes the new repository.json to main (release.yml)
 │   ├── changed_plugins.py       # Which plugins a change needs built and tested (ci.yml)
+│   ├── pins.txt                 # Versions and checksums of the toolchains, BearSSL and Rust
+│   ├── get_toolchain.sh         # Fetches a toolchain of pins.txt (get_bearssl.sh: BearSSL)
+│   ├── Dockerfile               # The Linux of build_and_test.sh on a Mac
 │   ├── host_groups.sh           # Deals the host tests to the CI machines (host_test_times.txt)
 │   └── run_host_tests.sh        # Host tests (every plugin against a fake device)
 └── .github/workflows/
@@ -135,16 +139,27 @@ See [`devices/README.md`](devices/README.md) for template schema specifications,
 
 ## Building, Testing & Releasing
 
-**Locally** (WSL/Linux, with a `harmony-hub-control` checkout next to this repo for the MIPS
-toolchain and BearSSL, or `TOOLCHAIN_BIN` and `BEARSSL_DIR` set):
+**One plugin, one command**, on Linux (also WSL) and on a Mac:
+
+```bash
+./build_and_test.sh wol                              # wol/bin/, dist/wol-plugin-v4-time64.tar.gz, and its tests
+```
+
+The first run fetches the Hub's toolchain (80 MB), and BearSSL when the plugin uses TLS: the versions
+that CI uses, from [`scripts/pins.txt`](scripts/pins.txt), into `~/.cache/harmony-ng-plugins`. On x86_64 Linux it
+needs `gcc`, `python3`, `openssl`, `git`, `curl` and `xz`. On a Mac, or with `CONTAINER=1` in front, it needs only
+Docker: everything runs in a container ([`scripts/Dockerfile`](scripts/Dockerfile)).
+
+It runs these two scripts, which also work alone with `TOOLCHAIN_BIN` and `BEARSSL_DIR` set, or with a
+`harmony-hub-control` checkout next to this repo (the tests of plugins with TLS always need `BEARSSL_DIR`):
 
 ```bash
 ./build_plugins.sh                                   # dist/<id>-plugin-v4-time64.tar.gz + repository.json
-BEARSSL_DIR=../harmony-hub-control/build/tmp/bearssl bash scripts/run_host_tests.sh
+bash scripts/run_host_tests.sh
 ```
 
 With `PLUGINS="wol xbox"` in front, both scripts take only these plugins (`build_plugins.sh` then leaves
-`repository.json` as it is).
+`repository.json` as it is). BearSSL is left out when none of them has it in `requires_libs`.
 
 `harmony-matter` is written in Rust and needs more (see [its README](harmony-matter/README.md#build)); a
 local build without that leaves it out. Its Hub binary is not committed.
