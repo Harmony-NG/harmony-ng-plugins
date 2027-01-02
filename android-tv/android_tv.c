@@ -1048,11 +1048,15 @@ static const uint8_t s_remote_set_active[] = {
 };
 
 typedef struct {
-    int fd;
     br_ssl_client_context sc;
     br_sslio_context ioc;
     permissive_x509_context px509;
     unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
+} ctl_tls_t;
+
+typedef struct {
+    int fd;
+    ctl_tls_t *tls;
     char host[64];
     int connected;
     uint64_t connected_ms; /* when the session was ready */
@@ -1098,12 +1102,14 @@ static void ctl_disconnect(const char *why) {
     }
     s_up_sent.keycode = 0;
     if (s_ctl.connected || s_ctl.fd >= 0) {
-        br_ssl_engine_close(&s_ctl.sc.eng);
+        if (s_ctl.tls) br_ssl_engine_close(&s_ctl.tls->sc.eng);
         if (s_ctl.fd >= 0) close(s_ctl.fd);
         s_ctl.fd = -1;
         s_ctl.connected = 0;
         s_ctl.host[0] = '\0';
     }
+    free(s_ctl.tls);
+    s_ctl.tls = NULL;
 }
 
 /* Why the session failed, after a failed read or write: the socket error (ETIMEDOUT = the TV
@@ -1112,11 +1118,11 @@ static const char *ctl_fail_reason(char *buf, size_t sz) {
     int so_err = 0;
     socklen_t slen = sizeof(so_err);
     if (s_ctl.fd >= 0) getsockopt(s_ctl.fd, SOL_SOCKET, SO_ERROR, &so_err, &slen);
-    int tls_err = br_ssl_engine_last_error(&s_ctl.sc.eng);
+    int tls_err = s_ctl.tls ? br_ssl_engine_last_error(&s_ctl.tls->sc.eng) : BR_ERR_OK;
     if (so_err || s_sock_err > 0) snprintf(buf, sz, "%s", strerror(so_err ? so_err : s_sock_err));
     else if (s_sock_err == 0) snprintf(buf, sz, "closed by the TV");
     else if (tls_err != BR_ERR_OK) snprintf(buf, sz, "TLS error %d", tls_err);
-    else if (br_ssl_engine_current_state(&s_ctl.sc.eng) == BR_SSL_CLOSED) snprintf(buf, sz, "TLS close from the TV");
+    else if (s_ctl.tls && br_ssl_engine_current_state(&s_ctl.tls->sc.eng) == BR_SSL_CLOSED) snprintf(buf, sz, "TLS close from the TV");
     else snprintf(buf, sz, "message from the TV not readable");
     return buf;
 }
@@ -1210,8 +1216,13 @@ static int ctl_open_session(const char *host, int fd) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
 
-    memset(&s_ctl.px509, 0, sizeof(s_ctl.px509));
-    s_ctl.px509.vtable = &px509_vtable;
+    s_ctl.tls = calloc(1, sizeof(*s_ctl.tls));
+    if (!s_ctl.tls) {
+        close(fd);
+        return -1;
+    }
+    ctl_tls_t *t = s_ctl.tls;
+    t->px509.vtable = &px509_vtable;
 
     br_x509_certificate chain[1];
     chain[0].data = s_cert;
@@ -1221,13 +1232,13 @@ static int ctl_open_session(const char *host, int fd) {
     br_skey_decoder_init(&skdc);
     br_skey_decoder_push(&skdc, s_key, s_key_len);
 
-    init_bearssl_client_trimmed(&s_ctl.sc);
-    br_ssl_engine_set_x509(&s_ctl.sc.eng, &s_ctl.px509.vtable);
-    br_ssl_engine_set_buffer(&s_ctl.sc.eng, s_ctl.iobuf, sizeof(s_ctl.iobuf), 1);
+    init_bearssl_client_trimmed(&t->sc);
+    br_ssl_engine_set_x509(&t->sc.eng, &t->px509.vtable);
+    br_ssl_engine_set_buffer(&t->sc.eng, t->iobuf, sizeof(t->iobuf), 1);
 
     if (br_skey_decoder_last_error(&skdc) == 0 && br_skey_decoder_key_type(&skdc) == BR_KEYTYPE_RSA) {
         const br_rsa_private_key *sk = br_skey_decoder_get_rsa(&skdc);
-        br_ssl_client_set_single_rsa(&s_ctl.sc, chain, 1, sk, br_rsa_pkcs1_sign_get_default());
+        br_ssl_client_set_single_rsa(&t->sc, chain, 1, sk, br_rsa_pkcs1_sign_get_default());
     }
 
     s_ctl.fd = fd;
@@ -1235,8 +1246,8 @@ static int ctl_open_session(const char *host, int fd) {
     s_ctl_tx_fd = &s_ctl.fd;
     s_ctl_tx = 0;
     s_up_sent.keycode = 0;
-    br_ssl_client_reset(&s_ctl.sc, host, 0);
-    br_sslio_init(&s_ctl.ioc, &s_ctl.sc.eng, sock_read, &s_ctl.fd, sock_write, &s_ctl.fd);
+    br_ssl_client_reset(&t->sc, host, 0);
+    br_sslio_init(&t->ioc, &t->sc.eng, sock_read, &s_ctl.fd, sock_write, &s_ctl.fd);
 
     /* Handshake on 6466:
      * 1. Read RemoteConfigure from TV
@@ -1245,31 +1256,31 @@ static int ctl_open_session(const char *host, int fd) {
      * 4. Send our RemoteSetActive
      */
     unsigned char tmp[2048];
-    int r = read_delimited_msg(&s_ctl.ioc, tmp, sizeof(tmp));
+    int r = read_delimited_msg(&t->ioc, tmp, sizeof(tmp));
     if (r < 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    if (br_sslio_write_all(&s_ctl.ioc, s_remote_configure, sizeof(s_remote_configure)) != 0 ||
-        br_sslio_flush(&s_ctl.ioc) != 0) {
+    if (br_sslio_write_all(&t->ioc, s_remote_configure, sizeof(s_remote_configure)) != 0 ||
+        br_sslio_flush(&t->ioc) != 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    r = read_delimited_msg(&s_ctl.ioc, tmp, sizeof(tmp));
+    r = read_delimited_msg(&t->ioc, tmp, sizeof(tmp));
     if (r < 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    if (br_sslio_write_all(&s_ctl.ioc, s_remote_set_active, sizeof(s_remote_set_active)) != 0 ||
-        br_sslio_flush(&s_ctl.ioc) != 0) {
+    if (br_sslio_write_all(&t->ioc, s_remote_set_active, sizeof(s_remote_set_active)) != 0 ||
+        br_sslio_flush(&t->ioc) != 0) {
         ctl_disconnect(NULL);
         return -1;
     }
 
-    if (check_tv_pin(host, &s_ctl.px509) != 0) {
+    if (check_tv_pin(host, &t->px509) != 0) {
         ctl_disconnect(NULL);
         return -1;
     }
@@ -1328,7 +1339,7 @@ static int ctl_write_payload(const unsigned char *payload, size_t payload_len) {
     size_t hdr_len = encode_varint(frame, payload_len);
     if (hdr_len + payload_len > sizeof(frame)) return -1;
     memcpy(&frame[hdr_len], payload, payload_len);
-    if (br_sslio_write_all(&s_ctl.ioc, frame, hdr_len + payload_len) != 0 || br_sslio_flush(&s_ctl.ioc) != 0) {
+    if (br_sslio_write_all(&s_ctl.tls->ioc, frame, hdr_len + payload_len) != 0 || br_sslio_flush(&s_ctl.tls->ioc) != 0) {
         return -1;
     }
     return 0;
@@ -1427,7 +1438,7 @@ static int handle_ctl_read(void) {
     if (!s_ctl.connected || s_ctl.fd < 0) return -1;
 
     unsigned char buf[2048];
-    int rlen = read_delimited_msg(&s_ctl.ioc, buf, sizeof(buf));
+    int rlen = read_delimited_msg(&s_ctl.tls->ioc, buf, sizeof(buf));
     if (rlen < 0) return -1;
     s_ctl.last_rx_ms = mono_ms();
     s_ctl.rx_msgs++;
@@ -1502,8 +1513,8 @@ static int handle_ctl_read(void) {
                 /* Echo back RemotePingResponse (Field 9) */
                 unsigned char resp[32];
                 size_t rlen_resp = build_ping_response(resp, sizeof(resp), val1);
-                int ok = rlen_resp > 0 && br_sslio_write_all(&s_ctl.ioc, resp, rlen_resp) == 0 &&
-                         br_sslio_flush(&s_ctl.ioc) == 0;
+                int ok = rlen_resp > 0 && br_sslio_write_all(&s_ctl.tls->ioc, resp, rlen_resp) == 0 &&
+                         br_sslio_flush(&s_ctl.tls->ioc) == 0;
                 if (s_debug) {
                     printf("[d] android-tv: +%u ms: TV ping %u (val1 %llu), %s\n", ctl_age_ms(), s_ctl.rx_pings,
                            (unsigned long long)val1, ok ? "answered" : "answer not written");
@@ -1530,8 +1541,8 @@ static int handle_ctl_read(void) {
  * is written into it. Returns 0 while the session is up, -1 when it ended (it is closed). */
 static int ctl_read_pending(void) {
     for (;;) {
-        if (!s_ctl.connected || s_ctl.fd < 0) return -1;
-        if (!(br_ssl_engine_current_state(&s_ctl.sc.eng) & BR_SSL_RECVAPP)) {
+        if (!s_ctl.connected || !s_ctl.tls || s_ctl.fd < 0) return -1;
+        if (!(br_ssl_engine_current_state(&s_ctl.tls->sc.eng) & BR_SSL_RECVAPP)) {
             struct pollfd p = { .fd = s_ctl.fd, .events = POLLIN, .revents = 0 };
             if (poll(&p, 1, 0) <= 0 || !(p.revents & (POLLIN | POLLERR | POLLHUP))) return 0;
         }
@@ -2141,12 +2152,13 @@ typedef struct {
     int n_in;
     struct { char name[64], cmd[64]; } in[16];
 } atv_dev_t;
-static atv_dev_t s_devs[ATV_MAX_DEVS], s_listed[ATV_MAX_DEVS];
+static atv_dev_t *s_devs, *s_listed;
 static int s_ndevs, s_nlisted;
 static int s_told[ATV_MAX_DEVS];   /* the power in the last report, as s_ctl.power */
 static char s_told_sig[ATV_MAX_DEVS][160];
 static int s_devs_new;             /* the list changed since the last report */
-static inv_t s_inv;                /* fd -1 when no read is in progress, set in main() */
+static inv_t *s_inv;               /* NULL when no read is in progress */
+static uint64_t s_inv_next;
 
 /* The last key or command from the Hub (0: none yet) and its TV */
 static uint64_t s_cmd_ms;
@@ -2176,7 +2188,7 @@ static void inv_device(const char *dev, const char *cfg) {
     d->n_in = 0;
     for (int i = 0; i < 16; i++) {
         const char *cmd = NULL;
-        const char *name = inv_input(&s_inv, i, &cmd);
+        const char *name = inv_input(s_inv, i, &cmd);
         if (!name) break;
         snprintf(d->in[d->n_in].name, sizeof(d->in[0].name), "%s", name);
         snprintf(d->in[d->n_in].cmd, sizeof(d->in[0].cmd), "%s", cmd ? cmd : "");
@@ -2187,11 +2199,26 @@ static void inv_device(const char *dev, const char *cfg) {
 
 /* The whole list was read: it replaces the devices known until now */
 static void inv_done(void) {
-    if (s_nlisted == s_ndevs && memcmp(s_listed, s_devs, sizeof(s_devs)) == 0) return;
-    memcpy(s_devs, s_listed, sizeof(s_devs));
-    s_ndevs = s_nlisted;
-    s_devs_new = 1;
-    printf("[*] android-tv: reporting the state of %d device(s)\n", s_ndevs);
+    if (s_nlisted == s_ndevs && (!s_ndevs || memcmp(s_listed, s_devs, (size_t)s_ndevs * sizeof(*s_devs)) == 0)) {
+        free(s_listed);
+        s_listed = NULL;
+        free(s_inv);
+        s_inv = NULL;
+        return;
+    }
+    atv_dev_t *next = s_nlisted ? malloc((size_t)s_nlisted * sizeof(*s_devs)) : NULL;
+    if (!s_nlisted || next) {
+        if (next) memcpy(next, s_listed, (size_t)s_nlisted * sizeof(*s_devs));
+        free(s_devs);
+        s_devs = next;
+        s_ndevs = s_nlisted;
+        s_devs_new = 1;
+        printf("[*] android-tv: reporting the state of %d device(s)\n", s_ndevs);
+    }
+    free(s_listed);
+    s_listed = NULL;
+    free(s_inv);
+    s_inv = NULL;
 }
 
 /* A device without an address is the paired TV, as for its commands */
@@ -2507,7 +2534,7 @@ static void extract_json_str(const char *buf, const char *key, char *out, size_t
  * ========================================================================= */
 int main(int argc, char **argv) {
     s_ctl.fd = -1;
-    s_inv.fd = -1;
+    s_inv_next = 0;
     (void)argc;
     (void)argv;
 
@@ -2577,23 +2604,35 @@ int main(int argc, char **argv) {
     while (s_running) {
         int report_waits = 0;
         if (reports) {
-            if (s_inv.fd < 0 && mono_ms() >= s_inv.next) {
+            if ((!s_inv || s_inv->fd < 0) && mono_ms() >= s_inv_next) {
                 s_nlisted = 0;
-                memset(s_listed, 0, sizeof(s_listed));
-                inv_start(&s_inv);
-                if (has_cfg_ev) s_inv.next = mono_ms() + (uint64_t)INVENTORY_MS * 10ULL;
+                if (!s_listed) s_listed = calloc(ATV_MAX_DEVS, sizeof(*s_listed));
+                else memset(s_listed, 0, ATV_MAX_DEVS * sizeof(*s_listed));
+                if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+                if (s_listed && s_inv) {
+                    inv_start(s_inv);
+                    s_inv_next = has_cfg_ev ? mono_ms() + (uint64_t)INVENTORY_MS * 10ULL : s_inv->next;
+                    if (s_inv->fd < 0) {
+                        free(s_inv); s_inv = NULL;
+                        free(s_listed); s_listed = NULL;
+                    }
+                } else {
+                    free(s_inv); s_inv = NULL;
+                    free(s_listed); s_listed = NULL;
+                    s_inv_next = mono_ms() + 5000;
+                }
             }
             state_session(s_down.keycode || (s_polo && s_polo->active && time(NULL) - s_polo->started_at <= 90), pfd[3].revents);
             report_waits = state_report(sfd);
         }
 
-        int up = s_ctl.connected && s_ctl.fd >= 0;
+        int up = s_ctl.connected && s_ctl.tls && s_ctl.fd >= 0;
         pfd[1] = (struct pollfd){ .fd = up ? s_ctl.fd : -1, .events = POLLIN };  /* -1: poll() skips it */
-        pfd[2] = (struct pollfd){ .fd = s_inv.fd, .events = s_inv.sent ? POLLIN : POLLOUT };
+        pfd[2] = (struct pollfd){ .fd = s_inv ? s_inv->fd : -1, .events = (s_inv && s_inv->sent) ? POLLIN : POLLOUT };
         pfd[3] = (struct pollfd){ .fd = s_try_fd, .events = POLLOUT };
 
         /* Messages BearSSL already decrypted are read without waiting: poll() does not see them */
-        int buffered = up && (br_ssl_engine_current_state(&s_ctl.sc.eng) & BR_SSL_RECVAPP);
+        int buffered = up && (br_ssl_engine_current_state(&s_ctl.tls->sc.eng) & BR_SSL_RECVAPP);
         int timeout = buffered ? 0 : ((held.keycode || s_down.owed_ms || report_waits) ? 100 : 1000);
         int pr = poll(pfd, 4, timeout);
         if (pr < 0) {
@@ -2601,7 +2640,7 @@ int main(int argc, char **argv) {
             break;
         }
 
-        if (s_inv.fd >= 0 && inv_step(&s_inv, pfd[2].revents, inv_device)) inv_done();
+        if (s_inv && s_inv->fd >= 0 && inv_step(s_inv, pfd[2].revents, inv_device)) inv_done();
 
         if (held.keycode && mono_ms() - held.last_ms > ATV_HOLD_DEADLINE_MS) {
             int k = held.keycode;
@@ -2657,7 +2696,7 @@ int main(int argc, char **argv) {
         char ev[32];
         if (plg_event(buf, ev, sizeof(ev))) {
             if (strcmp(ev, "config_changed") == 0 && plg_json_has(buf, "files", "devices")) {
-                s_inv.next = mono_ms();
+                s_inv_next = mono_ms();
             } else if (strcmp(ev, "command_sent") == 0) {
                 char pwr[16], inp[64];
                 plg_json_str(buf, "power", pwr, sizeof(pwr));
@@ -2853,7 +2892,10 @@ int main(int argc, char **argv) {
 
     polo_close();
     state_try_end(0);
-    if (s_inv.fd >= 0) close(s_inv.fd);
+    if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
+    free(s_inv);
+    free(s_listed);
+    free(s_devs);
     ctl_close("plugin stopping");
     close(sfd);
     unlink(sock_path);
