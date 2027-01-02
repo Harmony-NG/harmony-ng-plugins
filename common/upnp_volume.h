@@ -154,12 +154,13 @@ PLG_FN void upnp_dial(upnp_t *u, int port) {
         if (p != MAP_FAILED) u->in = p;
     }
     u->in_len = 0;
+    u->code = 0;
     if (!u->in) {
+        u->searched = 1;
         u->deadline = 0;
         return; /* upnp_step() ends it */
     }
     u->in[0] = '\0';
-    u->code = 0;
     u->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (u->fd < 0) return; /* upnp_step() ends it */
     fcntl(u->fd, F_SETFL, fcntl(u->fd, F_GETFL, 0) | O_NONBLOCK);

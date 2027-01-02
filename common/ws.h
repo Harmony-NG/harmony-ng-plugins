@@ -193,12 +193,13 @@ PLG_FN int ws_alive(ws_t *w, int idle_ms, int wait_ms, void (*on_msg)(const char
     if (w->fd < 0) return 0;
     if (plg_mono_ms() - w->last_rx_ms < (uint64_t)idle_ms) return 1;
     uint64_t sent = plg_mono_ms();
+    char *msg = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (msg == MAP_FAILED) return w->fd >= 0;
     if (ws_send_frame(w, 9, "hng", 3) != 0) {
+        munmap(msg, 8192);
         ws_close(w);
         return 0;
     }
-    char *msg = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (msg == MAP_FAILED) return w->fd >= 0;
     while (w->fd >= 0 && w->last_rx_ms < sent) {
         int left = wait_ms - (int)(plg_mono_ms() - sent);
         if (left <= 0) break;
