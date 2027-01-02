@@ -2136,10 +2136,13 @@ int main(int argc, char **argv) {
                 handle(buf);
             }
         }
-        if (p[3].fd >= 0 && s_inv && inv_step(s_inv, p[3].revents, inv_device)) {
-            inv_done();
-            free(s_inv);
-            s_inv = NULL;
+        if (p[3].fd >= 0 && s_inv) {
+            if (inv_step(s_inv, p[3].revents, inv_device)) inv_done();
+            if (s_inv->fd < 0) {
+                s_inv_next = s_inv->next;
+                free(s_found_st); s_found_st = NULL;
+                free(s_inv); s_inv = NULL;
+            }
         }
         if (s_phase == PH_SSDP) {
             if (p[2].revents & POLLIN) ssdp_read();
