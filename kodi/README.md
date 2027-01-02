@@ -113,7 +113,7 @@ check of the version, so an unofficial build is treated as any other Kodi.
 
 | Device | System | Kodi | Result |
 |---|---|---|---|
-| Ugoos AM6B+ | CoreELEC, P3i build | 21.3 | In part. With a Hub (4.1.3, versions 0.1.0 to 0.1.5): connecting, a restart (unknown), a normal and a slow shutdown (both stay off), turning on again (straight from off to on), the pace of the tries after a refusal, `PowerOn` and a toggle, a film, a screensaver, 7 of the keys, and held arrows in a list, a menu and a film. Without a Hub: connecting, the state of films, no position while a film loads, a restart, an orderly shutdown, and 16 of the 22 commands worked. Volume and mute with a soundbar are unknown, and a screensaver video is idle, as meant. Not tested: a shutdown that fails, sleep (this box offers none), music, live TV |
+| Ugoos AM6B+ | CoreELEC, P3i build | 21.3 | In part. With a Hub (4.1.3, versions 0.1.0 to 0.1.5): connecting, a restart (unknown), a normal and a slow shutdown (both stay off), turning on again (straight from off to on), the pace of the tries after a refusal, `PowerOn` and a toggle, a film, a screensaver, 7 of the keys, and held arrows in a list, a menu and a film. With a Hub and a soundbar (version 0.1.7): short and held volume keys, a held `Mute`, and held arrows in a list. Without a Hub: connecting, the state of films, no position while a film loads, a restart, an orderly shutdown, and 16 of the 22 commands worked. Volume and mute with a soundbar are unknown, and a screensaver video is idle, as meant. Not tested: a shutdown that fails, sleep (this box offers none), music, live TV |
 
 ## How it behaves
 
