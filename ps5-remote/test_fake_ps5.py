@@ -1009,9 +1009,18 @@ def main():
                     return d
             return None
 
+        sr = setup_ps5('get_config', {})
+        fake_ws.check('setup get_config returns prompt', bool(sr) and sr.get('ok'))
+        sr = setup_ps5('unknown_action', {'host': '127.0.0.1'})
+        fake_ws.check('setup unknown action rejected', bool(sr) and not sr.get('ok'))
         sr = setup_ps5('probe', {'host': '127.0.0.1'})
-        fake_ws.check('setup probe reports FakePS5 standby',
-                      bool(sr) and sr.get('ok') and 'FakePS5' in sr['data']['message'] and 'standby' in sr['data']['message'])
+        fake_ws.check('setup probe reports FakePS5 standby and omits stored morning secret',
+                      bool(sr) and sr.get('ok') and 'FakePS5' in sr['data']['message']
+                      and 'standby' in sr['data']['message']
+                      and 'morning' not in sr['data']['values']
+                      and 'morning' not in sr['data']['device_config'])
+        sr = setup_ps5('apply_config', {'host': '127.0.0.1', 'account_id': 'CAcGBQQDAgE=', 'login_pin': '12'})
+        fake_ws.check('setup apply_config rejects invalid login_pin', bool(sr) and not sr.get('ok'))
         sr = setup_ps5('apply_config', {'host': '127.0.0.1', 'account_id': 'CAcGBQQDAgE=', 'idle_timeout_s': 120})
         fake_ws.check('setup apply_config validates account_id',
                       bool(sr) and sr.get('ok') and sr['data']['device_config']['idle_timeout_s'] == 120)

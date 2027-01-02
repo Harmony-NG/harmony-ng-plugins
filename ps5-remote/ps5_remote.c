@@ -67,6 +67,8 @@ static void inv_done(void) {
         g_last_state_ms = 0;
         memset(g_misses, 0, sizeof(g_misses));
         memset(g_skip_until, 0, sizeof(g_skip_until));
+        memset(g_burst_end, 0, sizeof(g_burst_end));
+        memset(g_burst_still, 0, sizeof(g_burst_still));
         memset(g_last_sig, 0, sizeof(g_last_sig));
     }
     memcpy(g_devs, g_listed, sizeof(g_devs));
@@ -101,8 +103,8 @@ static void report_states(int sock) {
             if (st == PS5_DISC_AWAKE) {
                 avail = 1;
                 power = "on";
-                const char *nm = info.running_app_name[0] ? info.running_app_name : info.running_app;
-                if (nm[0]) snprintf(app, sizeof(app), "%.32s", nm);
+                hub_audio_text(info.running_app_name, 32, app, sizeof(app));
+                if (!app[0]) hub_audio_text(info.running_app, 32, app, sizeof(app));
                 g_misses[i] = 0;
                 g_skip_until[i] = 0;
             } else if (st == PS5_DISC_STANDBY) {
@@ -138,7 +140,7 @@ static void report_states(int sock) {
     }
     if (changed || !g_last_state_ms || now - g_last_state_ms >= PS5_STATE_INTERVAL_MS) {
         hub_state_send(sock, PS5_PLUGIN_ID);
-        g_last_state_ms = now;
+        g_last_state_ms = plg_mono_ms();
     } else {
         s_states_len = 0;
     }
@@ -519,6 +521,7 @@ static void exec_pending_item(const ps5_pending_t *p, uint64_t now) {
         if (ps5_session_goto_bed(&g_sess) == 0) {
             printf("[+] %s: sent goto_bed to %s\n", PS5_PLUGIN_ID, g_sess.host);
             usleep(120000);
+            kick_burst(NULL, g_sess.host, 0);
         }
         ps5_session_close(&g_sess);
     } else if (p->kind == PS5_PEND_TEXT && p->text && p->text[0]) {
@@ -708,32 +711,41 @@ static void handle_pair(const char *buf, const plg_msg_t *m) {
     }
 }
 
+static void setup_reply_checked(int sock, const char *req_id, int ok, const char *reason, const char *data_json) {
+    if (plg_setup_reply(sock, req_id, ok, reason, data_json) != 0)
+        plg_setup_reply(sock, req_id, 0, "Setup reply too large", NULL);
+}
+
 static void handle_setup(int sock, const char *buf) {
-    char req_id[64], action[64];
+    char req_id[64], action[64], pobj[1536];
     plg_json_str(buf, "request_id", req_id, sizeof(req_id));
     plg_json_str(buf, "action", action, sizeof(action));
-    const char *params = plg_setup_params(buf);
+    int has_params = plg_setup_params_copy(buf, pobj, sizeof(pobj)) == 0;
     if (plg_streq(action, "get_config")) {
-        plg_setup_reply(sock, req_id, 1, NULL,
-                        "{\"message\":\"Enter PS5 IP address and PSN Account ID to check reachability or pair with an 8-digit Link Device PIN.\"}");
+        setup_reply_checked(sock, req_id, 1, NULL,
+                            "{\"message\":\"Enter PS5 IP address and PSN Account ID to check reachability or pair with an 8-digit Link Device PIN.\"}");
+        return;
+    }
+    if (!plg_streq(action, "probe") && !plg_streq(action, "pair") && !plg_streq(action, "apply_config")) {
+        setup_reply_checked(sock, req_id, 0, "unknown setup action", NULL);
         return;
     }
     char host[128] = "", acct[96] = "", login_pin[16] = "", link_pin[32] = "", rk[32] = "", morning[48] = "";
     long idle_s = PS5_DEFAULT_IDLE_S, probe_port = 9021;
-    if (params) {
-        plg_json_str(params, "host", host, sizeof(host));
-        plg_json_str(params, "account_id", acct, sizeof(acct));
-        plg_json_str(params, "login_pin", login_pin, sizeof(login_pin));
-        plg_json_str(params, "link_pin", link_pin, sizeof(link_pin));
-        plg_json_str(params, "regist_key", rk, sizeof(rk));
-        plg_json_str(params, "morning", morning, sizeof(morning));
-        idle_s = plg_json_int(params, "idle_timeout_s", PS5_DEFAULT_IDLE_S);
-        probe_port = plg_json_int(params, "probe_port", 9021);
+    if (has_params) {
+        plg_json_str(pobj, "host", host, sizeof(host));
+        plg_json_str(pobj, "account_id", acct, sizeof(acct));
+        plg_json_str(pobj, "login_pin", login_pin, sizeof(login_pin));
+        plg_json_str(pobj, "link_pin", link_pin, sizeof(link_pin));
+        plg_json_str(pobj, "regist_key", rk, sizeof(rk));
+        plg_json_str(pobj, "morning", morning, sizeof(morning));
+        idle_s = plg_json_int(pobj, "idle_timeout_s", PS5_DEFAULT_IDLE_S);
+        probe_port = plg_json_int(pobj, "probe_port", 9021);
     }
     if (idle_s < 0) idle_s = 0;
     if (probe_port < 0 || probe_port > 65535) probe_port = 9021;
-    if (!host[0]) {
-        plg_setup_reply(sock, req_id, 0, "PS5 IP address or hostname is required", NULL);
+    if (!host[0] || !plg_host_name_ok(host)) {
+        setup_reply_checked(sock, req_id, 0, "Valid PS5 IP address or hostname is required", NULL);
         return;
     }
     char h_esc[256], a_esc[192], rk_esc[64], m_esc[96], msg[512], msg_esc[1024], data[2600];
@@ -747,8 +759,9 @@ static void handle_setup(int sock, const char *buf) {
         int has_cred = ps5_load_creds(host, &saved) == 0;
         if (!acct[0]) (void)ps5_load_account_id(host, acct, sizeof(acct));
         plg_json_escape(acct, a_esc, sizeof(a_esc));
-        plg_json_escape(has_cred ? saved.regist_key : rk, rk_esc, sizeof(rk_esc));
-        plg_json_escape(has_cred ? saved.morning_hex : morning, m_esc, sizeof(m_esc));
+        /* Do not return stored morning_hex secret on a read-only probe. */
+        plg_json_escape(rk[0] ? rk : (has_cred ? saved.regist_key : ""), rk_esc, sizeof(rk_esc));
+        plg_json_escape(morning, m_esc, sizeof(m_esc));
         const char *st_txt = st == PS5_DISC_AWAKE ? "awake" : st == PS5_DISC_STANDBY ? "standby" : "no discovery reply";
         snprintf(msg, sizeof(msg), "PS5 %s: %s%s%s%s%s%s; %s%s%s; probe port %ld: %s",
                  info.host_name[0] ? info.host_name : host,
@@ -764,14 +777,14 @@ static void handle_setup(int sock, const char *buf) {
         plg_json_escape(msg, msg_esc, sizeof(msg_esc));
         snprintf(data, sizeof(data),
                  "{\"message\":\"%s\",\"values\":{\"host\":\"%s\",\"account_id\":\"%s\","
-                 "\"regist_key\":\"%s\",\"morning\":\"%s\",\"idle_timeout_s\":%ld,\"probe_port\":%ld},"
+                 "\"regist_key\":\"%s\",\"idle_timeout_s\":%ld,\"probe_port\":%ld},"
                  "\"device_config\":{\"host\":\"%s\",\"idle_timeout_s\":%ld,\"probe_port\":%ld%s%s%s%s%s%s%s%s%s}}",
-                 msg_esc, h_esc, a_esc, rk_esc, m_esc, idle_s, probe_port,
+                 msg_esc, h_esc, a_esc, rk_esc, idle_s, probe_port,
                  h_esc, idle_s, probe_port,
                  a_esc[0] ? ",\"account_id\":\"" : "", a_esc[0] ? a_esc : "", a_esc[0] ? "\"" : "",
                  rk_esc[0] ? ",\"regist_key\":\"" : "", rk_esc[0] ? rk_esc : "", rk_esc[0] ? "\"" : "",
                  m_esc[0] ? ",\"morning\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
-        plg_setup_reply(sock, req_id, 1, NULL, data);
+        setup_reply_checked(sock, req_id, 1, NULL, data);
         return;
     }
     if (plg_streq(action, "pair")) {
@@ -779,7 +792,7 @@ static void handle_setup(int sock, const char *buf) {
         resolve_account_id(host, acct, acct_use, sizeof(acct_use));
         ps5_creds_t creds;
         if (pair_with_pin_str(host, acct_use, link_pin, login_pin, &creds, err, sizeof(err)) != 0) {
-            plg_setup_reply(sock, req_id, 0, err, NULL);
+            setup_reply_checked(sock, req_id, 0, err, NULL);
             return;
         }
         plg_json_escape(acct_use, a_esc, sizeof(a_esc));
@@ -793,49 +806,64 @@ static void handle_setup(int sock, const char *buf) {
                  "\"morning\":\"%s\",\"idle_timeout_s\":%ld,\"probe_port\":%ld}}",
                  h_esc, a_esc, rk_esc, m_esc, idle_s, probe_port,
                  h_esc, a_esc, rk_esc, m_esc, idle_s, probe_port);
-        plg_setup_reply(sock, req_id, 1, NULL, data);
+        setup_reply_checked(sock, req_id, 1, NULL, data);
         return;
     }
-    if (plg_streq(action, "apply_config")) {
-        if (acct[0]) {
-            uint8_t dummy[8];
-            if (ps5_parse_account_id(acct, dummy) != 0) {
-                plg_setup_reply(sock, req_id, 0, "Invalid PSN Account ID (use base64, 0x-hex, or decimal)", NULL);
-                return;
-            }
-            (void)ps5_save_account_id(host, acct);
-        }
-        if (login_pin[0] && !ps5_valid_login_pin(login_pin)) {
-            plg_setup_reply(sock, req_id, 0, "Console login passcode must be 4 digits", NULL);
+    /* apply_config: validate everything before persisting anything */
+    if (acct[0]) {
+        uint8_t dummy[8];
+        if (ps5_parse_account_id(acct, dummy) != 0) {
+            setup_reply_checked(sock, req_id, 0, "Invalid PSN Account ID (use base64, 0x-hex, or decimal)", NULL);
             return;
         }
-        if (rk[0] || morning[0]) {
-            ps5_creds_t tmp;
-            char err[256] = "";
-            if (ps5_parse_creds_values(rk, morning, login_pin, &tmp, err, sizeof(err)) != 0) {
-                plg_setup_reply(sock, req_id, 0, err, NULL);
-                return;
-            }
-            (void)ps5_save_creds(host, &tmp);
-        }
-        plg_json_escape(rk, rk_esc, sizeof(rk_esc));
-        plg_json_escape(morning, m_esc, sizeof(m_esc));
-        snprintf(data, sizeof(data),
-                 "{\"message\":\"Settings validated and ready for the Add Device wizard.\","
-                 "\"device_config\":{\"host\":\"%s\",\"idle_timeout_s\":%ld,\"probe_port\":%ld%s%s%s%s%s%s%s%s%s}}",
-                 h_esc, idle_s, probe_port,
-                 a_esc[0] ? ",\"account_id\":\"" : "", a_esc[0] ? a_esc : "", a_esc[0] ? "\"" : "",
-                 rk_esc[0] ? ",\"regist_key\":\"" : "", rk_esc[0] ? rk_esc : "", rk_esc[0] ? "\"" : "",
-                 m_esc[0] ? ",\"morning\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
-        plg_setup_reply(sock, req_id, 1, NULL, data);
+    }
+    if (login_pin[0] && !ps5_valid_login_pin(login_pin)) {
+        setup_reply_checked(sock, req_id, 0, "Console login passcode must be 4 digits", NULL);
         return;
     }
-    plg_setup_reply(sock, req_id, 0, "unknown setup action", NULL);
+    ps5_creds_t tmp;
+    int save_creds = 0;
+    if (rk[0] || morning[0]) {
+        char err[256] = "";
+        if (ps5_parse_creds_values(rk, morning, login_pin, &tmp, err, sizeof(err)) != 0) {
+            setup_reply_checked(sock, req_id, 0, err, NULL);
+            return;
+        }
+        save_creds = 1;
+    } else if (login_pin[0]) {
+        if (ps5_load_creds(host, &tmp) != 0) {
+            setup_reply_checked(sock, req_id, 0, "Pair or supply regist_key and morning before saving login_pin", NULL);
+            return;
+        }
+        memcpy(tmp.login_pin, login_pin, 5);
+        save_creds = 1;
+    }
+    if (acct[0] && ps5_save_account_id(host, acct) != 0) {
+        setup_reply_checked(sock, req_id, 0, "Failed saving PSN Account ID", NULL);
+        return;
+    }
+    if (save_creds && ps5_save_creds(host, &tmp) != 0) {
+        setup_reply_checked(sock, req_id, 0, "Failed saving PS5 pairing credentials", NULL);
+        return;
+    }
+    plg_json_escape(save_creds ? tmp.regist_key : "", rk_esc, sizeof(rk_esc));
+    plg_json_escape(save_creds ? tmp.morning_hex : "", m_esc, sizeof(m_esc));
+    snprintf(data, sizeof(data),
+             "{\"message\":\"Settings validated and ready for the Add Device wizard.\","
+             "\"device_config\":{\"host\":\"%s\",\"idle_timeout_s\":%ld,\"probe_port\":%ld%s%s%s%s%s%s%s%s%s}}",
+             h_esc, idle_s, probe_port,
+             a_esc[0] ? ",\"account_id\":\"" : "", a_esc[0] ? a_esc : "", a_esc[0] ? "\"" : "",
+             rk_esc[0] ? ",\"regist_key\":\"" : "", rk_esc[0] ? rk_esc : "", rk_esc[0] ? "\"" : "",
+             m_esc[0] ? ",\"morning\":\"" : "", m_esc[0] ? m_esc : "", m_esc[0] ? "\"" : "");
+    setup_reply_checked(sock, req_id, 1, NULL, data);
 }
 
 static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0) {
-        if (plg_json_has(buf, "files", "devices")) g_inv_next = plg_mono_ms();
+        if (plg_json_has(buf, "files", "devices")) {
+            if (g_inv) g_inv->next = 0;
+            g_inv_next = 0;
+        }
         return;
     }
     if (strcmp(name, "command_sent") == 0) {
@@ -987,10 +1015,12 @@ static void handle_command(int sock, const char *buf) {
             } else if (sret > 0) {
                 (void)ps5_session_goto_bed(&g_sess);
                 usleep(120000);
+                kick_burst(m.device_id, m.host, 0);
                 ps5_session_close(&g_sess);
             }
         } else {
             start_power_on(m.host, &creds);
+            kick_burst(m.device_id, m.host, 0);
         }
         return;
     }
@@ -1197,7 +1227,7 @@ int main(int argc, char **argv) {
             if (!g_inv) g_inv = tmp_alloc(sizeof(*g_inv));
             if (g_inv) {
                 inv_start(g_inv);
-                if (has_cfg_ev) g_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
+                if (has_cfg_ev && g_inv->fd >= 0) g_inv->next = now + (uint64_t)INVENTORY_MS * 10ULL;
                 g_inv_next = g_inv->next;
                 if (g_inv->fd < 0) { tmp_free(g_inv, sizeof(*g_inv)); g_inv = NULL; }
             } else {
@@ -1293,7 +1323,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < g_ndevs; i++) {
             if (g_burst_end[i] && now >= g_burst_end[i]) g_burst_end[i] = 0;
             if (g_burst_end[i] && now - g_last_state_ms >= 1100) burst_due = 1;
-            if (g_burst_still[i] && now >= g_burst_still[i]) burst_due = 1;
+            if (g_burst_still[i] && now >= g_burst_still[i] && now - g_last_state_ms >= 1100) burst_due = 1;
         }
         if (g_ndevs > 0 && (burst_due || !g_last_state_ms || now - g_last_state_ms >= PS5_STATE_INTERVAL_MS)) {
             report_states(sock);
