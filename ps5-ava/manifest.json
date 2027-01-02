@@ -1,17 +1,45 @@
 {
   "id": "ps5-ava",
   "name": "PlayStation 5 (AVA1 / ps5upload)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "platform": "v4-time64",
-  "min_harmony_version": "4.0.0",
+  "min_harmony_version": "4.0.1",
   "author": "Harmony-NG Community",
-  "description": "Control a jailbroken PlayStation 5 running ps5upload over AVA1 (TCP 9120): launch PPSA titles or app names, kill/suspend/resume apps, browser, toast notifications, and Standby/Shutdown/Reboot with Noise XX + 6-digit CPace pairing.",
+  "description": "Control a jailbroken PlayStation 5 running ps5upload over AVA1 (TCP 9120): launch PPSA titles or app names, kill/suspend/resume apps, browser, toast notifications, live foreground app state, and Standby/Shutdown/Reboot with Noise XX + 6-digit CPace pairing.",
   "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/ps5-ava",
   "entrypoint": "bin/ps5_ava",
   "files": [
     "manifest.json",
     "bin/ps5_ava"
   ],
+  "events": [
+    "config_changed"
+  ],
+  "setup": {
+    "mode": "schema",
+    "title": "PS5 AVA1 Setup",
+    "schema": {
+      "version": 1,
+      "title": "Configure PlayStation 5 (AVA1 / ps5upload)",
+      "description": "Verify connection to ps5upload (TCP 9120), clear saved peer pin to re-pair, or list installed PPSA titles to build launch commands.",
+      "init_action": "get_config",
+      "sections": [
+        {
+          "title": "AVA1 Connection",
+          "fields": [
+            { "key": "host", "label": "PS5 IP Address / Hostname", "type": "text", "placeholder": "192.168.1.80" },
+            { "key": "port", "label": "AVA1 TCP Port", "type": "number", "default": 9120 },
+            { "key": "idle_timeout_s", "label": "Idle Session Timeout (seconds, 0 = stay connected)", "type": "number", "default": 300 }
+          ],
+          "actions": [
+            { "id": "test_connection", "label": "Test & Apply", "primary": true },
+            { "id": "list_apps", "label": "List Installed Apps" },
+            { "id": "reset_peer", "label": "Clear Peer Pin" }
+          ]
+        }
+      ]
+    }
+  },
   "pairing": {
     "supported": true,
     "type": "pin_display",

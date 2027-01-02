@@ -335,6 +335,7 @@ if mine ps5-ava; then
     E2E_PS5_AVA="$WORK/ps5_ava_e2e"
     rm -rf "$E2E_PS5_AVA" && mkdir -p "$E2E_PS5_AVA"
     gcc -Wall -Werror -Wno-unused-function -I"$ROOT/common" -I"$ROOT/ps5-ava" \
+        -DHUB_API_PORT=18093 -DINVENTORY_MS=400 -DPS5_AVA_STATE_INTERVAL_MS=1000 -DPS5_AVA_OFFLINE_MAX_MS=4000 \
         "$ROOT/ps5-ava/ps5_ava.c" "$ROOT/ps5-ava/third_party/monocypher/monocypher.c" -o "$E2E_PS5_AVA/ps5_ava"
     timeout 60 python3 "$ROOT/ps5-ava/test_fake_ps5_ava.py" "$E2E_PS5_AVA/ps5_ava" "$E2E_PS5_AVA" || {
         echo "--- plugin log ---"; cat "$E2E_PS5_AVA/plugin.log"; exit 1; }
