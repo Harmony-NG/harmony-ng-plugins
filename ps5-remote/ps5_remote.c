@@ -39,7 +39,8 @@ static uint64_t g_skip_until[PS5_MAX_DEVS];
 static uint64_t g_burst_end[PS5_MAX_DEVS];
 static uint64_t g_burst_still[PS5_MAX_DEVS];
 static char g_last_sig[PS5_MAX_DEVS][160];
-static inv_t g_inv = {.fd = -1};
+static inv_t *g_inv;
+static uint64_t g_inv_next;
 static uint64_t g_last_state_ms;
 
 static void inv_device(const char *dev, const char *cfg) {
@@ -460,7 +461,6 @@ static int ensure_session_async(const char *host, const ps5_creds_t *creds, char
     memset(&g_conn, 0, sizeof(g_conn));
     /* A new session replaces the one a Connect may still be waiting on */
     reply_connect_waiter(g_sock, 0, "superseded");
-    if (g_inv.fd >= 0) close(g_inv.fd);
     release_active_keys();
     clear_pending();
     if (ps5_session_open(&g_sess, host, g_sess_port, g_stream_port, creds, 4000, err, err_sz) != 0) {
@@ -828,7 +828,7 @@ static void handle_setup(int sock, const char *buf) {
 
 static void on_event(const char *name, const char *buf) {
     if (strcmp(name, "config_changed") == 0) {
-        if (plg_json_has(buf, "files", "devices")) g_inv.next = plg_mono_ms();
+        if (plg_json_has(buf, "files", "devices")) g_inv_next = plg_mono_ms();
         return;
     }
     if (strcmp(name, "command_sent") == 0) {
@@ -893,8 +893,7 @@ static void handle_command(int sock, const char *buf) {
     if (plg_streq(m.command, "Disconnect")) {
         reply_connect_waiter(sock, 0, "disconnected");
         cancel_tasks();
-        if (g_inv.fd >= 0) close(g_inv.fd);
-    release_active_keys();
+        release_active_keys();
         ps5_session_close(&g_sess);
         return;
     }
@@ -949,8 +948,7 @@ static void handle_command(int sock, const char *buf) {
         if (!plg_once(&m)) return;
         reply_connect_waiter(sock, 0, "cancelled");
         cancel_tasks();
-        if (g_inv.fd >= 0) close(g_inv.fd);
-    release_active_keys();
+        release_active_keys();
         int sret = ensure_session_async(m.host, &creds, err, sizeof(err));
         if (sret < 0) {
             printf("[-] %s: PowerOff connect failed: %s\n", PS5_PLUGIN_ID, err);
@@ -975,8 +973,7 @@ static void handle_command(int sock, const char *buf) {
         ps5_disc_info_t info;
         if (ps5_discover(m.host, g_disc_port, 350, &info) == PS5_DISC_AWAKE) {
             cancel_tasks();
-            if (g_inv.fd >= 0) close(g_inv.fd);
-    release_active_keys();
+            release_active_keys();
             int sret = ensure_session_async(m.host, &creds, err, sizeof(err));
             if (sret == 0) {
                 enqueue_pending(PS5_PEND_POWER_OFF, 0, NULL);
@@ -1099,8 +1096,7 @@ static void handle_command(int sock, const char *buf) {
         g_held_deadline_ms = 0;
         enqueue_pending(PS5_PEND_TAP, btn, NULL);
     } else if (m.is_press) {
-        if (g_inv.fd >= 0) close(g_inv.fd);
-    release_active_keys();
+        release_active_keys();
         (void)ps5_session_set_button(&g_sess, btn, 1);
         g_held_btn = btn;
         g_held_sent = 1;
@@ -1110,8 +1106,7 @@ static void handle_command(int sock, const char *buf) {
         if (g_held_btn == btn) {
             g_held_deadline_ms = now + PS5_HOLD_DEADLINE_MS;
         } else {
-            if (g_inv.fd >= 0) close(g_inv.fd);
-    release_active_keys();
+            release_active_keys();
             (void)ps5_session_set_button(&g_sess, btn, 1);
             g_held_btn = btn;
             g_held_sent = 1;
@@ -1137,8 +1132,7 @@ static void handle_command(int sock, const char *buf) {
     } else {
         paced_note(now);
         /* Tap: release any prior tap/hold, press now, schedule release in PS5_TAP_RELEASE_MS */
-        if (g_inv.fd >= 0) close(g_inv.fd);
-    release_active_keys();
+        release_active_keys();
         (void)ps5_session_set_button(&g_sess, btn, 1);
         g_tap_btn = btn;
         g_tap_release_ms = now + PS5_TAP_RELEASE_MS;
@@ -1190,11 +1184,17 @@ int main(int argc, char **argv) {
     char buf[4096];
     while (plg_running) {
         uint64_t now = plg_mono_ms();
-        if (g_inv.fd < 0 && now >= g_inv.next) {
+        if ((!g_inv || g_inv->fd < 0) && now >= g_inv_next) {
             g_nlisted = 0;
             memset(g_listed, 0, sizeof(g_listed));
-            inv_start(&g_inv);
-            if (has_cfg_ev) g_inv.next = now + (uint64_t)INVENTORY_MS * 10ULL;
+            if (!g_inv) g_inv = calloc(1, sizeof(*g_inv));
+            if (g_inv) {
+                inv_start(g_inv);
+                g_inv_next = has_cfg_ev ? now + (uint64_t)INVENTORY_MS * 10ULL : g_inv->next;
+                if (g_inv->fd < 0) { free(g_inv); g_inv = NULL; }
+            } else {
+                g_inv_next = now + 5000;
+            }
         }
         struct pollfd pfds[4];
         int nfds = 0;
@@ -1203,7 +1203,7 @@ int main(int argc, char **argv) {
         int ctrl_i = -1, udp_i = -1, inv_i = -1;
         if (g_sess.ctrl_fd >= 0) { ctrl_i = nfds; pfds[nfds++] = (struct pollfd){ .fd = g_sess.ctrl_fd, .events = POLLIN }; }
         if (g_sess.udp_fd >= 0)  { udp_i  = nfds; pfds[nfds++] = (struct pollfd){ .fd = g_sess.udp_fd,  .events = POLLIN }; }
-        if (g_inv.fd >= 0)       { inv_i  = nfds; pfds[nfds++] = (struct pollfd){ .fd = g_inv.fd, .events = g_inv.sent ? POLLIN : POLLOUT }; }
+        if (g_inv && g_inv->fd >= 0) { inv_i = nfds; pfds[nfds++] = (struct pollfd){ .fd = g_inv->fd, .events = g_inv->sent ? POLLIN : POLLOUT }; }
 
         int wait_ms = next_loop_timeout_ms();
         for (int i = 0; i < g_ndevs; i++) {
@@ -1226,7 +1226,11 @@ int main(int argc, char **argv) {
                 handle_command(sock, buf);
             }
         }
-        if (inv_i >= 0 && inv_step(&g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) inv_done();
+        if (inv_i >= 0 && inv_step(g_inv, pr > 0 ? pfds[inv_i].revents : 0, inv_device)) {
+            inv_done();
+            free(g_inv);
+            g_inv = NULL;
+        }
         (void)ctrl_i;
         (void)udp_i;
 
@@ -1293,7 +1297,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (g_inv.fd >= 0) close(g_inv.fd);
+    if (g_inv && g_inv->fd >= 0) close(g_inv->fd);
+    free(g_inv);
     release_active_keys();
     ps5_session_close(&g_sess);
     unlink(sock_path);
