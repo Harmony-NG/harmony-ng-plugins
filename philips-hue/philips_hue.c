@@ -47,6 +47,7 @@
 #define HUE_ERR_TLS -2
 #define HUE_ERR_PIN -3
 #define HUE_ERR_PIN_CORRUPT -4
+#define HUE_ERR_PIN_WRITE -5
 
 enum {
     CM_UNKNOWN = 0,
@@ -151,7 +152,7 @@ static int app_key_ok(const char *s) {
     if (!s || !s[0] || strlen(s) >= KEY_MAX) return 0;
     for (const char *p = s; *p; p++) {
         unsigned char c = (unsigned char)*p;
-        if (c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '?' || c == '#' || c == '"')
+        if (c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '?' || c == '#' || c == '%' || c == '"')
             return 0;
     }
     return 1;
@@ -879,17 +880,23 @@ static int hue_tls_open(tls_conn_t *t, int fd, const char *pin_path, hue_io_t *i
         printf("[-] TLS handshake failed (BearSSL error %d)\n", err);
         return HUE_ERR_TLS;
     }
-    if (pin_path && pin_path[0] && !t->x.expect[0] && plg_write_file(pin_path, t->x.got, 0644) == 0) {
+    if (pin_path && pin_path[0] && !t->x.expect[0]) {
+        if (plg_write_file(pin_path, t->x.got, 0644) != 0) {
+            printf("[-] failed to persist Hue Bridge TLS pin file\n");
+            close(fd);
+            t->fd = -1;
+            return HUE_ERR_PIN_WRITE;
+        }
         printf("[*] pinned the device's key\n");
     }
     return 0;
 }
 
 /* Perform one HTTP or HTTPS request to a pre-resolved Hue Bridge IPv4 address.
- * Returns HTTP status code (>0), HUE_ERR_NET, HUE_ERR_TLS, HUE_ERR_PIN, or HUE_ERR_PIN_CORRUPT. */
+ * Returns HTTP status code (>0), HUE_ERR_NET, HUE_ERR_TLS, HUE_ERR_PIN, HUE_ERR_PIN_CORRUPT, or HUE_ERR_PIN_WRITE. */
 static int hue_http_ip(const char *host, struct in_addr ip, int port, int use_tls,
                        const char *method, const char *path, const char *body,
-                       char *resp, size_t resp_sz) {
+                       char *resp, size_t resp_sz, uint64_t deadline) {
     if (resp && resp_sz) resp[0] = '\0';
     if (!plg_host_name_ok(host) || strlen(host) >= 64 || port < 1 || port > 65535) return HUE_ERR_NET;
 
@@ -915,7 +922,8 @@ static int hue_http_ip(const char *host, struct in_addr ip, int port, int use_tl
     }
     if (req_len <= 0 || (size_t)req_len >= sizeof(req)) return HUE_ERR_NET;
 
-    uint64_t deadline = plg_mono_ms() + (uint64_t)HTTP_TIMEOUT_MS * 2ULL;
+    if (!deadline) deadline = plg_mono_ms() + (uint64_t)HTTP_TIMEOUT_MS * 2ULL;
+    if (plg_mono_ms() >= deadline) return HUE_ERR_NET;
     int fd = tcp_connect_ip_deadline(ip, port, deadline);
     if (fd < 0) return HUE_ERR_NET;
 
@@ -993,17 +1001,28 @@ static int hue_http_ip(const char *host, struct in_addr ip, int port, int use_tl
     return HUE_ERR_NET;
 }
 
-/* Resolve host synchronously with a 1s bound (used only for foreground commands lacking a cached IP). */
-static int resolve_host_bounded(const char *host, struct in_addr *out, lookup_t *cache) {
+/* Resolve host synchronously with a bounded timeout (used only for foreground commands lacking a fresh cached IP). */
+static int resolve_host_bounded(const char *host, struct in_addr *out, lookup_t *cache, uint64_t deadline) {
     if (plg_parse_ipv4(host, out) == 0) return 0;
-    if (cache && strcmp(cache->host, host) == 0 && cache->ip.s_addr) {
+    uint64_t now = plg_mono_ms();
+    if (cache && strcmp(cache->host, host) == 0 && cache->ip.s_addr &&
+        !cache->fresh && now < cache->again) {
         *out = cache->ip;
         return 0;
     }
+    int wait_ms = 1000;
+    if (deadline) {
+        if (now >= deadline) return -1;
+        uint64_t rem = deadline - now;
+        if (rem < (uint64_t)wait_ms) wait_ms = (int)rem;
+        if (wait_ms < 1) wait_ms = 1;
+    }
     char ip_txt[16];
-    if (plg_lookup(host, ip_txt, 1000) != 0 || plg_parse_ipv4(ip_txt, out) != 0) return -1;
+    if (plg_lookup(host, ip_txt, wait_ms) != 0 || plg_parse_ipv4(ip_txt, out) != 0) return -1;
     if (cache && strcmp(cache->host, host) == 0) {
+        lookup_stop(cache);
         cache->ip = *out;
+        cache->fresh = 0;
         cache->ended = plg_mono_ms();
         cache->again = cache->ended + LOOKUP_KEEP_MS;
     }
@@ -1077,6 +1096,7 @@ static int parse_hue_array(const char *json, char *username_out, size_t user_sz,
 }
 
 static const char *http_err_reason(int code) {
+    if (code == HUE_ERR_PIN_WRITE) return "Failed to save Hue Bridge TLS pin";
     if (code == HUE_ERR_PIN_CORRUPT) return "Hue Bridge TLS pin file is corrupt";
     if (code == HUE_ERR_PIN) return "Hue Bridge TLS certificate changed";
     if (code == HUE_ERR_TLS) return "Hue Bridge TLS handshake failed";
@@ -1121,7 +1141,7 @@ static void read_cfg(const char *cfg, char *host, size_t host_sz, int *port, int
     if (json_field_str(cfg, "host", host, host_sz) != 0) host[0] = '\0';
     if (!host[0] && json_field_str(cfg, "ip_address", host, host_sz) != 0) host[0] = '\0';
     *port = (int)json_field_num(cfg, "port", 443, 1, 65535);
-    *use_tls = (*port == 443) || json_field_bool(cfg, "use_tls", 0);
+    *use_tls = (*port == 443) || json_field_bool(cfg, "use_tls", 1);
     char ttype[16];
     json_field_str(cfg, "target_type", ttype, sizeof(ttype));
     *is_group = plg_streq(ttype, "group");
@@ -1262,13 +1282,13 @@ static int apply_state_json(hue_dev_t *d, const char *json) {
 /* Query GET /api/<key>/<lights|groups>/<id>. Returns HTTP code (>0) or HUE_ERR_*. */
 static int fetch_target_state(const char *host, struct in_addr ip, int port, int use_tls,
                               const char *key, int is_group, const char *target_id,
-                              char *resp, size_t resp_sz) {
+                              char *resp, size_t resp_sz, uint64_t deadline) {
     char path[256];
     snprintf(path, sizeof(path), "/api/%s/%s/%s", key, is_group ? "groups" : "lights", target_id);
-    return hue_http_ip(host, ip, port, use_tls, "GET", path, NULL, resp, resp_sz);
+    return hue_http_ip(host, ip, port, use_tls, "GET", path, NULL, resp, resp_sz, deadline);
 }
 
-static void poll_device(hue_dev_t *d) {
+static int poll_device(hue_dev_t *d) {
     uint64_t now = plg_mono_ms();
     char key[KEY_MAX];
     if (d->app_key_bad || !plg_host_name_ok(d->host) || strlen(d->host) >= 64 ||
@@ -1279,10 +1299,10 @@ static void poll_device(hue_dev_t *d) {
             mark_dirty();
         }
         d->next_poll = now + POLL_MAX_MS;
-        return;
+        return 1;
     }
     int lk_st = lookup_ip(&d->lk);
-    if (lk_st == 0) return; /* async lookup running */
+    if (lk_st == 0) return 0; /* async lookup running */
     if (lk_st < 0) {
         if (!d->known || d->available != 0) {
             d->known = 1;
@@ -1291,14 +1311,14 @@ static void poll_device(hue_dev_t *d) {
         }
         d->poll_ms = d->poll_ms * 2 > POLL_MAX_MS ? POLL_MAX_MS : d->poll_ms * 2;
         d->next_poll = now + (uint64_t)d->poll_ms;
-        return;
+        return 1;
     }
     int code = fetch_target_state(d->host, d->lk.ip, d->port, d->use_tls, key, d->is_group,
-                                  d->target_id, s_resp, sizeof(s_resp));
+                                  d->target_id, s_resp, sizeof(s_resp), 0);
     if (code == 200 && apply_state_json(d, s_resp) == 0) {
         d->poll_ms = POLL_MS;
         d->next_poll = now + (uint64_t)d->poll_ms;
-        return;
+        return 1;
     }
     if (code == HUE_ERR_NET) lookup_doubt(&d->lk);
     if (!d->known || d->available != 0) {
@@ -1308,6 +1328,7 @@ static void poll_device(hue_dev_t *d) {
     }
     d->poll_ms = d->poll_ms * 2 > POLL_MAX_MS ? POLL_MAX_MS : d->poll_ms * 2;
     d->next_poll = now + (uint64_t)d->poll_ms;
+    return 1;
 }
 
 static int mireds_to_kelvin(int mireds) {
@@ -1343,7 +1364,7 @@ static void send_state_report(void) {
                 int p = ((k - 2000) * 10000 + 2250) / 4500;
                 p = clamp_int(p, 0, 10000);
                 snprintf(ctemp, sizeof(ctemp), "%d.%04d", p / 10000, p % 10000);
-            } else if ((d->colormode == CM_HS || d->colormode == CM_XY) && d->hue >= 0 && d->hue <= 65535) {
+            } else if (d->colormode == CM_HS && d->hue >= 0 && d->hue <= 65535) {
                 int p = (int)(((long)d->hue * 10000L + 32767L) / 65535L);
                 if (p < 0) p = 0;
                 if (p > 10000) p = 10000;
@@ -1417,7 +1438,7 @@ static void start_pairing(const char *buf, const plg_msg_t *m) {
     }
     if (src != buf && !json_field(src, "port") && json_field(buf, "port")) {
         port = (int)json_field_num(buf, "port", 443, 1, 65535);
-        use_tls = (port == 443) || json_field_bool(src, "use_tls", json_field_bool(buf, "use_tls", 0));
+        use_tls = (port == 443) || json_field_bool(src, "use_tls", json_field_bool(buf, "use_tls", 1));
     }
     if (!host[0] || !plg_host_name_ok(host) || strlen(host) >= sizeof(s_pair.host)) {
         plg_status(ID, 0, "start_pair", "error", "Enter a valid Hue Bridge IPv4 address or hostname", "");
@@ -1474,10 +1495,15 @@ static void pair_step(void) {
         char body[96];
         snprintf(body, sizeof(body), "{\"devicetype\":\"%s\"}", s_pair.devicetype);
         code = hue_http_ip(s_pair.host, s_pair.lk.ip, s_pair.port, s_pair.use_tls, "POST", "/api",
-                           body, s_resp, sizeof(s_resp));
+                           body, s_resp, sizeof(s_resp), 0);
     }
     now = plg_mono_ms();
 
+    if (code == HUE_ERR_PIN_WRITE) {
+        plg_status(ID, 0, "start_pair", "error", "Failed to save Hue Bridge TLS pin file", "");
+        stop_pairing();
+        return;
+    }
     if (code == HUE_ERR_PIN_CORRUPT) {
         plg_status(ID, 0, "start_pair", "error",
                    "Hue Bridge TLS pin file is corrupt (delete old pin to re-trust)", "");
@@ -1588,7 +1614,8 @@ static int is_repeat_cmd(const char *cmd) {
 }
 
 static void reply_hue_result(const plg_msg_t *m, int code, const char *resp, hue_dev_t *d,
-                             int did_on, int new_on, int new_bri, int new_ct, int new_hue, int new_cm) {
+                             int did_on, int new_on, int new_bri, int bri_delta,
+                             int new_ct, int new_hue, int new_cm) {
     if (code < 0) {
         if (d) {
             if (code == HUE_ERR_NET) lookup_doubt(&d->lk);
@@ -1626,7 +1653,18 @@ static void reply_hue_result(const plg_msg_t *m, int code, const char *resp, hue
         d->known = 1;
         d->available = 1;
         d->poll_ms = POLL_MS;
-        d->next_poll = plg_mono_ms() + (uint64_t)POLL_MS;
+        if (bri_delta != 0) {
+            if (d->bri >= 1 && d->bri <= 254) {
+                int nb = clamp_int(d->bri + bri_delta, 1, 254);
+                if (d->bri != nb) {
+                    d->bri = nb;
+                    changed = 1;
+                }
+            }
+            d->next_poll = plg_mono_ms() + (uint64_t)(POLL_MS < 500 ? POLL_MS : 500);
+        } else {
+            d->next_poll = plg_mono_ms() + (uint64_t)POLL_MS;
+        }
         if (did_on && d->on != new_on) {
             d->on = new_on;
             changed = 1;
@@ -1703,9 +1741,10 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
         update_dev_cfg(d, host, port, use_tls, is_group, target_id, cfg_key, app_key_bad, bri_step, trans_ds);
     }
 
+    uint64_t cmd_deadline = plg_mono_ms() + (uint64_t)HTTP_TIMEOUT_MS * 2ULL;
     struct in_addr ip;
-    if (resolve_host_bounded(host, &ip, d ? &d->lk : NULL) != 0) {
-        reply_hue_result(m, HUE_ERR_NET, "", d, 0, 0, 0, 0, -1, -1);
+    if (resolve_host_bounded(host, &ip, d ? &d->lk : NULL, cmd_deadline) != 0) {
+        reply_hue_result(m, HUE_ERR_NET, "", d, 0, 0, 0, 0, 0, -1, -1);
         return;
     }
 
@@ -1713,7 +1752,7 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
     snprintf(path, sizeof(path), "/api/%s/%s/%s/%s",
              key, is_group ? "groups" : "lights", target_id, is_group ? "action" : "state");
 
-    int did_on = 0, new_on = 0, new_bri = 0, new_ct = 0, new_hue = -1, new_cm = -1;
+    int did_on = 0, new_on = 0, new_bri = 0, bri_delta = 0, new_ct = 0, new_hue = -1, new_cm = -1;
     const char *c = cmd;
     const char *by_val = json_field(buf, "by");
     int has_by = by_val && !json_is_null(by_val);
@@ -1726,9 +1765,10 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
         snprintf(body, sizeof(body), "{\"on\":false,\"transitiontime\":%d}", trans_ds);
     } else if (plg_streq(c, "PowerToggle")) {
         int cur_on = 0;
-        int gcode = fetch_target_state(host, ip, port, use_tls, key, is_group, target_id, s_resp, sizeof(s_resp));
+        int gcode = fetch_target_state(host, ip, port, use_tls, key, is_group, target_id,
+                                       s_resp, sizeof(s_resp), cmd_deadline);
         if (gcode != 200) {
-            reply_hue_result(m, gcode, s_resp, d, 0, 0, 0, 0, -1, -1);
+            reply_hue_result(m, gcode, s_resp, d, 0, 0, 0, 0, 0, -1, -1);
             return;
         }
         if (extract_target_on(is_group, s_resp, &cur_on) != 0) {
@@ -1751,6 +1791,7 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
                 plg_reply(s_fd, m, 1, NULL);
                 return;
             }
+            bri_delta = delta;
             if (delta > 0) {
                 did_on = 1; new_on = 1;
                 snprintf(body, sizeof(body), "{\"on\":true,\"bri_inc\":%d,\"transitiontime\":%d}", delta, trans_ds);
@@ -1774,6 +1815,7 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
     } else if (plg_streq(c, "BrightnessUp") || plg_streq(c, "BrightnessDown")) {
         int up = plg_streq(c, "BrightnessUp");
         int delta = pct_to_bri_delta(up ? bri_step : -bri_step);
+        bri_delta = delta;
         if (up) {
             did_on = 1; new_on = 1;
             snprintf(body, sizeof(body), "{\"on\":true,\"bri_inc\":%d,\"transitiontime\":%d}", delta, trans_ds);
@@ -1799,9 +1841,10 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
             }
             int cur_mired = (d && d->ct >= 153 && d->ct <= 500) ? d->ct : 0;
             if (cur_mired == 0) {
-                int gcode = fetch_target_state(host, ip, port, use_tls, key, is_group, target_id, s_resp, sizeof(s_resp));
+                int gcode = fetch_target_state(host, ip, port, use_tls, key, is_group, target_id,
+                                               s_resp, sizeof(s_resp), cmd_deadline);
                 if (gcode != 200) {
-                    reply_hue_result(m, gcode, s_resp, d, 0, 0, 0, 0, -1, -1);
+                    reply_hue_result(m, gcode, s_resp, d, 0, 0, 0, 0, 0, -1, -1);
                     return;
                 }
                 if (d) apply_state_json(d, s_resp);
@@ -1856,9 +1899,9 @@ static void handle_command(const char *buf, const plg_msg_t *m) {
         return;
     }
 
-    int code = hue_http_ip(host, ip, port, use_tls, "PUT", path, body, s_resp, sizeof(s_resp));
+    int code = hue_http_ip(host, ip, port, use_tls, "PUT", path, body, s_resp, sizeof(s_resp), cmd_deadline);
     printf("[*] " ID ": device %s: %s -> %d\n", log_dev, c, code);
-    reply_hue_result(m, code, s_resp, d, did_on, new_on, new_bri, new_ct, new_hue, new_cm);
+    reply_hue_result(m, code, s_resp, d, did_on, new_on, new_bri, bri_delta, new_ct, new_hue, new_cm);
 }
 
 static void handle_datagram(const char *buf) {
@@ -1873,6 +1916,29 @@ static void handle_datagram(const char *buf) {
     plg_parse(buf, &msg);
     if (json_field_str(buf, "id", msg.id, sizeof(msg.id)) != 0) msg.id[0] = '\0';
     if (json_field_str(buf, "action", msg.action, sizeof(msg.action)) != 0) strcpy(msg.action, "tap");
+    msg.is_press = strcmp(msg.action, "press") == 0;
+    msg.is_repeat = strcmp(msg.action, "repeat") == 0;
+    msg.is_release = strcmp(msg.action, "release") == 0;
+    msg.is_tap = !msg.is_press && !msg.is_repeat && !msg.is_release;
+    {
+        long ts = 0;
+        const char *tsv = json_field(buf, "ts");
+        if (tsv && !json_is_null(tsv)) {
+            if (json_read_long(tsv, &ts) == 0 && ts > 0) {
+                msg.stale = msg.is_repeat && plg_mono_ms() > (uint64_t)ts + PLG_STALE_REPEAT_MS;
+            } else {
+                char ts_str[24] = "";
+                if (json_read_str(tsv, ts_str, sizeof(ts_str)) == 0) {
+                    uint64_t t = strtoull(ts_str, NULL, 10);
+                    msg.stale = msg.is_repeat && t && plg_mono_ms() > t + PLG_STALE_REPEAT_MS;
+                } else {
+                    msg.stale = 0;
+                }
+            }
+        } else {
+            msg.stale = 0;
+        }
+    }
     if (plg_streq(msg.action, "start_pair")) {
         start_pairing(buf, &msg);
         return;
@@ -1923,14 +1989,15 @@ int main(int argc, char **argv) {
                 hue_dev_t *d = &s_devs[i];
                 if (!d->used || !d->report) continue;
                 if (now >= d->next_poll) {
-                    poll_device(d);
+                    int ran = poll_device(d);
                     now = plg_mono_ms();
-                    break; /* at most one poll per loop turn */
+                    if (ran) break; /* at most one poll per loop turn */
                 }
             }
             for (int i = 0; i < MAX_DEVICES; i++) {
                 hue_dev_t *d = &s_devs[i];
-                if (d->used && d->report) due(d->next_poll > now ? d->next_poll : now);
+                if (d->used && d->report && !(lookup_fd(&d->lk) >= 0 && (d->lk.fresh || !d->lk.ip.s_addr)))
+                    due(d->next_poll > now ? d->next_poll : now);
             }
         }
 

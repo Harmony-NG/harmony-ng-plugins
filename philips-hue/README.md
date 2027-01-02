@@ -46,4 +46,4 @@ If a bridge's TLS certificate changes, connections are refused until the old `pi
 
 ## State Reporting
 
-The plugin reads the Hub device list via `GET /api/inventory` (up to 16 tracked devices), refreshes immediately on `config_changed` events covering `"devices"`, and polls each device with `stateSource: "plugin"` to report `available`, `power` (`on`/`off`/`unknown`), `level` (`0.0000`–`1.0000`), `color_temp` (`0.0000`–`1.0000` for 2000–6500 K when in `ct` mode), and `hue` (`0.0000`–`1.0000` when in `hs`/`xy` mode).
+The plugin reads the Hub device list via `GET /api/inventory` (up to 16 tracked devices), refreshes immediately on `config_changed` events covering `"devices"`, and polls each device with `stateSource: "plugin"` to report `available`, `power` (`on`/`off`/`unknown`), `level` (`0.0000`–`1.0000`), `color_temp` (`0.0000`–`1.0000` for 2000–6500 K when in `ct` mode), and `hue` (`0.0000`–`1.0000` when in `hs` mode).
