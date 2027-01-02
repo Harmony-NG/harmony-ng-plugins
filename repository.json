@@ -1823,6 +1823,49 @@
       }
     },
     {
+      "id": "spotify",
+      "name": "Player for Spotify",
+      "version": "0.2.1",
+      "min_harmony_version": "4.0.1",
+      "author": "Meir Miyara",
+      "description": "Control what plays on a Spotify Connect speaker, with your own Spotify Premium account: play, pause, skip, seek, shuffle and repeat. Reports what it plays to the Hub: state, title, artist, album and time. Not made or endorsed by Spotify.",
+      "homepage": "https://github.com/Harmony-NG/harmony-ng-plugins/tree/main/spotify",
+      "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.2.1/spotify-plugin-v4-time64.tar.gz",
+      "sha256": "687e61c46c7afb763c84d48cf7d53a9fcac36e0527dfe722b65fbef53b82d550",
+      "platform": "v4-time64",
+      "unpacked_bytes": 74086,
+      "next": [
+        {
+          "version": "0.2.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.2.1/spotify-plugin-linux-arm64.tar.gz",
+          "sha256": "17e4e8ad6308c517b786b10f70a1a75fa9986c3323c8325fdf4629a0299afaaf",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-arm64",
+          "unpacked_bytes": 172668
+        },
+        {
+          "version": "0.2.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.2.1/spotify-plugin-linux-armhf.tar.gz",
+          "sha256": "4fdf2145030b67bb17d3c26541531e4f68afb0ba78cbf647197ec430a124db3e",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-armhf",
+          "unpacked_bytes": 155900
+        },
+        {
+          "version": "0.2.1",
+          "download_url": "https://github.com/Harmony-NG/harmony-ng-plugins/releases/download/spotify-v0.2.1/spotify-plugin-linux-x86_64.tar.gz",
+          "sha256": "26ea13e06f3a8a706cb93762c89efae6032bf7c7ccef07fc77d51ce634821495",
+          "min_harmony_version": "4.0.1",
+          "platform": "linux-x86_64",
+          "unpacked_bytes": 160421
+        }
+      ],
+      "device_definition": {
+        "device_type": "spotify",
+        "display_name": "Speaker for Spotify"
+      }
+    },
+    {
       "id": "switch2-wake",
       "name": "Nintendo Switch 2 BT Wake",
       "version": "1.1.0",
