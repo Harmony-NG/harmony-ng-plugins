@@ -30,6 +30,13 @@
  * Nothing here turns the Quad on except the command PowerOn. */
 #include "plugin.h"
 #include "events.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 #include <stdarg.h>
 
 #define ID "sony-bravia-theatre"
@@ -1502,49 +1509,49 @@ static void dev_from_file(const tquad_t *t) {
 }
 
 static int parse_devices(jcur *j) {
-    tquad_t *found = calloc(MAX_DEVS, sizeof(*found));
+    tquad_t *found = tmp_alloc(MAX_DEVS * sizeof(*found));
     if (!found) return -1;
     int n = 0;
     j_ws(j);
-    if (*j->p != '{') { free(found); return -1; }
+    if (*j->p != '{') { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
     j->p++;
     j_ws(j);
     if (*j->p == '}') j->p++;
     else for (;;) {
         char key[64];
-        if (j_str(j, key, sizeof(key)) != 0) { free(found); return -1; }
+        if (j_str(j, key, sizeof(key)) != 0) { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
         j_ws(j);
-        if (*j->p++ != ':') { free(found); return -1; }
+        if (*j->p++ != ':') { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
         j_ws(j);
         if (strcmp(key, "devices") == 0 && *j->p == '[') {
             j->p++;
             j_ws(j);
             if (*j->p == ']') j->p++;
             else {
-                tquad_t *t = calloc(1, sizeof(*t));
-                if (!t) { free(found); return -1; }
+                tquad_t *t = tmp_alloc(sizeof(*t));
+                if (!t) { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
                 for (;;) {
                     int r = parse_device(j, t);
-                    if (r < 0) { free(t); free(found); return -1; }
+                    if (r < 0) { tmp_free(t, sizeof(*t)); tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
                     if (r && t->device_id[0] && n < MAX_DEVS) found[n++] = *t;
                     j_ws(j);
                     char c = *j->p;
-                    if (c != ',' && c != ']') { free(t); free(found); return -1; }
+                    if (c != ',' && c != ']') { tmp_free(t, sizeof(*t)); tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
                     j->p++;
                     if (c == ']') break;
                 }
-                free(t);
+                tmp_free(t, sizeof(*t));
             }
-        } else if (j_skip_value(j) != 0) { free(found); return -1; }
+        } else if (j_skip_value(j) != 0) { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
         j_ws(j);
         char c = *j->p;
-        if (c != ',' && c != '}') { free(found); return -1; }
+        if (c != ',' && c != '}') { tmp_free(found, MAX_DEVS * sizeof(*found)); return -1; }
         j->p++;
         if (c == '}') break;
     }
     for (int i = 0; i < s_ndevs; i++) s_devs[i].seen = 0;
     for (int i = 0; i < n; i++) dev_from_file(&found[i]);
-    free(found);
+    tmp_free(found, MAX_DEVS * sizeof(*found));
     for (int i = s_ndevs - 1; i >= 0; i--) {
         if (!s_devs[i].from_file || s_devs[i].seen) continue;
         dev_close(&s_devs[i], "device removed");
