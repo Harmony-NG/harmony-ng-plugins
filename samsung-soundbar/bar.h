@@ -120,7 +120,7 @@ typedef struct {
 } bar_t;
 
 #define MAX_DEVS 8
-static bar_t s_bars[MAX_DEVS + 2];
+static bar_t *s_bars[MAX_DEVS + 2];
 static const char *s_data;
 static int s_probe;       /* --probe: the check runs without a Hub */
 static int s_dirty;       /* there is something new to report */
@@ -235,12 +235,19 @@ static void bar_close(bar_t *b) {
 /* What is known of the soundbar at host. More of them than places: the one used longest ago makes room. */
 static bar_t *bar_of(const char *host) {
     bar_t *b = NULL;
+    size_t free_i = sizeof(s_bars) / sizeof(s_bars[0]);
     for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) {
-        if (s_bars[i].host[0] && plg_streq(s_bars[i].host, host)) {
-            s_bars[i].used = plg_mono_ms();
-            return &s_bars[i];
+        if (s_bars[i] && s_bars[i]->host[0] && plg_streq(s_bars[i]->host, host)) {
+            s_bars[i]->used = plg_mono_ms();
+            return s_bars[i];
         }
-        if (!s_bars[i].dev && (!b || s_bars[i].used < b->used)) b = &s_bars[i];
+        if (!s_bars[i] && free_i == sizeof(s_bars) / sizeof(s_bars[0])) free_i = i;
+        else if (s_bars[i] && !s_bars[i]->dev && (!b || s_bars[i]->used < b->used)) b = s_bars[i];
+    }
+    if (free_i < sizeof(s_bars) / sizeof(s_bars[0])) {
+        s_bars[free_i] = calloc(1, sizeof(*b));
+        if (!s_bars[free_i]) return NULL;
+        b = s_bars[free_i];
     }
     bar_close(b);
     lookup_stop(&b->name);
@@ -267,10 +274,13 @@ static int bar_ip(bar_t *b) {
 /* For the log: no address in it. The number is there when there are several. */
 static const char *bar_name(const bar_t *b) {
     static char name[48];
-    int n = 0;
-    for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) n += s_bars[i].host[0] != '\0';
+    int n = 0, idx = 0;
+    for (size_t i = 0; i < sizeof(s_bars) / sizeof(s_bars[0]); i++) {
+        if (s_bars[i] && s_bars[i]->host[0]) n++;
+        if (s_bars[i] == b) idx = (int)i + 1;
+    }
     snprintf(name, sizeof(name), "%s", b->model[0] ? b->model : "the soundbar");
-    if (n > 1) snprintf(name + strlen(name), sizeof(name) - strlen(name), " (%d)", (int)(b - s_bars) + 1);
+    if (n > 1) snprintf(name + strlen(name), sizeof(name) - strlen(name), " (%d)", idx);
     return name;
 }
 
