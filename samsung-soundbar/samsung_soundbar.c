@@ -8,6 +8,13 @@
 #define PRIVATE_LOG
 #define HUB_INPUTS input_command
 #include "events.h"
+#include <sys/mman.h>
+
+static void *tmp_alloc(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static void tmp_free(void *p, size_t n) { if (p) munmap(p, n); }
 #include "hub_devices.h"
 #include "lookup.h"
 #include "net_up.h"
@@ -404,11 +411,11 @@ static void inv_device(const char *dev, const char *cfg) {
 static void inv_done(void) {
     if (!s_new) return;
     if (s_nnew == s_ndev && memcmp(s_new, s_dev, (size_t)s_ndev * sizeof(s_dev[0])) == 0) {
-        free(s_new); s_new = NULL;
+        tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
         return;
     }
     memcpy(s_dev, s_new, sizeof(s_dev));
-    free(s_new); s_new = NULL;
+    tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
     s_ndev = s_nnew;
     s_dirty = 1;
     printf("[*] " ID ": reporting the state of %d device(s) to the Hub\n", s_ndev);
@@ -749,7 +756,7 @@ int main(int argc, char **argv) {
     const char *hub = getenv("HARMONY_HUB_SOCKET"); /* older firmware takes no reports: nothing to follow */
     int reports = !s_probe && hub && hub[0];
     if (s_probe) find_start(argv[2]);
-    char *buf = malloc(8192); /* a command brings the settings of its device, the infrared code too */
+    char *buf = tmp_alloc(8192); /* a command brings the settings of its device, the infrared code too */
     if (!buf) return 1;
     static char msg[WAM_MSG];
     enum { P_SOCK, P_INV, P_UPNP, P_DESC, P_IPC, P_KEY, P_SSDP, P_BARS = P_SSDP + 2, N_BARS = sizeof(s_bars) / sizeof(s_bars[0]), P_NAMES = P_BARS + 3 * N_BARS, P_COUNT = P_NAMES + N_BARS };
@@ -826,21 +833,21 @@ int main(int argc, char **argv) {
             if (inv_step(s_inv, pfd[P_INV].revents, inv_device)) inv_done();
             if (s_inv->fd < 0) {
                 s_inv_next = s_inv->next;
-                free(s_new); s_new = NULL;
-                free(s_inv); s_inv = NULL;
+                tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
             }
         }
         if (reports && (!s_inv || s_inv->fd < 0) && plg_mono_ms() >= s_inv_next) {
             s_nnew = 0;
-            if (!s_new) s_new = calloc(MAX_DEVS, sizeof(*s_new));
-            if (!s_inv) s_inv = calloc(1, sizeof(*s_inv));
+            if (!s_new) s_new = tmp_alloc(MAX_DEVS * sizeof(*s_new));
+            if (!s_inv) s_inv = tmp_alloc(sizeof(*s_inv));
             if (s_new && s_inv) {
                 inv_start(s_inv);
                 s_inv_next = s_inv->next;
-                if (s_inv->fd < 0) { free(s_inv); s_inv = NULL; free(s_new); s_new = NULL; }
+                if (s_inv->fd < 0) { tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL; tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL; }
             } else {
-                free(s_inv); s_inv = NULL;
-                free(s_new); s_new = NULL;
+                tmp_free(s_inv, sizeof(*s_inv)); s_inv = NULL;
+                tmp_free(s_new, MAX_DEVS * sizeof(*s_new)); s_new = NULL;
                 s_inv_next = plg_mono_ms() + 5000;
             }
         }
@@ -850,16 +857,16 @@ int main(int argc, char **argv) {
         /* a report only when no command waits: it could change the state, and the report be older */
         if (reports && !got && plg_mono_ms() >= report_at()) report(fd);
     }
-    free(buf);
-    free(s_new);
+    tmp_free(buf, 8192);
+    tmp_free(s_new, MAX_DEVS * sizeof(*s_new));
     if (s_probe) {
         const bar_t *b = bar_of(argv[2]);
         probe_print(out, b);
         return b && b->found ? 0 : 1;
     }
-    for (int i = 0; i < N_BARS; i++) if (s_bars[i]) { bar_close(s_bars[i]); lookup_stop(&s_bars[i]->name); free(s_bars[i]); }
+    for (int i = 0; i < N_BARS; i++) if (s_bars[i]) { bar_close(s_bars[i]); lookup_stop(&s_bars[i]->name); tmp_free(s_bars[i], sizeof(*s_bars[i])); }
     if (s_inv && s_inv->fd >= 0) close(s_inv->fd);
-    free(s_inv);
+    tmp_free(s_inv, sizeof(*s_inv));
     upnp_stop(&s_desc);
     ipc_stop(&s_ipc);
     close(fd);

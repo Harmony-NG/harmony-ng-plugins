@@ -245,7 +245,7 @@ static bar_t *bar_of(const char *host) {
         else if (s_bars[i] && !s_bars[i]->dev && (!b || s_bars[i]->used < b->used)) b = s_bars[i];
     }
     if (free_i < sizeof(s_bars) / sizeof(s_bars[0])) {
-        s_bars[free_i] = calloc(1, sizeof(*b));
+        s_bars[free_i] = tmp_alloc(sizeof(*b));
         if (!s_bars[free_i]) return NULL;
         b = s_bars[free_i];
     }
